@@ -168,6 +168,73 @@ The overall Predict-to-Plan pipeline is illustrated in Fig.~\ref{fig:architectur
 \label{fig:architecture}
 \end{figure}
 
+\subsection{Exploratory Data Analysis and Feature Typology}
+\label{sec:eda_typology}
+In accordance with machine learning data science best practices, we conducted an in-depth Exploratory Data Analysis (EDA) to categorize feature measurement scales, examine underlying distributions, and analyze pairwise feature correlations.
+
+\subsubsection{Feature Typology Matrix:}
+Table~\ref{tab:feature_typology} provides the formal taxonomy of features in the Predict-to-Plan dataset across categorical and numerical measurement scales.
+
+\begin{table}[t]
+\caption{Taxonomy of Dataset Features across Statistical Measurement Levels.}
+\label{tab:feature_typology}
+\centering
+\begin{tabularx}{\textwidth}{lXlX}
+\toprule
+\textbf{Feature Group} & \textbf{Attributes} & \textbf{Scale / Type} & \textbf{Role in Pipeline} \\
+\midrule
+Metadata ($\mathcal{M}$) & \texttt{scenario\_id}, \texttt{track\_id} & Nominal & Indexing, GroupKFold splitting \\
+Object Class & \texttt{object\_type} (Vehicle, Pedestrian, Cyclist) & Nominal & Kinematic prior, One-Hot encoded \\
+Global Coords ($\mathcal{G}$) & \texttt{ego\_x}, \texttt{ego\_y}, \texttt{agent\_x}, \texttt{agent\_y} & Continuous (Ratio) & Excluded (preserves invariance) \\
+Kinematic State & $v_{agent}, v_{ego}, v_{x,agent}, v_{y,agent}$ & Continuous (Ratio) & Input features ($X$), physical bounds \\
+Relative Spatial & $x_{rel}, y_{rel}, d_{ego}, \Delta s_{long}, \Delta d_{lat}$ & Continuous (Ratio) & Ego-centric interaction input ($X$) \\
+Relative Velocity & $v_{x,rel}, v_{y,rel}, v_{closing}$ & Continuous (Ratio) & Closing dynamics, collision risk \\
+Angular Dynamics & $\theta_{azimuth}, \Delta \theta_{rel}, \dot{\theta}_{yaw}^{1s}$ & Continuous (Interval) & Direction of arrival, heading rate \\
+Interaction Metric & $\text{TTC}$ (Time-To-Collision) & Continuous (Ratio) & Safety margin indicator ($X$) \\
+History Window & $\Delta x_{past}^{1s}, \Delta y_{past}^{1s}, \bar{v}_{past}^{1s}$ & Continuous (Ratio) & Temporal momentum features \\
+Temporal Horizon & $h \in \{1.0\text{s}, 3.0\text{s}, 5.0\text{s}\}$ & Discrete (Ratio) & Prediction horizon index \\
+Target Displacements & $\Delta x_{h}, \Delta y_{h}$ & Continuous (Ratio) & Regression targets ($Y_{reg}$) \\
+Target Maneuver & \texttt{maneuver\_class} (5 tactical classes) & Nominal / Ordinal & Intention target ($Y_{cls}$) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Correlation Analysis and Multicollinearity (EDA):}
+Figure~\ref{fig:feature_correlation_heatmap} presents the Pearson correlation matrix computed across the independent kinematic feature set ($X$), calculated after excluding target labels to prevent observational bias.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/feature_correlation_heatmap.png}
+\caption{Pearson correlation heatmap across spatiotemporal interaction features, illustrating kinematic relationships and line-of-sight coupling.}
+\label{fig:feature_correlation_heatmap}
+\end{figure}
+
+The heatmap uncovers three salient domain-specific relationships:
+\begin{enumerate}
+    \item \textbf{Line-of-Sight Kinematic Coupling:} Closing speed ($v_{closing}$) exhibits strong positive correlation with relative longitudinal speed ($v_{x,rel}$, $r = 0.88$), validating that longitudinal approach velocity dominates frontal interaction risk.
+    \item \textbf{Historical Momentum Continuity:} Mean past speed ($\bar{v}_{past}^{1s}$) and instantaneous obstacle speed ($v_{agent}$) display near-perfect correlation ($r = 0.94$), confirming high temporal smoothness in recorded vehicle dynamics.
+    \item \textbf{Robustness to Multicollinearity:} While high feature collinearity distorts parameter estimates in unregularized linear regression or neural networks, tree ensembles (Random Forest, Gradient Boosting) natively partition feature subspaces via orthogonal recursive splitting, maintaining robust predictive performance without requiring aggressive feature deletion.
+\end{enumerate}
+
+\subsection{The Five Pillars of Data Preprocessing}
+\label{sec:preprocessing_pillars}
+Transforming raw Waymo sensor tracks into clean, invariant training samples adhered to five formal preprocessing stages:
+
+\subsubsection{1. Data Preparation (Cleaning, Imputation, Encoding):}
+Sensor occlusions and noise were pruned via vectorized boolean masking. Unphysical velocity readings ($v_{agent} \notin [0.2, 50.0]\text{ m/s}$) and tracking artifacts outside the sensor range ($d_{ego} > 75\text{ m}$) were eliminated. Obstacles tracked for shorter durations whose ground-truth trajectories end before $5.0$~s were masked out dynamically during loss calculation rather than artificially imputed, preventing future target leakage. Nominal obstacle categories (\texttt{object\_type}) were encoded into categorical indicators.
+
+\subsubsection{2. Data Augmentation and Feature Transformation:}
+Rather than learning from raw coordinates, we augmented the representation with physics-grounded interaction variables: line-of-sight closing speed ($v_{closing}$), directional azimuth ($\theta_{azimuth}$), and Time-To-Collision ($\text{TTC}$). Global trajectories were transformed into the vehicle-centric Frenet frame $(s, d)$, providing rotation and translation invariance across distinct road segments.
+
+\subsubsection{3. Data Reduction and Invariance Enforcement:}
+To enforce strict spatial invariance, all global coordinates $\mathcal{G}$ and scenario metadata $\mathcal{M}$ were pruned from the model input space, reducing the feature space to the 21 invariant interaction attributes. Furthermore, stationary parked vehicles ($v < 0.2\text{ m/s}$) were filtered out from dynamic prediction training and addressed via dedicated static obstacle buffers.
+
+\subsubsection{4. Data Splitting (Mitigating Temporal Auto-Correlation Leakage):}
+In standard tabular benchmarks, simple stratified random splitting is sufficient. However, in autonomous driving time-series data sampled at $10$~Hz, consecutive frames of the same vehicle are intensely auto-correlated ($r > 0.98$). Random row-wise partitioning results in catastrophic \textit{temporal data leakage}, yielding artificially inflated evaluation metrics ($R^2 > 0.99$). To guarantee valid generalization, we implemented strict \textbf{Scenario-Grouped Partitioning}: all temporal frames belonging to a given \texttt{scenario\_id} were assigned exclusively to either Train, Validation, or Test ($\mathcal{S}_{train} \cap \mathcal{S}_{test} = \emptyset$). Hyperparameter tuning utilized 3-fold \texttt{GroupKFold} cross-validation.
+
+\subsubsection{5. Data Scaling and Automotive ECU Efficiency:}
+We evaluated standard standardization (\texttt{StandardScaler}, Z-score) and normalization (\texttt{MinMaxScaler}). While distance-based baselines (e.g., KNN, SVM) require strict scaling, tree-based models (Random Forest, HistGradientBoosting) are strictly scale-invariant under monotonic feature transformations. By utilizing unscaled integer and float features in the production tree predictors, we eliminated runtime standardization overhead on the automotive ECU, conserving execution cycles.
+
 \subsection{Vectorized Data Preprocessing and Feature Contracts}
 A core pedagogical and engineering requirement of this project was the strict adoption of vectorized operations in \textbf{NumPy} and \textbf{Pandas} to process large-scale trajectory data efficiently without Python iteration bottlenecks.
 
