@@ -29,3 +29,8 @@ htmlcov/
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Planning scenes: full logged Waymo scenes, raw data that must not be committed
+data/processed/planning_scenes.pkl
+data/processed/planning_samples.csv
+data/processed/closed_loop_results*.csv

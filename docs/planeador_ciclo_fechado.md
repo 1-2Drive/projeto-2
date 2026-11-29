@@ -1,0 +1,171 @@
+# Planeador e avaliação em ciclo fechado
+
+Implementa as fases F2 a F7 do antigo `README_BACKEND_PLANEADOR.md`, corrige o algoritmo de pesquisa e traz para o mesmo planeador o que estava no planeador 2D: desvio lateral, comparação de estratégias de pesquisa e afinação de hiperparâmetros. O planeador antigo (`src/planning/astar_planner.py`) e o `run_predict_to_plan.py` não foram alterados.
+
+## Como correr
+
+```bash
+python scripts/extract_planning_scenes.py     # TFRecords -> cenas completas + tabela de amostras
+python scripts/evaluate_closed_loop.py --workers 4                            # desenvolvimento: validação cruzada por local
+python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # com desvio lateral
+python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
+python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
+pytest tests/test_speed_planner.py
+```
+
+Teste final, uma só vez, em cenas postas de lado (por exemplo o ficheiro `validation` da Waymo):
+
+```bash
+python scripts/extract_planning_scenes.py --files "validation*" --out-scenes data/processed/test_scenes.pkl --out-samples data/processed/test_samples.csv
+python scripts/evaluate_closed_loop.py --test-scenes data/processed/test_scenes.pkl --out data/processed/final_test_results.csv
+```
+
+Todos os parâmetros do planeador e da simulação podem ser mudados na linha de comandos (`--horizon`, `--duration`, `--longitudinal-margin`, `--search uniform`, ...). `--help` lista-os.
+
+Os ficheiros gerados em `data/processed/` (`planning_scenes.pkl`, `planning_samples.csv`, `closed_loop_results*.csv`) são dados da Waymo e estão no `.gitignore`.
+
+## O que mudou em relação ao planeador antigo
+
+| Antes | Agora |
+|---|---|
+| Caminho: uma reta de 60 m na direção do carro | O caminho que o veículo real fez na cena |
+| "Futuro real": reta entre a posição atual e a de +3 s | Posições reais a cada 0,1 s |
+| Colisão: círculo de 3,5 m entre centros, ou caixas de tamanho fixo | Caixas com o comprimento e a largura de cada objeto |
+| Só veículos em movimento | Todos os objetos: veículos (parados incluídos), peões, ciclistas |
+| Semáforos ignorados | Linha de paragem com vermelho é uma restrição |
+| Colisão é um custo (1000) | Colisão é proibida: o estado nem é gerado |
+| Heurística não admissível; progresso só na heurística | Custos não negativos e heurística que é um limite inferior: o A* devolve o plano ótimo do problema discretizado |
+| Um plano de 3 s executado às cegas | Plano de 5 s, refeito a cada segundo (ciclo fechado) |
+| Previsão do modelo: só o ponto a 3 s | Pontos a 1, 3 e 5 s, interpolados |
+| Limite de velocidade fixo | Limite da faixa (do mapa), reduzido nas curvas |
+| 30 cenas | Todas as cenas, com validação cruzada e intervalos de confiança por local |
+| Desvio lateral num planeador à parte, sem limites da estrada | Opção do mesmo planeador (`--max-lateral-offset`), limitada pelas bermas do mapa |
+| Dijkstra e gulosa em classes separadas | Opção do mesmo planeador (`--search astar/uniform/greedy`): só muda a ordem de expansão |
+| Afinação de hiperparâmetros com validação cruzada simples | Validação cruzada agrupada por cena (amostras da mesma cena nunca ficam em treino e teste) |
+
+## Módulos
+
+| Ficheiro | O que faz |
+|---|---|
+| `src/planning/scene_log.py` | `SceneLog`: a cena completa em arrays (posições, dimensões, validade, faixas, semáforos) |
+| `src/planning/geometry.py` | Sobreposição de caixas orientadas (teorema do eixo separador) e `ReferencePath` (caminho endereçado pela distância percorrida) |
+| `src/planning/speed_planner.py` | `SpeedPlanner`: pesquisa sobre (tempo, distância, velocidade, desvio lateral) com grelha distância-tempo (S-T) |
+| `src/planning/predictions.py` | As quatro fontes de previsão (nenhuma, velocidade constante, modelo aprendido, futuro real) e o cálculo das variáveis do modelo no momento |
+| `src/planning/locations.py` | Cenas no mesmo local (pela forma das faixas) e a guarda que impede treino e teste de partilharem cenas |
+| `src/planning/scene_planning.py` | Episódio em ciclo fechado e regras de avaliação |
+
+## Como funciona o planeador
+
+1. **Grelha S-T.** Para cada instante do horizonte e cada posição ao longo do caminho (de 0,5 em 0,5 m), verifica-se se a caixa do veículo se sobrepõe à caixa prevista de algum objeto, com margem de segurança. O resultado é uma tabela de células bloqueadas. As linhas de paragem com vermelho bloqueiam tudo o que fica para lá delas.
+2. **Pesquisa.** Um estado é (instante, distância, velocidade). A cada 0,5 s escolhe-se uma de seis acelerações (−4 a +2 m/s²). Uma transição que passe por uma célula bloqueada não é gerada.
+3. **Restrições rígidas:** não sobrepor nenhum objeto previsto; não passar o vermelho; não acelerar acima do limite; acabar o plano num estado de onde ainda dá para parar a tempo.
+4. **Restrições suaves (custos):** tempo perdido face à velocidade desejada, aceleração, variação da aceleração, excesso de velocidade em curva.
+5. **Heurística:** o tempo que se perde, no mínimo, mesmo a acelerar sempre ao máximo. Nunca sobrestima, por isso o A* é ótimo. Com `--search uniform` desliga-se a heurística (custo uniforme): dá o mesmo plano com cerca de 3 vezes mais estados expandidos.
+6. **Sem solução:** se nenhum plano cumpre as restrições, trava-se a fundo e o caso é contado.
+7. **Desvio lateral (opcional).** Com `--max-lateral-offset 1.5` o veículo pode afastar-se até 1,5 m para cada lado do caminho, em passos de 0,5 m e a 1 m/s no máximo. A grelha passa a ter uma camada por desvio e as bermas da estrada (do mapa) bloqueiam os desvios que saem da via. Desviar tem custo, por isso só acontece quando compensa. Se a pesquisa com desvio esgotar o limite de estados, repete-se só com velocidade antes de travar a fundo.
+8. **Estratégias.** `astar` (custo + heurística), `uniform` (só custo, equivalente ao Dijkstra) e `greedy` (só heurística). As restrições rígidas são as mesmas nas três.
+
+Os objetos que vêm de trás ao longo do caminho que percorremos não bloqueiam: manter a distância é responsabilidade deles. A posição e a direção medem-se ao longo do caminho, para que um seguidor numa curva seja reconhecido.
+
+## Como é avaliado
+
+- Cada episódio dura 8 s e começa com o veículo em movimento. O veículo percorre o caminho real e volta a planear a cada segundo; os outros objetos repetem o que fizeram na realidade.
+- **Colisão por culpa do planeador:** qualquer sobreposição com a posição real de um objeto, exceto o caso seguinte.
+- **Embate de um seguidor (não imputável):** um objeto que vem atrás de nós pelo mesmo caminho bate-nos quando não estamos mais à frente do que o veículo real estava. Na realidade teria travado; na repetição do registo não reage.
+- **Vermelho:** proibido passar a linha de paragem. Exceção: onde o caminho vira à direita logo a seguir à linha (pelo menos 0,6 rad em 30 m), o veículo pode avançar depois de abrandar até 2 m/s junto à linha. É a regra de virar à direita com vermelho, legal nos locais onde os dados foram gravados; o condutor real fá-lo em 2 das 149 cenas.
+- O episódio termina se o veículo chegar ao fim do caminho gravado, porque daí para a frente não se sabe por onde iria.
+
+### O que garante que treino e teste não se misturam
+
+- **Divisão por local.** A mesma rua aparece em várias cenas (52 das 149 cenas partilham local com outra, em 21 locais). Os locais detetam-se pela forma das faixas e todas as cenas de um local ficam do mesmo lado. Os intervalos de confiança também se calculam por local.
+- **Guarda.** Antes de treinar, o programa confirma que nenhuma cena (nem local) está dos dois lados e pára com erro se estiver.
+- **Previsão só com o passado.** As variáveis do modelo calculam-se no momento, a partir do que aconteceu até ali e da posição do veículo simulado. Qualquer veículo em movimento com 1 s de passado recebe previsão do modelo; já não é preciso que continue visível depois.
+- **Dois modos.** Desenvolvimento (validação cruzada) e teste final (`--test-scenes`), em que o modelo treina em todo o desenvolvimento e conduz cenas postas de lado.
+- **Configuração guardada.** Cada execução grava ao lado dos resultados um `.json` com todos os parâmetros e o commit.
+
+### Verificações automáticas
+
+No fim de cada execução, o programa aplica o próprio teste a dois casos de resposta conhecida e termina com erro se falharem:
+
+| Verificação | Tem de dar | Dá |
+|---|---|---|
+| O condutor real, avaliado com as mesmas regras | 0 colisões | 0 em 291 episódios |
+| O planeador com o futuro real | abaixo de 2% | 0,0% |
+
+O condutor real passa uma linha com vermelho segundo o teste (2 episódios da mesma cena): vira à direita a 2,7 m/s junto à linha, acima dos 2 m/s que a regra exige. A regra ficou mais exigente do que ele, de propósito: não foi ajustada para o deixar passar.
+
+## Resultados
+
+Dois ficheiros `training_20s`: 149 cenas em 118 locais, 291 episódios em 116 cenas (33 cenas não dão episódio: veículo parado ou cena curta). Floresta aleatória treinada por validação cruzada em 5 partes agrupada por local. Intervalos de confiança a 95% por reamostragem dos locais.
+
+**São resultados de desenvolvimento.** O planeador e as regras de avaliação foram corrigidos a olhar para estas mesmas cenas, por isso os números são otimistas. O valor a reportar é o do teste final em cenas postas de lado, que ainda não foi corrido.
+
+### Só velocidade
+
+| Previsão | Colisões por culpa do planeador | Embates de um seguidor | Travagens fortes por episódio | Planos sem solução por episódio | Progresso face ao real |
+|---|---|---|---|---|---|
+| Nenhuma | 4,8% [2,5; 7,5] | 23,0% | 5,2 | 0,29 | 0,98 |
+| Velocidade constante | 5,8% [3,1; 9,3] | 1,4% | 2,5 | 0,20 | 1,12 |
+| Floresta aleatória | 2,7% [0,9; 5,1] | 1,4% | 1,7 | 0,10 | 1,13 |
+| Futuro real | 0,0% [0,0; 0,0] | 0,3% | 0,8 | 0,02 | 1,14 |
+
+- **Com o futuro real não há nenhuma colisão** em 291 episódios. Na versão anterior havia 2, na mesma cena: o veículo ficava parado num vermelho onde o condutor real virou à direita, e os carros que vinham atrás na curva não eram reconhecidos como seguidores.
+- **A floresta aleatória tem menos colisões do que a velocidade constante:** 3,1 pontos percentuais, intervalo de 0,7 a 6,0, que exclui o zero (8 episódios contra 17).
+- **Planear sem previsão** trava muito mais e é atingido por trás em 23% dos episódios, porque trata os carros em movimento como parados.
+- **Os planos sem solução que restam com o futuro real** (0,02 por episódio) não são colisões: são casos em que o veículo já começa dentro da margem de segurança de outro objeto, ou em que pára num sítio onde, mais tarde do que o horizonte de 5 s, alguém passa a menos da margem.
+- Passagens com vermelho: 1 ou 2 episódios por fonte.
+
+### Com desvio lateral até 1,5 m
+
+Esta tabela é da versão anterior das regras (antes da viragem à direita com vermelho, dos seguidores em curva e da divisão por local) e ainda não foi repetida.
+
+| Previsão | Colisões por culpa do planeador | Travagens fortes por episódio | Planos sem solução por episódio | Progresso face ao real | Desvio máximo médio |
+|---|---|---|---|---|---|
+| Nenhuma | 6,2% [3,2; 9,6] | 5,2 | 0,31 | 1,00 | 0,04 m |
+| Velocidade constante | 6,2% [3,3; 9,3] | 2,3 | 0,19 | 1,15 | 0,03 m |
+| Floresta aleatória | 2,7% [1,0; 5,1] | 1,8 | 0,11 | 1,14 | 0,04 m |
+| Futuro real | 0,7% [0,0; 2,1] | 0,8 | 0,04 | 1,15 | 0,08 m |
+
+- **O desvio lateral quase não muda os resultados.** As diferenças para a tabela anterior são de 1 ou 2 episódios, dentro dos intervalos. O veículo raramente se desvia: as situações destas cenas resolvem-se quase sempre a travar ou a acelerar.
+- **A conclusão sobre a previsão mantém-se e fica um pouco mais nítida:** floresta aleatória contra velocidade constante, 3,4 pontos percentuais, intervalo de 1,1 a 6,0.
+- **Custa cerca de 5 vezes mais cálculo** (cerca de 7000 estados expandidos por plano contra 1400). Em média, em 0,03 a 0,17 planos por episódio (de cerca de 8) a pesquisa com desvio esgota o limite de estados e resolve-se só com velocidade.
+
+### Estratégias de pesquisa
+
+Problemas de planeamento reais, previsão de velocidade constante (`compare_search_strategies.py`).
+
+| Estratégia | Encontra plano | Custo face ao ótimo | Planos ótimos | Estados expandidos (mediana) |
+|---|---|---|---|---|
+| A*, só velocidade | 100% | 1,00 | 100% | 798 |
+| Custo uniforme, só velocidade | 100% | 1,00 | 100% | 2319 |
+| Gulosa, só velocidade | 100% | 5,68 | 0% | 85 |
+| A*, com desvio lateral | 100% | 1,00 | 100% | 1105 |
+| Custo uniforme, com desvio lateral | 100% | 1,00 | 100% | 8190 |
+| Gulosa, com desvio lateral | 100% | 2,98 | 0% | 459 |
+
+O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
+
+### O teste antigo e o novo aplicados ao condutor real
+
+O condutor real nunca colidiu, por isso um teste correto tem de lhe dar 0% (`check_planner_evaluation.py`, 877 situações em 121 cenas).
+
+| Teste | Colisões atribuídas ao condutor real |
+|---|---|
+| Antigo, círculo de 3,5 m | 15,3% |
+| Antigo, caixas de tamanho fixo | 3,3% |
+| Novo | 0,0% |
+
+Causas medidas no teste antigo: a reta afasta-se mais de 1 m da posição real aos 3 s em 9,0% das situações; o "futuro real" interpolado erra mais de 0,5 m em 49% dos obstáculos; só 46% dos objetos a menos de 30 m são considerados (46% são veículos parados ou lentos, 7% peões, 1% ciclistas).
+
+## Limitações
+
+- Os outros objetos não reagem ao nosso veículo. A regra do seguidor atenua isto, mas não o resolve.
+- O amarelo não é tratado: só os estados de paragem bloqueiam. Os sinais STOP também não.
+- O modelo aprendido só tem previsão para veículos em movimento, a menos de 55 m e com 1 s de histórico. Peões, ciclistas e os restantes veículos usam velocidade constante.
+- Falta um conjunto de teste intocado: ver a nota no início dos resultados.
+- A viragem à direita com vermelho não verifica se há sinalização que a proíba nesse cruzamento (o mapa não o diz).
+- O limite de velocidade é o da faixa mais próxima; dentro de cruzamentos mantém-se o último conhecido.
+- Planear demora algumas décimas de segundo por plano em Python (cerca de 1 s com desvio lateral): não é tempo real.
+- O desvio lateral é um deslocamento em relação ao caminho real, não uma mudança de faixa: não escolhe outra faixa nem outro percurso.
+- 291 episódios em 116 cenas é uma amostra pequena: os intervalos são largos.
+- Uma revisão independente do código confirmou a geometria, a pesquisa (800 problemas aleatórios, custo do A* igual ao do custo uniforme) e a ausência de fuga de informação entre treino e teste; os defeitos que encontrou na avaliação foram corrigidos antes destes resultados.
