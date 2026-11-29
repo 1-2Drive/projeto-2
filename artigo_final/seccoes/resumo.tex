@@ -1,21 +1,21 @@
 % Resumo: 150 a 250 palavras (regra do formato LNCS).
 \begin{abstract}
-Um veículo autónomo tem de prever o movimento dos outros utentes da via e
+Um veículo autónomo tem de prever o movimento dos restantes utentes da via e
 de usar essa previsão para planear o seu próprio movimento. Este artigo
-revê o estado da arte nas duas frentes, a previsão de trajetórias e o
-planeamento de movimento, e na forma como se ligam e se avaliam, com
-atenção ao que conseguem os modelos de aprendizagem automática clássica,
-sem redes neuronais. Apresenta ainda resultados preliminares de uma
-arquitetura «prever para planear» sobre o Waymo Open Motion Dataset:
-florestas aleatórias que aprendem, no referencial de cada veículo, a
-correção a uma extrapolação de velocidade constante, e um planeador de
-velocidade A* que trata as previsões como obstáculos móveis. Em 149 cenas
-reais (13\,856 amostras, validação cruzada agrupada por cena), o erro
-médio de posição desce de \un{4,97}{m} para \un{2,47}{m} a \un{3}{s} e de
-\un{12,57}{m} para \un{6,66}{m} a \un{5}{s}, face à velocidade constante.
-No planeamento, a versão atual do planeador ainda não converte esse ganho
-numa redução mensurável das colisões; identificam-se as causas e o
-trabalho necessário para o conseguir.
+revê o estado da arte em ambas as vertentes, a previsão de trajetórias e o
+planeamento de movimento, bem como o modo como se articulam e são avaliadas.
+Dá especial atenção ao desempenho dos modelos clássicos de aprendizagem automática,
+isto é, sem recurso às redes neuronais. Apresenta ainda resultados preliminares de uma
+arquitetura do tipo «prever para planear» testada no Waymo Open Motion Dataset.
+Esta arquitetura combina florestas aleatórias, que aprendem a corrigir
+a extrapolação de velocidade constante no referencial de cada veículo, com
+um planeador de velocidade com base no algoritmo A*, que trata as trajetórias previstas
+como obstáculos móveis. O método foi avaliado em 149 cenas reais (13\,856 amostras,
+com validação cruzada agrupada por cena). Face ao modelo de velocidade constante, o erro médio
+de posição desce de \un{4,97}{m} para \un{2,47}{m} a \un{3}{s} e de
+\un{12,57}{m} para \un{6,66}{m} a \un{5}{s}. No planeamento, a versão atual do planeador
+ainda não traduz este ganho numa redução mensurável do número de colisões.
+Identificam-se as causas e o trabalho necessário para o conseguir.
 
 \keywords{\palavraschave}
 \end{abstract}

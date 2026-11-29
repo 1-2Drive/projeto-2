@@ -3,41 +3,43 @@
 \label{sec:introducao}
 
 Os sistemas de condução autónoma organizam-se, em geral, numa cadeia de
-módulos: perceção, previsão do movimento dos outros utentes da via,
+módulos: perceção, previsão do movimento dos restantes utentes da via,
 planeamento e controlo~\cite{paden2016survey,schwarting2018planning}. A
-previsão e o planeamento dependem um do outro. Um plano só é seguro se
-contar com o sítio onde os outros veículos vão estar nos segundos
-seguintes, e esse futuro não é conhecido: tem de ser estimado a partir do
-que se observou até ao momento.
+previsão e o planeamento são interdependentes. Um plano só é seguro se
+tiver em conta a posição que os outros veículos vão ocupar nos segundos
+seguintes. Esse futuro, porém, é desconhecido e tem de ser estimado a partir do
+que foi observado até ao momento.
 
-Este trabalho junta as duas metades do problema. Na previsão, a questão é
-quanto se ganha com modelos de aprendizagem automática clássica (árvores
-de decisão, florestas aleatórias, \emph{gradient boosting}) em relação às
+Este artigo aborda conjuntamente estas duas vertentes do problema.
+No que respeita à previsão, procura-se quantificar o ganho obtido com os
+modelos clássicos de aprendizagem automática (árvores
+de decisão, florestas aleatórias, \emph{gradient boosting}) face às
 extrapolações físicas mais simples. A restrição a modelos clássicos é
-deliberada: treinam-se em segundos num computador comum, funcionam com
-poucos dados e deixam ver que variáveis pesam na previsão. No
-planeamento, a questão é se uma previsão melhor dá um plano melhor,
-quando as previsões entram como obstáculos móveis num planeador de
-velocidade baseado em pesquisa A*.
+deliberada: estes treinam-se em segundos num computador comum, funcionam com
+volumes reduzidos de dados e permitem identificar as
+variáveis que mais pesam na previsão.
+No que respeita ao planeamento, importa saber se uma previsão mais precisa
+resulta num plano melhor. Para o avaliar, as trajetórias previstas são integradas,
+como obstáculos móveis, num planeador de velocidade baseado em pesquisa A*.
 
-Os dados são os do Waymo Open Motion Dataset
-(WOMD)~\cite{ettinger2021large}, que regista trajetórias reais de
-veículos, peões e ciclistas em meio urbano. A escolha do problema foi
-condicionada pelo que os dados permitem. Cada cena dura cerca de
-\un{20}{s}, o veículo da Waymo percorre nela \un{96}{m} (mediana) e, em
-82\% das cenas analisadas, há um único caminho possível entre o ponto de
-partida e o de chegada. Não há pedidos de viagem nem frotas. Problemas de
-rotas longas ou de despacho de veículos exigiriam dados inventados; as
-interações locais entre veículos, pelo contrário, estão presentes em
-todas as cenas.
+Os dados são do Waymo Open Motion Dataset
+(WOMD)~\cite{ettinger2021large}, que contém as trajetórias reais dos
+veículos, peões e ciclistas em meio urbano. A definição do problema foi
+condicionada pelas características destes dados. Cada cena tem uma duração aproximada de
+\un{20}{s}, ao longo da qual o veículo da Waymo percorre \un{96}{m} (mediana). Em
+82\% das cenas analisadas, existe um único percurso possível tendo em conta
+o ponto de partida e o de chegada. Os dados não incluem pedidos de viagem nem informação sobre frotas,
+pelo que problemas de planeamento de longas rotas ou de despacho
+de veículos exigiriam dados fictícios. As interações locais entre veículos, pelo contrário,
+estão presentes em todas as cenas.
 
-O artigo tem três contributos:
+Os principais contributos deste artigo são:
 \begin{itemize}
   \item uma revisão do estado da arte em previsão de trajetórias, em
-    planeamento de movimento e na ligação entre os dois
+    planeamento de movimento e na articulação entre ambos
     (\cref{sec:estado-arte});
-  \item uma arquitetura «prever para planear» com modelos clássicos e um
-    planeador A* (\cref{sec:abordagem});
-  \item resultados preliminares em 149 cenas reais, com as limitações que
-    ainda têm (\cref{sec:resultados}).
+  \item uma arquitetura do tipo «prever para planear», que combina modelos clássicos
+    com um planeador A* (\cref{sec:abordagem});
+  \item resultados preliminares obtidos a partir de 149 cenas reais, com as
+    respetivas limitações (\cref{sec:resultados}).
 \end{itemize}
