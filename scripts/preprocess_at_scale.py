@@ -81,7 +81,7 @@ def main():
     print("\n--- Estatísticas Descritivas (Pandas Aggregation) ---")
     print(stats_df.to_string())
 
-    # 4. Save processed artifacts
+    # 4. Save processed artifacts and generate scenario-disjoint splits
     processed_dir = ROOT / "data" / "processed"
     processed_dir.mkdir(parents=True, exist_ok=True)
     out_csv = processed_dir / "predict_to_plan_samples.csv"
@@ -91,6 +91,25 @@ def main():
     stats_csv = processed_dir / "dataset_summary_statistics.csv"
     stats_df.to_csv(stats_csv)
     print(f"✓ Resumo estatístico guardado: {stats_csv}")
+
+    # Generate scenario-disjoint train / validation / test splits
+    unique_scen = pd.Series(final_df["scenario_id"].unique())
+    n_scen = len(unique_scen)
+    shuffled_scen = unique_scen.sample(frac=1.0, random_state=42).tolist()
+    n_train = int(n_scen * 0.70)
+    n_val = int(n_scen * 0.15)
+    train_ids = set(shuffled_scen[:n_train])
+    val_ids = set(shuffled_scen[n_train:n_train + n_val])
+    test_ids = set(shuffled_scen[n_train + n_val:])
+
+    train_df = final_df[final_df["scenario_id"].isin(train_ids)].reset_index(drop=True)
+    val_df = final_df[final_df["scenario_id"].isin(val_ids)].reset_index(drop=True)
+    test_df = final_df[final_df["scenario_id"].isin(test_ids)].reset_index(drop=True)
+
+    train_df.to_csv(processed_dir / "train.csv", index=False)
+    val_df.to_csv(processed_dir / "val.csv", index=False)
+    test_df.to_csv(processed_dir / "test.csv", index=False)
+    print(f"✓ Partições guardadas: train ({len(train_df)} amostras), val ({len(val_df)} amostras), test ({len(test_df)} amostras)")
 
 
 if __name__ == "__main__":
