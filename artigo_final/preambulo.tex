@@ -74,5 +74,11 @@
 % Unidades com espaço fino e sem quebra de linha: \un{2,5}{m}.
 \newcommand{\un}[2]{#1\,\mbox{#2}}
 
+% Aspas: \aspas{texto} dá aspas duplas (“texto”). É o único sítio onde se
+% escolhe o tipo de aspas do artigo. Não escrever aspas diretamente no texto:
+% as angulares (« ») só saem bem com pdfLaTeX; com XeLaTeX ou Tectonic aparecem
+% como «ń» e «ż». As aspas retas (") também dependem do motor e do babel.
+\newcommand{\aspas}[1]{``#1''}
+
 % Nomes de variáveis do código (colunas das tabelas de dados).
 \newcommand{\var}[1]{\texttt{\detokenize{#1}}}

@@ -77,12 +77,12 @@ WOMD & \un{8}{s} & minADE & 11,0 & 1,34 (LSTM, $K{=}6$)
 
 \paragraph{Aprendizagem automática clássica.}
 Antes das redes profundas, a previsão fazia-se com classificadores e
-regressores sobre variáveis construídas manualmente. Em autoestrada, uma floresta aleatória
+regressores sobre variáveis construídas manualmente. Em autoestrada, um \emph{random forest}
 estima a probabilidade de cada manobra e uma regressão por misturas
 gaussianas converte-a numa distribuição de
 trajetórias~\cite{schlechtriemen2015when}. O estudo mais sistemático
 nesta linha, com mais de 30\,000~km de dados de autoestrada, concluiu que
-a floresta aleatória classifica as manobras melhor do que um perceptrão
+o \emph{random forest} classifica as manobras melhor do que um perceptrão
 multicamada e do que um classificador bayesiano ingénuo, e obteve um erro
 lateral mediano inferior a \un{0,21}{m} a
 \un{5}{s}~\cite{wirthmuller2021teaching}. O Argoverse dá o contraponto:
@@ -92,7 +92,7 @@ trajetórias passadas, fica ao nível da velocidade constante
 \un{3}{s})~\cite{chang2019argoverse}. O modelo, por si só, não chega: o que conta são
 as variáveis que recebe.
 
-As florestas aleatórias~\cite{breiman2001random} e o \emph{gradient
+Os \emph{random forests}~\cite{breiman2001random} e o \emph{gradient
 boosting}~\cite{friedman2001greedy} são hoje os modelos de referência
 para dados tabulares. Os trabalhos referidos concentram-se, porém, em classificar
 manobras em contextos específicos, sobretudo a mudança de faixa em
