@@ -151,12 +151,11 @@ class SpeedPlanner:
         stations: np.ndarray,
         ego_size: Sequence[float],
         obstacles: PredictedObstacles,
-        stops: Sequence[StopConstraint] = (),
         offsets: Optional[np.ndarray] = None,
         start_offset: float = 0.0,
         corridor: Optional[LateralCorridor] = None,
     ) -> Tuple[np.ndarray, int, int]:
-        """blocked[k, j, i]: the vehicle at stations[j] with lateral offset offsets[i] at time step k breaks a hard constraint."""
+        """blocked[k, j, i]: the vehicle at stations[j] with lateral offset offsets[i] at time step k overlaps a predicted obstacle or is off the road."""
         cfg = self.config
         offsets = np.zeros(1) if offsets is None else np.asarray(offsets, float)
         num_steps = obstacles.active.shape[1]
@@ -214,12 +213,6 @@ class SpeedPlanner:
                 )
                 blocked[k] = hit.any(axis=1).reshape(len(stations), len(offsets))
 
-        front = stations + ego_size[0] / 2.0 + cfg.station_resolution / 2.0
-        for stop in stops:
-            if front[0] > stop.station:  # already past the line
-                continue
-            blocked |= (stop.must_stop[:num_steps, None] & (front[None, :] > stop.station))[:, :, None]
-
         if corridor is not None:
             left = np.interp(stations, corridor.stations, corridor.left)
             right = np.interp(stations, corridor.stations, corridor.right)
@@ -254,6 +247,8 @@ class SpeedPlanner:
         step = substeps * dt
         if obstacles.active.shape[1] < num_steps + 1:
             raise ValueError("the obstacle prediction is shorter than the planning horizon")
+        if any(len(stop.must_stop) < num_steps + 1 for stop in stops):
+            raise ValueError("a stop signal is shorter than the planning horizon")
 
         limit = cfg.default_speed_limit if speed_limit is None else float(speed_limit)
         top_speed = max(start_speed, limit)
@@ -270,12 +265,20 @@ class SpeedPlanner:
         accelerations = np.asarray(cfg.accelerations, float)
         move_cells = max(1, int(round(cfg.lateral_speed * step / cfg.lateral_resolution)))
         blocked, ignored, followers = self.station_time_grid(
-            path, stations, ego_size, obstacles, stops, offsets, offsets[start_lane], corridor
+            path, stations, ego_size, obstacles, offsets, offsets[start_lane], corridor
         )
         blocked[0, 0, start_lane] = False  # where the vehicle already is
         # blocked_before[j, i]: number of blocked stations before j at the last predicted step (for the stopping check)
         blocked_before = np.concatenate([np.zeros((1, len(offsets)), int), np.cumsum(blocked[num_steps], axis=0)])
         speed_cap = max(limit, start_speed)  # hard: never accelerate beyond the limit of the road
+        # A stop line limits how far the front bumper may be along the path. It is checked on the exact
+        # stations of the search and not on the grid, because a cell is too coarse for it: the vehicle
+        # may stop a few centimetres before the line, and the cell it is then in also holds positions
+        # past the line. Blocking that cell would forbid standing still; leaving it free would let the
+        # vehicle creep over the line. A line the bumper is already past no longer holds the vehicle;
+        # one it is standing exactly on still does.
+        half_length = float(ego_size[0]) / 2.0
+        lines_ahead = [stop for stop in stops if start_station + half_length <= stop.station]
 
         # Lowest desired speed from each station onwards: the progress cost can never be smaller
         # than the one computed with it, which is what keeps the heuristic a lower bound.
@@ -356,18 +359,27 @@ class SpeedPlanner:
                 in_range = (next_lanes >= 0) & (next_lanes < len(offsets))
                 safe_lanes = np.clip(next_lanes, 0, len(offsets) - 1)
                 lanes = np.rint(lane + (safe_lanes[:, None] - lane) * fraction[None, :]).astype(int)  # (M, S)
-                # hard: would hit an obstacle, cross a stop line on red or leave the road
+                # hard: would hit an obstacle or leave the road
                 allowed = ~blocked[step_rows[None, None, :], cells[:, None, :], lanes[None, :, :]].any(axis=2)  # (A, M)
                 allowed &= in_range[None, :]
                 # a vehicle cannot move sideways while standing still
                 allowed &= (lateral_moves[None, :] == 0) | (travelled[:, -1:] > 0.0)
+                for stop in lines_ahead:
+                    # hard: the front bumper may not be past a stop line at a sub-step where its signal says stop
+                    past_line = station + travelled + half_length > stop.station  # (A, S)
+                    allowed &= ~(past_line & stop.must_stop[step_rows][None, :]).any(axis=1)[:, None]
                 if layer + 1 == num_layers:
                     # hard: the plan may not end in a state from which a collision is unavoidable.
                     # Braking as hard as the actions allow, the vehicle must stop before anything
-                    # that is blocked at the last predicted step.
-                    stop_cells = cells_of(next_stations + next_speeds**2 / (2.0 * strongest_brake))
+                    # that is blocked at the last predicted step...
+                    stopping_point = next_stations + next_speeds**2 / (2.0 * strongest_brake)
+                    stop_cells = cells_of(stopping_point)
                     ahead_blocked = blocked_before[stop_cells[:, None] + 1, safe_lanes[None, :]] - blocked_before[here[:, None], safe_lanes[None, :]]
                     allowed &= ahead_blocked == 0
+                    for stop in lines_ahead:
+                        # ...and with its front bumper not past a stop line that still says stop at that step.
+                        if stop.must_stop[num_steps]:
+                            allowed &= (stopping_point + half_length <= stop.station)[:, None]
                 lateral_rate = (offsets[safe_lanes] - offsets[lane]) / step
                 lateral_cost = (
                     cfg.weight_lateral_speed * lateral_rate**2 + cfg.weight_lateral_offset * ((offsets[safe_lanes] + offsets[lane]) / 2.0) ** 2
