@@ -15,7 +15,7 @@ cena: nenhuma cena contribui ao mesmo tempo para o treino e para o teste.
 \begin{table}[t]
 \centering
 \caption{Erro final de posição (FDE), em metros: média e desvio-padrão
-  das cinco partes da validação cruzada. «(mapa)»: posição prevista
+  das cinco partes da validação cruzada. \aspas{(mapa)}: posição prevista
   diretamente em coordenadas do mapa. Os três últimos modelos usam o
   referencial do veículo e a correção à velocidade constante.}
 \label{tab:previsao}
@@ -25,11 +25,11 @@ Modelo & \un{1}{s} & \un{3}{s} & \un{5}{s} \\
 \midrule
 Velocidade constante & $0,68 \pm 0,02$ & $4,97 \pm 0,35$ & $12,57 \pm 0,90$ \\
 Aceleração constante & $0,44 \pm 0,02$ & $3,32 \pm 0,12$ & $9,71 \pm 0,35$ \\
-Floresta aleatória (mapa)
+\emph{Random forest} (mapa)
   & $0,89 \pm 0,10$ & $4,25 \pm 0,37$ & $10,02 \pm 0,73$ \\
 \midrule
 Árvore de decisão & $0,43 \pm 0,02$ & $2,78 \pm 0,14$ & $7,50 \pm 0,35$ \\
-Floresta aleatória & $0,39 \pm 0,01$ & $2,47 \pm 0,12$ & $6,66 \pm 0,32$ \\
+\emph{Random forest} & $0,39 \pm 0,01$ & $2,47 \pm 0,12$ & $6,66 \pm 0,32$ \\
 \emph{Gradient boosting} & $0,37 \pm 0,01$ & $2,36 \pm 0,10$ & $6,52 \pm 0,34$ \\
 \bottomrule
 \end{tabular*}
@@ -39,20 +39,20 @@ A \cref{tab:previsao} mostra três resultados. O modelo de velocidade constante
 tem um erro de \un{4,97}{m} a \un{3}{s} e \un{12,57}{m} a \un{5}{s}, valores coerentes
 com os \un{5,7}{m} e \un{14,1}{m} publicados para o mesmo conjunto de
 dados em horizontes ligeiramente mais longos (\cref{tab:baselines}). A
-representação conta mais do que o modelo: a mesma floresta aleatória, a
+representação conta mais do que o modelo: o mesmo \emph{random forest}, a
 prever a posição em coordenadas do mapa, perde para a aceleração
 constante; no referencial do veículo e a prever a correção, reduz o erro
 da velocidade constante para cerca de metade a 3 e a \un{5}{s}.
-Por fim, os três modelos clássicos obtêm resultados próximos, com a floresta aleatória e o \emph{gradient boosting}
+Por fim, os três modelos clássicos obtêm resultados próximos, com o \emph{random forest} e o \emph{gradient boosting}
 praticamente empatados.
 
 \begin{figure}[t]
 \centering
 \includegraphics{figuras/importancias.pdf}\hfill
 \includegraphics{figuras/confusao.pdf}
-\caption{Esquerda: peso das seis variáveis mais importantes na floresta
-  aleatória de previsão. Direita: matriz de confusão da floresta
-  aleatória na classificação de manobras (cada linha soma 1).}
+\caption{Esquerda: peso das seis variáveis mais importantes no \emph{random forest}
+  de previsão. Direita: matriz de confusão do \emph{random forest}
+  na classificação de manobras (cada linha soma 1).}
 \label{fig:previsao}
 \end{figure}
 
@@ -69,7 +69,7 @@ Com a mesma representação, a regressão linear tem um erro de \un{3,10}{m} a
 \un{3}{s}, os vizinhos mais próximos \un{2,70}{m} (\un{3,86}{m} sem
 normalizar as variáveis) e uma máquina de vetores de suporte
 \un{2,34}{m}, ao nível do \emph{gradient boosting} mas com quase o triplo
-do tempo de treino da floresta. Os modelos baseados em árvores
+do tempo de treino do \emph{random forest}. Os modelos baseados em árvores
 conjugam bons resultados, treino
 rápido, dispensa de normalização e a importância de cada variável.
 Aumentar o número de cenas de treino traz pouco ganho (\un{2,58}{m} com 25 cenas, \un{2,47}{m} com 119): os próximos
@@ -81,15 +81,15 @@ Para confirmar que o resultado não depende da amostra, repetiu-se a
 validação num segundo conjunto, de 178 cenas diferentes (6\,142
 amostras), extraído sem as variáveis do veículo da frente. A \un{3}{s},
 a velocidade constante erra \un{4,68}{m}, a aceleração constante
-\un{3,28}{m}, a floresta em coordenadas do mapa \un{4,03}{m} e a
-floresta proposta \un{2,69}{m}. A ordem e as proporções mantêm-se.
+\un{3,28}{m}, o \emph{random forest} em coordenadas do mapa \un{4,03}{m} e o
+\emph{random forest} proposto \un{2,69}{m}. A ordem e as proporções mantêm-se.
 
 \paragraph{Classificação de manobras.}
 O mesmo conjunto de variáveis serve para classificar a manobra dos
-\un{3}{s} seguintes em cinco classes. Com a mesma validação cruzada, a
-floresta aleatória obtém uma exatidão de 74,9\% (F1 macro 0,74) e o \emph{gradient
+\un{3}{s} seguintes em cinco classes. Com a mesma validação cruzada, o
+\emph{random forest} obtém uma exatidão de 74,9\% (F1 macro 0,74) e o \emph{gradient
 boosting} 79,8\% (0,77); prever sempre a classe mais frequente daria
-55\%. A classe mais difícil é «em frente», frequentemente confundida com
+55\%. A classe mais difícil é \aspas{em frente}, frequentemente confundida com
 acelerações e
 travagens ligeiras (\cref{fig:previsao}).
 
@@ -112,7 +112,7 @@ Previsão & Colisões (\%) & Conflitos (\%) & Travagens \\
 \midrule
 Nenhuma & 7,5 [4,4; 10,8] & 21,8 [16,3; 27,3] & 0,11 \\
 Velocidade constante & 7,3 [4,2; 10,6] & 20,7 [15,6; 25,7] & 0,02 \\
-Floresta aleatória & 7,6 [4,6; 11,0] & 20,2 [15,1; 25,4] & 0,02 \\
+\emph{Random forest} & 7,6 [4,6; 11,0] & 20,2 [15,1; 25,4] & 0,02 \\
 Futuro real & 7,0 [3,9; 10,4] & 16,7 [12,0; 21,4] & 0,04 \\
 \bottomrule
 \end{tabular*}
@@ -121,12 +121,12 @@ Futuro real & 7,0 [3,9; 10,4] & 16,7 [12,0; 21,4] & 0,04 \\
 A \cref{tab:planeamento} compara as quatro fontes de previsão. Cada
 situação é um instante de uma cena com pelo menos um veículo à frente do
 veículo autónomo, a menos de \un{25}{m}; em cada parte da validação
-cruzada, a floresta é treinada nas outras quatro. Pelo critério de
+cruzada, o \emph{random forest} é treinado nas outras quatro. Pelo critério de
 distância, conhecer o futuro supera todas as outras fontes:
 entre 3,5 e 5,1 pontos percentuais a menos de conflitos, com intervalos que
 excluem o zero. Planear sem previsão distingue-se sobretudo pelas
 travagens máximas, cinco vezes mais frequentes. Entre a velocidade
-constante e a floresta aleatória a diferença é de 0,4 pontos, com
+constante e o \emph{random forest} a diferença é de 0,4 pontos, com
 intervalo de $-0,8$ a $1,9$: as duas fontes não se distinguem. Pelo critério de
 colisão, com as caixas dos veículos, as quatro fontes ficam todas perto
 de 7\%, incluindo o futuro real. O ganho de exatidão da

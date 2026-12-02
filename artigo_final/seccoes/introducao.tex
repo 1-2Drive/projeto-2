@@ -13,7 +13,7 @@ que foi observado até ao momento.
 Este artigo aborda conjuntamente estas duas vertentes do problema.
 No que respeita à previsão, procura-se quantificar o ganho obtido com os
 modelos clássicos de aprendizagem automática (árvores
-de decisão, florestas aleatórias, \emph{gradient boosting}) face às
+de decisão, \emph{random forests}, \emph{gradient boosting}) face às
 extrapolações físicas mais simples. A restrição a modelos clássicos é
 deliberada: estes treinam-se em segundos num computador comum, funcionam com
 volumes reduzidos de dados e permitem identificar as
@@ -38,7 +38,7 @@ Os principais contributos deste artigo são:
   \item uma revisão do estado da arte em previsão de trajetórias, em
     planeamento de movimento e na articulação entre ambos
     (\cref{sec:estado-arte});
-  \item uma arquitetura do tipo «prever para planear», que combina modelos clássicos
+  \item uma arquitetura do tipo \aspas{prever para planear}, que combina modelos clássicos
     com um planeador A* (\cref{sec:abordagem});
   \item resultados preliminares obtidos a partir de 149 cenas reais, com as
     respetivas limitações (\cref{sec:resultados}).
