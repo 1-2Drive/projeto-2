@@ -14,6 +14,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))  # the waymo_open_dataset package lives inside src/
 
 from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
 from src.preprocessing.sequence_extractor import SequenceExtractor

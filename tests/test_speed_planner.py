@@ -151,6 +151,84 @@ def test_red_light_is_not_crossed_and_green_is():
     assert green.stations[-1] > 30.0
 
 
+@pytest.mark.parametrize("gap", [0.24, 0.10, 0.01, 0.0])
+def test_stopped_just_before_a_red_line_the_vehicle_stays_behind_it(gap):
+    """A plan may stop with the front bumper anywhere up to the line, and the next plan starts from there."""
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    line = 50.0
+    start = line - CAR[0] / 2 - gap  # stopped with the front bumper `gap` metres before the line
+    red = [StopConstraint(line, np.ones(steps + 1, bool))]
+    plan = planner.plan(straight_path(), start, 0.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=red)
+    assert plan.feasible  # waiting at the line is an ordinary plan, not an emergency stop
+    assert (plan.stations + CAR[0] / 2).max() <= line
+
+
+def test_lateral_planner_stopped_just_before_a_red_line_stays_behind_it():
+    planner = SpeedPlanner(PlannerConfig(max_lateral_offset=1.5))
+    steps = int(planner.config.horizon / DT)
+    line = 50.0
+    start = line - CAR[0] / 2 - 0.10
+    red = [StopConstraint(line, np.ones(steps + 1, bool))]
+    plan = planner.plan(straight_path(), start, 0.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=red)
+    assert plan.feasible
+    assert (plan.stations + CAR[0] / 2).max() <= line
+
+
+def test_red_line_already_behind_the_front_bumper_does_not_block():
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    line = 50.0
+    start = line - CAR[0] / 2 + 0.10  # the front bumper is already 0.10 m past the line
+    red = [StopConstraint(line, np.ones(steps + 1, bool))]
+    plan = planner.plan(straight_path(), start, 0.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=red)
+    assert plan.feasible and plan.stations[-1] > start + 10.0  # nothing holds it back: it drives on
+
+
+def test_stopped_just_before_a_green_line_the_vehicle_goes():
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    line = 50.0
+    start = line - CAR[0] / 2 - 0.10
+    green = [StopConstraint(line, np.zeros(steps + 1, bool))]
+    plan = planner.plan(straight_path(), start, 0.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=green)
+    assert plan.feasible and plan.stations[-1] > start + 10.0
+
+
+def test_stopped_at_a_line_that_turns_green_the_vehicle_waits_and_then_goes():
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    line = 50.0
+    start = line - CAR[0] / 2 - 0.10
+    red = np.arange(steps + 1) < 20  # the signal says stop during the first 2 s and go from then on
+    plan = planner.plan(straight_path(), start, 0.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=[StopConstraint(line, red)])
+    front = plan.stations + CAR[0] / 2
+    assert plan.feasible
+    assert front[red].max() <= line  # behind the line at every step that says stop
+    assert front[-1] > line  # and past it once it says go
+
+
+def test_plan_ends_slow_enough_to_stop_before_a_red_line():
+    """The plan does not reach the line, but holding its speed the vehicle could no longer stop before it."""
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    line = 23.0  # holding 4 m/s for the 5 s of the plan would leave the front bumper 0.6 m before it
+    red = [StopConstraint(line, np.ones(steps + 1, bool))]
+    plan = planner.plan(straight_path(), 0.0, 4.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=4.0, stops=red)
+    assert plan.feasible
+    stopping = plan.speeds[-1] ** 2 / (2 * -min(planner.config.accelerations))
+    assert plan.stations[-1] + CAR[0] / 2 + stopping <= line
+
+
+def test_stop_signal_shorter_than_the_horizon_is_refused():
+    """Like a prediction that ends before the horizon: the planner does not guess the missing steps."""
+    planner = SpeedPlanner()
+    steps = int(planner.config.horizon / DT)
+    short = [StopConstraint(50.0, np.ones(steps // 2, bool))]
+    with pytest.raises(ValueError, match="stop signal"):
+        planner.plan(straight_path(), 0.0, 8.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=13.4, stops=short)
+
+
 def test_unavoidable_situation_returns_the_emergency_stop():
     planner = SpeedPlanner()
     steps = int(planner.config.horizon / DT)
@@ -162,7 +240,7 @@ def test_unavoidable_situation_returns_the_emergency_stop():
 
 
 # ----------------------------------------------------------------------------- scenes
-def make_scene(num_steps=120, lead_speed=8.0, lead_brakes_at=None, ego_speed=8.0, red_until=None):
+def make_scene(num_steps=120, lead_speed=8.0, lead_brakes_at=None, ego_speed=8.0, red_until=None, stop_line_at=40.0):
     """Ego driving east on a straight road with one vehicle 30 m ahead; optionally the lead brakes to a stop."""
     times = np.arange(num_steps) * DT
     positions = np.zeros((2, num_steps, 2))
@@ -176,7 +254,7 @@ def make_scene(num_steps=120, lead_speed=8.0, lead_brakes_at=None, ego_speed=8.0
     velocities[1, :, 0] = lead_v
     stop_lines = []
     if red_until is not None:
-        stop_lines = [StopLine(1, np.array([40.0, 0.0]), times < red_until)]
+        stop_lines = [StopLine(1, np.array([stop_line_at, 0.0]), times < red_until)]
     return SceneLog(
         scenario_id="synthetic", dt=DT, track_ids=np.array([10, 20]), object_types=np.array([1, 1]),
         positions=positions, headings=np.zeros((2, num_steps)), velocities=velocities,
@@ -230,6 +308,33 @@ def test_episode_stops_at_a_red_light():
     result = run_episode(scene, 10, ConstantVelocityPrediction(), SpeedPlanner(), SimulationConfig(duration=8.0))
     assert not result.red_light_crossed
     assert result.progress + CAR[0] / 2 <= 40.0 - scene.positions[0, 10, 0] + 1e-6
+
+
+def test_waiting_at_a_red_light_never_crosses_it_and_every_plan_is_feasible():
+    """
+    In closed loop the vehicle stops where its plan ended, a few centimetres or decimetres before the
+    line, and plans again from there every second. Moving the line over one cell of the station grid
+    in 0.05 m steps, at two approach speeds, makes it stop at many different distances from the line.
+    """
+    config = SimulationConfig(duration=12.0)
+    crossed, emergency_stops, away_from_the_line = [], [], []
+    for ego_speed in (4.0, 8.0):
+        start_bumper = ego_speed * 10 * DT + CAR[0] / 2  # the episode starts at step 10
+        braking_distance = ego_speed**2 / (2 * 3.0)  # at 3 m/s^2: a line this close keeps the approach, and the test, short
+        for shift in 0.05 * np.arange(11):
+            line = float(start_bumper + braking_distance + 1.0 + shift)
+            scene = make_scene(num_steps=198, lead_speed=20.0, ego_speed=ego_speed, red_until=100.0, stop_line_at=line)
+            result = run_episode(scene, 10, ConstantVelocityPrediction(), SpeedPlanner(), config)
+            case = f"approach at {ego_speed} m/s, line at {line:.2f} m"
+            if result.red_light_crossed:
+                crossed.append(case)
+            if result.infeasible_plans:
+                emergency_stops.append(case)
+            if not -1e-6 <= line - (start_bumper + result.progress) < 1.0:  # where the front bumper ended
+                away_from_the_line.append(case)
+    assert crossed == []
+    assert emergency_stops == []  # braking for the line and standing at it are ordinary plans
+    assert away_from_the_line == []  # the vehicle did drive up to the line and wait there
 
 
 def test_speed_limit_is_reached_exactly():

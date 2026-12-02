@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 from typing import Generator, List, Optional, Tuple, Union
 
-import tensorflow as tf
 from waymo_open_dataset.protos import scenario_pb2
 
 
@@ -144,6 +143,10 @@ def iter_scenarios(
     Yields:
         scenario_pb2.Scenario objects.
     """
+    # TensorFlow is only needed to read the files, so it is imported here: everything else
+    # in this package (discovery, parsing, export) works on a machine without it.
+    import tensorflow as tf
+
     if tfrecord_files is None:
         files = discover_tfrecords()
     elif isinstance(tfrecord_files, (str, Path)):

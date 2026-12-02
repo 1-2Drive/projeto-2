@@ -56,7 +56,7 @@ Os ficheiros gerados em `data/processed/` (`planning_scenes.pkl`, `planning_samp
 
 ## Como funciona o planeador
 
-1. **Grelha S-T.** Para cada instante do horizonte e cada posição ao longo do caminho (de 0,5 em 0,5 m), verifica-se se a caixa do veículo se sobrepõe à caixa prevista de algum objeto, com margem de segurança. O resultado é uma tabela de células bloqueadas. As linhas de paragem com vermelho bloqueiam tudo o que fica para lá delas.
+1. **Grelha S-T.** Para cada instante do horizonte e cada posição ao longo do caminho (de 0,5 em 0,5 m), verifica-se se a caixa do veículo se sobrepõe à caixa prevista de algum objeto, com margem de segurança. O resultado é uma tabela de células bloqueadas. As linhas de paragem com vermelho não entram na grelha: verificam-se diretamente na posição do para-choques da frente, em cada instante, porque uma célula de 0,5 m não chega para saber de que lado da linha o veículo está.
 2. **Pesquisa.** Um estado é (instante, distância, velocidade). A cada 0,5 s escolhe-se uma de seis acelerações (−4 a +2 m/s²). Uma transição que passe por uma célula bloqueada não é gerada.
 3. **Restrições rígidas:** não sobrepor nenhum objeto previsto; não passar o vermelho; não acelerar acima do limite; acabar o plano num estado de onde ainda dá para parar a tempo.
 4. **Restrições suaves (custos):** tempo perdido face à velocidade desejada, aceleração, variação da aceleração, excesso de velocidade em curva.
