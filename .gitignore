@@ -34,3 +34,10 @@ Thumbs.db
 data/processed/planning_scenes.pkl
 data/processed/planning_samples.csv
 data/processed/closed_loop_results*.csv
+# Same rule: final-test scenes and results, evaluate_planner_cv.py results, the .json run record saved next to each result
+data/processed/closed_loop_results*.json
+data/processed/test_scenes.pkl
+data/processed/test_samples.csv
+data/processed/final_test_results.csv
+data/processed/final_test_results.json
+data/processed/planner_cv_results.csv

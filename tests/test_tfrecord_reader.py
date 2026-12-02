@@ -31,7 +31,7 @@ def test_get_dataset_metadata():
     assert len(metadata["files"]) == metadata["file_count"]
 
 
-def test_iter_scenarios_limit():
+def test_iter_scenarios_limit(requires_tensorflow):
     scenarios = list(iter_scenarios(max_scenarios=2))
     assert len(scenarios) == 2
     for sc in scenarios:

@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))  # o pacote waymo_open_dataset está dentro de src/
 
 from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
