@@ -44,6 +44,13 @@ class TrajectorySample:
     lead_gap: float
     lead_speed: float
     lead_closing_speed: float
+    # Environmental interaction context (Traffic lights, Pedestrians, Crosswalks)
+    traffic_light_dist: float
+    is_red_light_ahead: float
+    nearest_pedestrian_dist: float
+    pedestrian_ahead_dist: float
+    pedestrian_crossing: float
+    dist_to_crosswalk: float
     # Future displacement ground truth (1s = 10 steps, 3s = 30 steps, 5s = 50 steps).
     # The 5s values are NaN when the agent is not observed 5s later (never extrapolated).
     future_dx_1s: float
@@ -72,6 +79,18 @@ class SequenceExtractor:
     LEAD_HALF_WIDTH = 1.8      # metres to each side (about half a lane)
     LEAD_NONE_GAP = 100.0      # gap reported when nobody is ahead
 
+    # Traffic light search corridor ahead
+    TRAFFIC_LIGHT_MAX_DISTANCE = 80.0
+    TRAFFIC_LIGHT_HALF_WIDTH = 4.5
+
+    # Pedestrian corridor ahead
+    PEDESTRIAN_MAX_DISTANCE = 40.0
+    PEDESTRIAN_HALF_WIDTH = 3.5
+
+    # Crosswalk search corridor ahead
+    CROSSWALK_MAX_DISTANCE = 60.0
+    CROSSWALK_HALF_WIDTH = 5.0
+
     def __init__(
         self,
         history_steps: int = 10,
@@ -79,6 +98,7 @@ class SequenceExtractor:
         max_distance_to_ego: float = 60.0,
         min_agent_speed: float = 0.5,
         step_stride: int = 5,
+        target_object_types: Tuple[int, ...] = (1,),
     ):
         """
         Args:
@@ -87,12 +107,14 @@ class SequenceExtractor:
             max_distance_to_ego: Radius in meters around SDC to consider obstacles.
             min_agent_speed: Threshold in m/s to filter out stationary/parked vehicles.
             step_stride: Stride between sampled time steps to avoid excessive temporal redundancy.
+            target_object_types: Tuple of Waymo object types to extract (1=Vehicle, 2=Pedestrian).
         """
         self.history_steps = history_steps
         self.future_steps = future_steps
         self.max_distance_to_ego = max_distance_to_ego
         self.min_agent_speed = min_agent_speed
         self.step_stride = step_stride
+        self.target_object_types = target_object_types
 
     def extract_from_scenario(self, scenario) -> List[TrajectorySample]:
         """
@@ -112,6 +134,17 @@ class SequenceExtractor:
         min_required_steps = self.history_steps + self.future_steps
         if num_steps < min_required_steps:
             return samples
+
+        # Pre-extract crosswalk polygon centroids from map features
+        crosswalk_centroids = []
+        for mf in getattr(scenario, "map_features", []):
+            if mf.HasField("crosswalk") and mf.crosswalk.polygon:
+                pts = [[p.x, p.y] for p in mf.crosswalk.polygon]
+                if pts:
+                    cx = sum(p[0] for p in pts) / len(pts)
+                    cy = sum(p[1] for p in pts) / len(pts)
+                    crosswalk_centroids.append([cx, cy])
+        cw_xy = np.array(crosswalk_centroids) if crosswalk_centroids else np.empty((0, 2))
 
         # Loop through valid observation timestamps
         for t_curr in range(self.history_steps, num_steps - self.future_steps, self.step_stride):
@@ -137,12 +170,28 @@ class SequenceExtractor:
             snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
             snap_len = np.array([st.length for _, st in snap])
 
-            # Iterate over all non-SDC tracks (focusing on vehicles: object_type == 1)
+            # Extract traffic light stop points (states: 1=ARROW_STOP, 4=STOP, 7=FLASHING_STOP)
+            red_stop_pts = []
+            if hasattr(scenario, "dynamic_map_states") and t_curr < len(scenario.dynamic_map_states):
+                dms = scenario.dynamic_map_states[t_curr]
+                for ls in dms.lane_states:
+                    if ls.state in (1, 4, 7) and (ls.stop_point.x != 0.0 or ls.stop_point.y != 0.0):
+                        red_stop_pts.append([ls.stop_point.x, ls.stop_point.y])
+            red_stop_xy = np.array(red_stop_pts) if red_stop_pts else np.empty((0, 2))
+
+            # Snapshot of pedestrians observed at this instant (object_type == 2)
+            ped_snap = [
+                (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
+                if tr.object_type == 2 and t_curr < len(tr.states) and tr.states[t_curr].valid
+            ]
+            ped_xy = np.array([[st.center_x, st.center_y] for _, st in ped_snap]) if ped_snap else np.empty((0, 2))
+            ped_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in ped_snap]) if ped_snap else np.empty((0, 2))
+
+            # Iterate over all non-SDC tracks (vehicles or configured target object types)
             for idx, track in enumerate(tracks):
                 if idx == sdc_index:
                     continue
-                # object_type 1 = TYPE_VEHICLE
-                if track.object_type != 1:
+                if track.object_type not in self.target_object_types:
                     continue
 
                 states = list(track.states)
@@ -160,7 +209,8 @@ class SequenceExtractor:
                 agent_vx = curr_st.velocity_x
                 agent_vy = curr_st.velocity_y
                 agent_speed = float(np.hypot(agent_vx, agent_vy))
-                if agent_speed < self.min_agent_speed:
+                speed_thresh = 0.2 if track.object_type == 2 else self.min_agent_speed
+                if agent_speed < speed_thresh:
                     continue
 
                 # Check if history is valid
@@ -249,6 +299,68 @@ class SequenceExtractor:
                 fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
                 fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
 
+                # 1. Traffic light stop line ahead in vehicle corridor
+                if len(red_stop_xy) > 0:
+                    d_stop = red_stop_xy - np.array([curr_st.center_x, curr_st.center_y])
+                    lon_stop = cos_ag * d_stop[:, 0] + sin_ag * d_stop[:, 1]
+                    lat_stop = -sin_ag * d_stop[:, 0] + cos_ag * d_stop[:, 1]
+                    ahead_stop = (
+                        (lon_stop > 1.0)
+                        & (lon_stop < self.TRAFFIC_LIGHT_MAX_DISTANCE)
+                        & (np.abs(lat_stop) < self.TRAFFIC_LIGHT_HALF_WIDTH)
+                    )
+                    if ahead_stop.any():
+                        traffic_light_dist = float(np.min(lon_stop[ahead_stop]))
+                        is_red_light_ahead = 1.0
+                    else:
+                        traffic_light_dist = self.LEAD_NONE_GAP
+                        is_red_light_ahead = 0.0
+                else:
+                    traffic_light_dist = self.LEAD_NONE_GAP
+                    is_red_light_ahead = 0.0
+
+                # 2. Pedestrian proximity and crossing ahead in vehicle corridor
+                if len(ped_xy) > 0:
+                    d_peds = ped_xy - np.array([curr_st.center_x, curr_st.center_y])
+                    nearest_pedestrian_dist = float(np.min(np.hypot(d_peds[:, 0], d_peds[:, 1])))
+
+                    lon_ped = cos_ag * d_peds[:, 0] + sin_ag * d_peds[:, 1]
+                    lat_ped = -sin_ag * d_peds[:, 0] + cos_ag * d_peds[:, 1]
+                    ahead_ped = (
+                        (lon_ped > 0.5)
+                        & (lon_ped < self.PEDESTRIAN_MAX_DISTANCE)
+                        & (np.abs(lat_ped) < self.PEDESTRIAN_HALF_WIDTH)
+                    )
+                    if ahead_ped.any():
+                        pedestrian_ahead_dist = float(np.min(lon_ped[ahead_ped]))
+                        k = int(np.argmin(np.where(ahead_ped, lon_ped, np.inf)))
+                        v_lat_ped = -sin_ag * ped_vel[k, 0] + cos_ag * ped_vel[k, 1]
+                        pedestrian_crossing = 1.0 if abs(v_lat_ped) > 0.2 or abs(lat_ped[k]) < 2.0 else 0.0
+                    else:
+                        pedestrian_ahead_dist = self.LEAD_NONE_GAP
+                        pedestrian_crossing = 0.0
+                else:
+                    nearest_pedestrian_dist = self.LEAD_NONE_GAP
+                    pedestrian_ahead_dist = self.LEAD_NONE_GAP
+                    pedestrian_crossing = 0.0
+
+                # 3. Crosswalk distance ahead in corridor
+                if len(cw_xy) > 0:
+                    d_cw = cw_xy - np.array([curr_st.center_x, curr_st.center_y])
+                    lon_cw = cos_ag * d_cw[:, 0] + sin_ag * d_cw[:, 1]
+                    lat_cw = -sin_ag * d_cw[:, 0] + cos_ag * d_cw[:, 1]
+                    ahead_cw = (
+                        (lon_cw > 1.0)
+                        & (lon_cw < self.CROSSWALK_MAX_DISTANCE)
+                        & (np.abs(lat_cw) < self.CROSSWALK_HALF_WIDTH)
+                    )
+                    if ahead_cw.any():
+                        dist_to_crosswalk = float(np.min(lon_cw[ahead_cw]))
+                    else:
+                        dist_to_crosswalk = self.LEAD_NONE_GAP
+                else:
+                    dist_to_crosswalk = self.LEAD_NONE_GAP
+
                 sample = TrajectorySample(
                     scenario_id=scenario.scenario_id,
                     track_id=track.id,
@@ -277,6 +389,12 @@ class SequenceExtractor:
                     lead_gap=lead_gap,
                     lead_speed=lead_speed,
                     lead_closing_speed=lead_closing_speed,
+                    traffic_light_dist=traffic_light_dist,
+                    is_red_light_ahead=is_red_light_ahead,
+                    nearest_pedestrian_dist=nearest_pedestrian_dist,
+                    pedestrian_ahead_dist=pedestrian_ahead_dist,
+                    pedestrian_crossing=pedestrian_crossing,
+                    dist_to_crosswalk=dist_to_crosswalk,
                     future_dx_1s=fut_dx_1s,
                     future_dy_1s=fut_dy_1s,
                     future_dx_3s=fut_dx_3s,

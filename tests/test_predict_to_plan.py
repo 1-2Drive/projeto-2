@@ -71,6 +71,12 @@ def mock_trajectory_df():
         "lateral_gap": np.random.uniform(-5, 5, n),
         "yaw_rate_1s": np.random.uniform(-0.1, 0.1, n),
         "agent_accel_est": np.random.uniform(-1, 1, n),
+        "traffic_light_dist": np.random.uniform(5, 100, n),
+        "is_red_light_ahead": np.random.choice([0.0, 1.0], size=n),
+        "nearest_pedestrian_dist": np.random.uniform(2, 50, n),
+        "pedestrian_ahead_dist": np.random.uniform(5, 100, n),
+        "pedestrian_crossing": np.random.choice([0.0, 1.0], size=n),
+        "dist_to_crosswalk": np.random.uniform(5, 100, n),
     }
 
     # Ground truth future displacements
@@ -442,6 +448,42 @@ def test_planning_baselines_dijkstra_and_greedy():
     assert len(s_g) == 21
     assert dijkstra.last_expansions > 0
     assert greedy.last_expansions > 0
+
+
+def test_traffic_light_and_pedestrian_features(mock_trajectory_df):
+    """Verifies that traffic light and pedestrian interaction features are properly handled in the ML pipeline."""
+    # 1. Feature columns inclusion
+    new_cols = [
+        "traffic_light_dist",
+        "is_red_light_ahead",
+        "nearest_pedestrian_dist",
+        "pedestrian_ahead_dist",
+        "pedestrian_crossing",
+        "dist_to_crosswalk",
+    ]
+    for col in new_cols:
+        assert col in PandasFeaturePipeline.FEATURE_COLS
+        assert col in PandasFeaturePipeline.AGENT_FRAME_FEATURE_COLS
+
+    # 2. Model training and prediction with these features
+    train_df = mock_trajectory_df.iloc[:70]
+    test_df = mock_trajectory_df.iloc[70:]
+
+    predictor = MLTrajectoryPredictor(model_type="random_forest", n_estimators=10, max_depth=4)
+    predictor.fit(train_df)
+    preds = predictor.predict_displacements(test_df)
+    assert preds["3s"].shape == (len(test_df), 2)
+
+    # 3. Backward compatibility when context columns are omitted
+    legacy_df = mock_trajectory_df.drop(columns=new_cols)
+    legacy_features = PandasFeaturePipeline.add_agent_frame_features(legacy_df)
+    for col in new_cols:
+        assert col in legacy_features.columns
+        if "dist" in col:
+            assert (legacy_features[col] == 100.0).all()
+        elif "is_red" in col or "crossing" in col:
+            assert (legacy_features[col] == 0.0).all()
+
 
 
 

@@ -63,6 +63,12 @@ class PandasFeaturePipeline:
         "yaw_rate_1s",
         "agent_accel_est",
         "ego_speed",
+        "traffic_light_dist",
+        "is_red_light_ahead",
+        "nearest_pedestrian_dist",
+        "pedestrian_ahead_dist",
+        "pedestrian_crossing",
+        "dist_to_crosswalk",
     ]
 
     # Input features in the AGENT's own frame (x = forward, y = left of the vehicle).
@@ -82,6 +88,12 @@ class PandasFeaturePipeline:
         "lead_gap",
         "lead_speed",
         "lead_closing_speed",
+        "traffic_light_dist",
+        "is_red_light_ahead",
+        "nearest_pedestrian_dist",
+        "pedestrian_ahead_dist",
+        "pedestrian_crossing",
+        "dist_to_crosswalk",
         "rel_x",
         "rel_y",
         "rel_vx",
@@ -117,7 +129,11 @@ class PandasFeaturePipeline:
         - groups (scenario_id series for group-aware CV)
         - metadata (scenario_id, track_id, timesteps for traceability)
         """
-        X = df[cls.FEATURE_COLS].copy()
+        df_feats = df.copy()
+        for col in cls.FEATURE_COLS:
+            if col not in df_feats.columns:
+                df_feats[col] = LEAD_NONE_GAP if ("dist" in col or "gap" in col) else 0.0
+        X = df_feats[cls.FEATURE_COLS].copy()
         y_reg = df[cls.TARGET_REGRESSION_COLS].copy()
         y_cls = df[cls.TARGET_MANEUVER_COL].copy() if cls.TARGET_MANEUVER_COL in df.columns else None
         groups = df["scenario_id"].copy()
@@ -181,6 +197,9 @@ class PandasFeaturePipeline:
         - Curvature proxy (angular yaw rate)
         """
         df_feat = df.copy()
+        for col in ["traffic_light_dist", "is_red_light_ahead", "nearest_pedestrian_dist", "pedestrian_ahead_dist", "pedestrian_crossing", "dist_to_crosswalk"]:
+            if col not in df_feat.columns:
+                df_feat[col] = LEAD_NONE_GAP if ("dist" in col or "gap" in col) else 0.0
 
         # Closing speed: rate of distance reduction along line of sight
         # rel_x, rel_y are agent position relative to ego
@@ -231,9 +250,8 @@ class PandasFeaturePipeline:
         df_feat["past_lon_1s"] = cos_h * px + sin_h * py
         df_feat["past_lat_1s"] = -sin_h * px + cos_h * py
 
-        # Tables extracted before the lead-vehicle features existed do not have these columns.
-        # Fill them with the same values the extractor uses when no vehicle is ahead, so that
-        # older CSV files keep working (the models just cannot use the lead vehicle).
+        # Tables extracted before the lead-vehicle, traffic light, or pedestrian features existed
+        # do not have these columns. Fill them with neutral defaults so older CSV files keep working.
         lead_cols = ["lead_gap", "lead_speed", "lead_closing_speed"]
         if any(col not in df_feat.columns for col in lead_cols):
             warnings.warn(
@@ -241,12 +259,20 @@ class PandasFeaturePipeline:
                 "Extract the samples again to use the lead-vehicle features.",
                 stacklevel=2,
             )
-            if "lead_gap" not in df_feat.columns:
-                df_feat["lead_gap"] = LEAD_NONE_GAP
-            if "lead_speed" not in df_feat.columns:
-                df_feat["lead_speed"] = df_feat["v_lon"]
-            if "lead_closing_speed" not in df_feat.columns:
-                df_feat["lead_closing_speed"] = 0.0
+        extra_defaults = {
+            "lead_gap": LEAD_NONE_GAP,
+            "lead_speed": df_feat["v_lon"],
+            "lead_closing_speed": 0.0,
+            "traffic_light_dist": LEAD_NONE_GAP,
+            "is_red_light_ahead": 0.0,
+            "nearest_pedestrian_dist": LEAD_NONE_GAP,
+            "pedestrian_ahead_dist": LEAD_NONE_GAP,
+            "pedestrian_crossing": 0.0,
+            "dist_to_crosswalk": LEAD_NONE_GAP,
+        }
+        for col, default_val in extra_defaults.items():
+            if col not in df_feat.columns:
+                df_feat[col] = default_val
         return df_feat
 
     @staticmethod
