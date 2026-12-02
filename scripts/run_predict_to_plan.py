@@ -174,13 +174,6 @@ def main():
         max_speed=18.0,
         safety_radius=3.5,
     )
-    planner_2d = AStarTrajectoryPlanner(
-        horizon_steps=30,
-        dt=0.1,
-        max_speed=18.0,
-        safety_radius=3.5,
-        max_expansions=3000,
-    )
     planner_dijkstra = DijkstraTrajectoryPlanner(
         horizon_steps=30,
         dt=0.1,
@@ -198,8 +191,7 @@ def main():
     plan_modes = [
         "Uninformed (1D Reactive)",
         "Constant Velocity (1D)",
-        "ML Predicted (1D A*)",
-        "ML Predicted (2D Frenet A*)",
+        "ML Predicted (A* Planner)",
         "Dijkstra Baseline (1D, h=0)",
         "Greedy Baseline (1D, f=h)",
         "Oracle (1D Ground Truth)",
@@ -293,17 +285,17 @@ def main():
             else:
                 ml_obs[tid] = cv_obs[tid]
 
-        # 1D A* configurations
-        configs_1d = [
+        # Longitudinal A* planning configurations
+        configs = [
             ("Uninformed (1D Reactive)", planner_1d, uninformed_obs),
             ("Constant Velocity (1D)", planner_1d, cv_obs),
-            ("ML Predicted (1D A*)", planner_1d, ml_obs),
+            ("ML Predicted (A* Planner)", planner_1d, ml_obs),
             ("Dijkstra Baseline (1D, h=0)", planner_dijkstra, ml_obs),
             ("Greedy Baseline (1D, f=h)", planner_greedy, ml_obs),
             ("Oracle (1D Ground Truth)", planner_1d, gt_obstacles),
         ]
 
-        for mode_name, pl, pred_obs in configs_1d:
+        for mode_name, pl, pred_obs in configs:
             s_tr, v_tr, a_tr = pl.plan_trajectory(
                 ego_init_v=ego_v,
                 ego_path_xy=ego_path,
@@ -321,29 +313,6 @@ def main():
                 obb_safety_margin=0.1,
             )
             planning_results[mode_name].append(res)
-
-        # 2D Frenet Spatiotemporal A* with Lateral Evasion
-        s_2d, v_2d, a_2d, d_2d = planner_2d.plan_trajectory_2d(
-            ego_init_v=ego_v,
-            ego_path_xy=ego_path,
-            predicted_obstacles=ml_obs,
-            lat_options=[-1.5, 0.0, 1.5],
-            gt_headings=gt_headings,
-            use_obb=True,
-        )
-        res_2d = planner_2d.evaluate_plan_against_ground_truth(
-            mode="ML Predicted (2D Frenet A*)",
-            ego_path_xy=ego_path,
-            s_traj=s_2d,
-            v_traj=v_2d,
-            a_traj=a_2d,
-            gt_obstacles=gt_obstacles,
-            ego_heading=ego_heading,
-            gt_headings=gt_headings,
-            obb_safety_margin=0.1,
-            d_traj=d_2d,
-        )
-        planning_results["ML Predicted (2D Frenet A*)"].append(res_2d)
 
     # Summarize planning results
     plan_summary_rows = []
