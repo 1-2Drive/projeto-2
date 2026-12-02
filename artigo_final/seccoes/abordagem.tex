@@ -22,7 +22,7 @@ A \cref{fig:arquitetura} resume a arquitetura.
   \draw[seta] (prev) -- (plan);
   \draw[seta] (plan) -- (aval);
 \end{tikzpicture}
-\caption{Arquitetura «prever para planear»: das cenas gravadas ao plano de
+\caption{Arquitetura \aspas{prever para planear}: das cenas gravadas ao plano de
   velocidade do veículo autónomo.}
 \label{fig:arquitetura}
 \end{figure}
@@ -66,7 +66,7 @@ características e $f_h$ um modelo treinado para o horizonte $h$. Assim, um
 veículo que segue em frente tem correção nula, qualquer que seja a direção da
 estrada no mapa, e o modelo concentra-se nos desvios: travagens,
 acelerações e curvas. Comparam-se três modelos para $f_h$: árvore de
-decisão (profundidade 6), floresta aleatória (60 árvores, profundidade 8)
+decisão (profundidade 6), \emph{random forest} (60 árvores, profundidade 8)
 e \emph{gradient boosting} baseado em histogramas (80 iterações).
 
 \subsection{Planeador}
@@ -80,7 +80,7 @@ soma o desconforto (quadrado da aceleração) com uma penalização elevada
 por cada passo em que o veículo autónomo fica a menos de \un{3,5}{m} da posição prevista de outro veículo; a
 heurística do A* favorece o progresso. As posições previstas são provenientes de uma de
 quatro fontes: nenhuma (os outros ficam parados), velocidade constante,
-floresta aleatória ou o futuro real, que serve de limite superior. O
+\emph{random forest} ou o futuro real, que serve de limite superior. O
 plano é avaliado face às posições reais de duas formas: pela mesma
 distância de \un{3,5}{m} e pela sobreposição das caixas dos veículos.
 
