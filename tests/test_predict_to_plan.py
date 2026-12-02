@@ -9,8 +9,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.model_selection import GroupKFold, RandomizedSearchCV
+from waymo_open_dataset.protos.scenario_pb2 import Scenario
 
 from scripts.run_predict_to_plan import load_benchmark_splits
+from scripts.refresh_5s_targets import observed_targets
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.trajectory_predictor import (
     ConstantAccelerationPredictor,
@@ -87,6 +89,26 @@ def mock_trajectory_df():
     )
 
     return pd.DataFrame(data)
+
+
+def test_extractor_keeps_required_horizons_when_future_window_is_shorter():
+    scenario = Scenario(scenario_id="test", sdc_track_index=0)
+    scenario.timestamps_seconds.extend(np.arange(32) * 0.2)
+    for track_id, offset in enumerate((0.0, 10.0)):
+        track = scenario.tracks.add(id=track_id, object_type=1)
+        for step in range(32):
+            track.states.add(valid=True, center_x=offset + step * 0.4, velocity_x=2.0, length=4.0)
+    extractor = SequenceExtractor(history_steps=5, future_steps=10, sample_period=0.2)
+    samples = extractor.extract_from_scenario(scenario)
+    assert samples
+    assert samples[0].future_dx_1s == pytest.approx(2.0)
+    assert samples[0].future_dx_3s == pytest.approx(6.0)
+    assert samples[0].future_dx_5s == pytest.approx(10.0)
+
+    requests = {(1, 5): (12.0, 0.0), (1, 10): (14.0, 0.0)}
+    labels = dict(observed_targets(scenario, requests))
+    assert labels[(1, 5)] == pytest.approx((10.0, 0.0, 10.0, 0.0))
+    assert np.isnan(labels[(1, 10)]).all()
 
 
 def test_constant_velocity_predictor(mock_trajectory_df):

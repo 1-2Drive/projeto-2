@@ -65,7 +65,7 @@ build/               PDF e auxiliares (gerado; pode ser apagado)
 
 | O quê | Script |
 |---|---|
-| Tabela de previsão, figuras, classificação de manobras | `python scripts/make_article_figures.py --out artigo_final/figuras` |
+| Tabela de previsão, figuras, classificação de manobras | `python scripts/make_article_figures.py --csv CAMINHO_DAS_AMOSTRAS_DO_ARTIGO --out CAMINHO_DAS_FIGURAS` |
 | Regressão linear, vizinhos mais próximos, SVM, curva de aprendizagem | `python scripts/compare_alternative_models.py` |
 | Tabela do planeador | `python scripts/evaluate_planner_cv.py` |
 
@@ -74,6 +74,7 @@ Os números do artigo foram obtidos com 149 cenas de dois ficheiros
 «segundo conjunto» é o `data/processed/predict_to_plan_samples.csv` do
 repositório (178 cenas, sem essas variáveis). Correr os scripts sobre
 outra tabela muda os números: atualizar o texto em conformidade.
+O gerador grava um `manifesto.json` com o caminho e a assinatura SHA-256 do CSV, o número de partições e os modelos usados.
 
 ## Secções e páginas
 

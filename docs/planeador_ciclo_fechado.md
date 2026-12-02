@@ -5,7 +5,7 @@ Implementa as fases F2 a F7 do antigo `README_BACKEND_PLANEADOR.md`, corrige o a
 ## Como correr
 
 ```bash
-python scripts/extract_planning_scenes.py     # TFRecords -> cenas completas + tabela de amostras
+python scripts/extract_planning_scenes.py --files 'training*'                 # desenvolvimento a partir de TFRecords de treino
 python scripts/evaluate_closed_loop.py --workers 4                            # desenvolvimento: validação cruzada por local
 python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # com desvio lateral
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
@@ -21,6 +21,8 @@ python scripts/evaluate_closed_loop.py --test-scenes data/processed/test_scenes.
 ```
 
 Todos os parâmetros do planeador e da simulação podem ser mudados na linha de comandos (`--horizon`, `--duration`, `--longitudinal-margin`, `--search uniform`, ...). `--help` lista-os.
+
+O horizonte deve ser um múltiplo do passo de decisão na resolução temporal da cena. O intervalo de replaneamento deve caber no horizonte. No fim do episódio, só se executam os passos restantes.
 
 Os ficheiros gerados em `data/processed/` (`planning_scenes.pkl`, `planning_samples.csv`, `closed_loop_results*.csv`) são dados da Waymo e estão no `.gitignore`.
 
@@ -77,13 +79,15 @@ Os objetos que vêm de trás ao longo do caminho que percorremos não bloqueiam:
 
 ### O que garante que treino e teste não se misturam
 
-- **Divisão por local.** A mesma rua aparece em várias cenas (52 das 149 cenas partilham local com outra, em 21 locais). Os locais detetam-se pela forma das faixas e todas as cenas de um local ficam do mesmo lado. Os intervalos de confiança também se calculam por local.
+- **Divisão por local.** O agrupamento compara sequências de pontos de várias faixas sob a mesma translação. Pode reconhecer faixas parcialmente cortadas. Continua a ser uma estimativa do local, dependente dos pontos disponíveis no mapa. Os grupos separam as partições e são a unidade dos intervalos de confiança.
 - **Guarda.** Antes de treinar, o programa confirma que nenhuma cena (nem local) está dos dois lados e pára com erro se estiver.
 - **Previsão só com o passado.** As variáveis do modelo calculam-se no momento, a partir do que aconteceu até ali e da posição do veículo simulado. Qualquer veículo em movimento com 1 s de passado recebe previsão do modelo; já não é preciso que continue visível depois.
 - **Dois modos.** Desenvolvimento (validação cruzada) e teste final (`--test-scenes`), em que o modelo treina em todo o desenvolvimento e conduz cenas postas de lado.
 - **Configuração guardada.** Cada execução grava ao lado dos resultados um `.json` com todos os parâmetros e o commit.
 
 ### Verificações automáticas
+
+Os contactos já presentes no início ficam excluídos até se observar a separação. Um novo contacto do mesmo agente é contabilizado. A comparação principal usa o estado atual dos sinais em todas as fontes de previsão. O relatório mede à parte o efeito de dar ao oráculo acesso aos sinais futuros, mantendo fixas as trajetórias previstas.
 
 No fim de cada execução, o programa aplica o próprio teste a dois casos de resposta conhecida e termina com erro se falharem:
 
@@ -98,7 +102,7 @@ O condutor real passa uma linha com vermelho segundo o teste (2 episódios da me
 
 Dois ficheiros `training_20s`: 149 cenas em 118 locais, 291 episódios em 116 cenas (33 cenas não dão episódio: veículo parado ou cena curta). Floresta aleatória treinada por validação cruzada em 5 partes agrupada por local. Intervalos de confiança a 95% por reamostragem dos locais.
 
-**São resultados de desenvolvimento.** O planeador e as regras de avaliação foram corrigidos a olhar para estas mesmas cenas, por isso os números são otimistas. O valor a reportar é o do teste final em cenas postas de lado, que ainda não foi corrido.
+**São resultados históricos de desenvolvimento.** As tabelas antecedem as correções aos contactos, aos semáforos e ao agrupamento de locais. É preciso repetir a avaliação com as regras atuais. O teste final em cenas postas de lado também ficou por correr.
 
 ### Só velocidade
 

@@ -79,6 +79,7 @@ class SequenceExtractor:
         max_distance_to_ego: float = 60.0,
         min_agent_speed: float = 0.5,
         step_stride: int = 5,
+        sample_period: float = 0.1,
     ):
         """
         Args:
@@ -87,9 +88,15 @@ class SequenceExtractor:
             max_distance_to_ego: Radius in meters around SDC to consider obstacles.
             min_agent_speed: Threshold in m/s to filter out stationary/parked vehicles.
             step_stride: Stride between sampled time steps to avoid excessive temporal redundancy.
+            sample_period: Seconds per observation step.
         """
+        if history_steps < 1 or step_stride < 1 or future_steps < 1:
+            raise ValueError("history_steps, future_steps and step_stride must be positive")
+        if not np.isfinite(sample_period) or not 0 < sample_period <= 1:
+            raise ValueError("sample_period must be positive and at most one second")
+        self.horizon_offsets = tuple(round(horizon / sample_period) for horizon in (1, 3, 5))
         self.history_steps = history_steps
-        self.future_steps = future_steps
+        self.future_steps = max(future_steps, self.horizon_offsets[1])
         self.max_distance_to_ego = max_distance_to_ego
         self.min_agent_speed = min_agent_speed
         self.step_stride = step_stride
@@ -130,7 +137,7 @@ class SequenceExtractor:
             # Used to find who is driving directly ahead of each agent.
             snap = [
                 (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
-                if tr.object_type in (1, 3) and tr.states[t_curr].valid
+                if tr.object_type in (1, 3) and t_curr < len(tr.states) and tr.states[t_curr].valid
             ]
             snap_idx = np.array([i for i, _ in snap])
             snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
@@ -146,6 +153,9 @@ class SequenceExtractor:
                     continue
 
                 states = list(track.states)
+                t_1s, t_3s, t_5s = (t_curr + steps for steps in self.horizon_offsets)
+                if t_3s >= len(states):
+                    continue
                 curr_st = states[t_curr]
                 if not curr_st.valid:
                     continue
@@ -169,10 +179,6 @@ class SequenceExtractor:
                     continue
 
                 # Check future validity (at least at 1s, 3s)
-                t_1s = t_curr + 10
-                t_3s = t_curr + 30
-                t_5s = t_curr + 50
-
                 if not (states[t_1s].valid and states[t_3s].valid):
                     continue
 
@@ -210,7 +216,7 @@ class SequenceExtractor:
 
                 # The 5s target only exists when the agent is really observed 5s later.
                 # Otherwise it is left empty (NaN): no extrapolation and no shorter horizon.
-                if t_5s < num_steps and states[t_5s].valid:
+                if t_5s < min(num_steps, len(states)) and states[t_5s].valid:
                     fut_dx_5s = states[t_5s].center_x - curr_st.center_x
                     fut_dy_5s = states[t_5s].center_y - curr_st.center_y
                 else:

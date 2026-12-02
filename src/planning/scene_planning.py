@@ -57,6 +57,23 @@ class SimulationConfig:
     turn_on_red_speed: float = 2.0  # m/s: the vehicle must be this slow at the line before turning right on red
     turn_on_red_distance: float = 3.0  # metres before the line within which that slow-down counts
 
+    def episode_steps(self, scene: SceneLog) -> int:
+        if not np.isfinite(self.duration) or not np.isfinite(scene.dt) or scene.dt <= 0:
+            raise ValueError("duration and scene resolution must be finite, with a positive resolution")
+        steps = scene.steps(self.duration)
+        if steps < 1:
+            raise ValueError("duration must cover at least one observation step")
+        return steps
+
+    def replan_steps(self, scene: SceneLog, planner: PlannerConfig) -> int:
+        _, horizon = planner.time_grid(scene.dt)
+        if not np.isfinite(self.replan_interval):
+            raise ValueError("replan interval must be finite")
+        interval = scene.steps(self.replan_interval)
+        if not 1 <= interval <= horizon:
+            raise ValueError("replan interval must be between one observation step and the planning horizon")
+        return interval
+
 
 @dataclass
 class EpisodeResult:
@@ -189,7 +206,7 @@ def lateral_corridor(scene: SceneLog, path: ReferencePath, ego_width: float, lim
 
 def episode_start_steps(scene: SceneLog, config: SimulationConfig, replan_steps: Sequence[int]) -> list[int]:
     """Replanning steps at which an episode can start: vehicle observed and moving, and enough scene left."""
-    ego, needed = scene.ego_index, scene.steps(config.duration)
+    ego, needed = scene.ego_index, config.episode_steps(scene)
     spacing = scene.steps(config.episode_spacing)
     starts, last = [], None
     for step in sorted(replan_steps):
@@ -217,6 +234,16 @@ def hit_from_behind(scene: SceneLog, path: ReferencePath, agent: int, step: int,
     )
 
 
+def contact_starts(scene, others, step, position, heading, previous):
+    """Return new contacts and keep a contact active until separation is observed."""
+    alive = others[scene.valid[others, step]]
+    touching = set(alive[boxes_overlap(
+        position, heading, scene.sizes[scene.ego_index],
+        scene.positions[alive, step], scene.headings[alive, step], scene.sizes[alive],
+    )].tolist())
+    return touching - previous, touching | (previous - set(alive.tolist()))
+
+
 def replay_logged_driver(scene: SceneLog, start_step: int, config: SimulationConfig | None = None) -> dict:
     """
     The same checks applied to what the logged driver really did during one episode.
@@ -227,15 +254,12 @@ def replay_logged_driver(scene: SceneLog, start_step: int, config: SimulationCon
     """
     config = config or SimulationConfig()
     ego, ego_size = scene.ego_index, scene.sizes[scene.ego_index]
-    others = np.array([i for i in range(len(scene.track_ids)) if i != ego])
+    others = np.array([i for i in range(len(scene.track_ids)) if i != ego], dtype=int)
     path, logged_station = logged_trail(scene)
     stop_lines = stop_lines_on_path(scene, path, config)
-    steps = range(start_step, min(start_step + scene.steps(config.duration), scene.num_steps - 1) + 1)
-    start_hits = scene.valid[others, start_step] & boxes_overlap(
-        scene.positions[ego, start_step], scene.headings[ego, start_step], ego_size,
-        scene.positions[others, start_step], scene.headings[others, start_step], scene.sizes[others],
-    )
-    checked = set(others[~start_hits].tolist())
+    steps = range(start_step, min(start_step + config.episode_steps(scene), scene.num_steps - 1) + 1)
+    _, contacts = contact_starts(scene, others, start_step, scene.positions[ego, start_step], scene.headings[ego, start_step], set())
+    initial_overlaps = len(contacts)
     at_fault = from_behind = red = False
     released: set[int] = set()
     speeds = np.hypot(*scene.velocities[ego].T)
@@ -248,10 +272,8 @@ def replay_logged_driver(scene: SceneLog, start_step: int, config: SimulationCon
             if step > start_step:
                 crossing = logged_station[step - 1] + ego_size[0] / 2 <= stop_station < front and stop_line.must_stop[step]
                 red |= bool(crossing and id(stop_line) not in released)
-        alive = np.array([a for a in checked if scene.valid[a, step]], dtype=int)
-        hits = alive[boxes_overlap(scene.positions[ego, step], scene.headings[ego, step], ego_size, scene.positions[alive, step], scene.headings[alive, step], scene.sizes[alive])]
+        hits, contacts = contact_starts(scene, others, step, scene.positions[ego, step], scene.headings[ego, step], contacts)
         for agent in hits:
-            checked.discard(int(agent))
             if hit_from_behind(scene, path, int(agent), step, float(logged_station[step]), 0.0, config):
                 from_behind = True
             else:
@@ -259,7 +281,7 @@ def replay_logged_driver(scene: SceneLog, start_step: int, config: SimulationCon
     return {
         "scenario_id": scene.scenario_id, "start_step": int(start_step), "source": "condutor real",
         "at_fault_collision": at_fault, "other_collision": from_behind, "red_light_crossed": red,
-        "initial_overlaps": int(start_hits.sum()),
+        "initial_overlaps": initial_overlaps,
     }
 
 
@@ -269,12 +291,16 @@ def run_episode(
     source,
     planner: SpeedPlanner,
     config: SimulationConfig | None = None,
+    *,
+    future_signals: bool | None = None,
 ) -> EpisodeResult:
     config = config or SimulationConfig()
     planner_config: PlannerConfig = planner.config
     ego = scene.ego_index
     ego_size = scene.sizes[ego]
-    others = np.array([i for i in range(len(scene.track_ids)) if i != ego])
+    others = np.array([i for i in range(len(scene.track_ids)) if i != ego], dtype=int)
+    if not 0 <= start_step < scene.num_steps - 1:
+        raise ValueError("start_step must leave at least one observation step in the scene")
     path, logged_station = logged_trail(scene)
     start_station = float(logged_station[start_step])
     stop_lines = stop_lines_on_path(scene, path, config)
@@ -283,17 +309,15 @@ def run_episode(
     lateral_limit = planner_config.max_lateral_offset
     corridor = lateral_corridor(scene, path, ego_size[1], lateral_limit, config) if lateral_limit > 0 else None
 
-    total_steps = scene.steps(config.duration)
-    replan_every = scene.steps(config.replan_interval)
-    horizon_steps = scene.steps(planner_config.horizon)
+    total_steps = min(config.episode_steps(scene), scene.num_steps - 1 - start_step)
+    replan_every = config.replan_steps(scene, planner_config)
+    _, horizon_steps = planner_config.time_grid(scene.dt)
+    if future_signals is None:
+        future_signals = source.knows_future_signals
     station, speed, acceleration = start_station, float(np.hypot(*scene.velocities[ego, start_step])), 0.0
     lateral, widest = 0.0, 0.0  # offset to the left of the logged path
-    # Objects whose box already overlaps ours at the start (labelling noise, a trailer...) cannot be avoided.
-    start_hits = scene.valid[others, start_step] & boxes_overlap(
-        path.position(station), path.heading(station), ego_size,
-        scene.positions[others, start_step], scene.headings[others, start_step], scene.sizes[others],
-    )
-    checked = set(others[~start_hits].tolist())
+    _, contacts = contact_starts(scene, others, start_step, path.position(station), path.heading(station), set())
+    initial_overlaps = len(contacts)
 
     at_fault = other_collision = red_crossed = left_path = False
     hard_brakes = infeasible = limits = steps_done = 0
@@ -321,7 +345,7 @@ def run_episode(
                 continue
             future = stop_line.must_stop[step : step + horizon_steps + 1]
             known = np.concatenate([future, np.repeat(future[-1:], horizon_steps + 1 - len(future))])
-            stops.append(StopConstraint(stop_station, known if source.knows_future_signals else np.full(horizon_steps + 1, future[0])))
+            stops.append(StopConstraint(stop_station, known if future_signals else np.full(horizon_steps + 1, future[0])))
         # Where no lane matches (inside a junction, say) the last known limit keeps applying.
         matched_limit = speed_limit_at(scene, position, heading, config)
         speed_limit = matched_limit if matched_limit is not None else speed_limit
@@ -335,7 +359,7 @@ def run_episode(
         expanded.append(plan.expanded)
         followers.append(plan.followers)
 
-        for k in range(1, replan_every + 1):
+        for k in range(1, min(replan_every, total_steps - offset) + 1):
             real_step = step + k
             new_station, new_speed = float(plan.stations[k]), float(plan.speeds[k])
             if new_station > path.length:
@@ -353,10 +377,8 @@ def run_episode(
             widest = max(widest, abs(lateral))
             steps_done = offset + k
             position, heading = path.position(station, lateral), float(path.heading(station))
-            alive = np.array([a for a in checked if scene.valid[a, real_step]], dtype=int)
-            hits = alive[boxes_overlap(position, heading, ego_size, scene.positions[alive, real_step], scene.headings[alive, real_step], scene.sizes[alive])]
+            hits, contacts = contact_starts(scene, others, real_step, position, heading, contacts)
             for agent in hits:
-                checked.discard(int(agent))  # each contact is judged once, when it starts
                 follower = hit_from_behind(scene, path, int(agent), real_step, station, lateral, config)
                 # A replayed follower cannot brake for us. It only excuses the planner if we are not
                 # ahead of where the logged vehicle was: otherwise we pulled out in front of it.
@@ -380,7 +402,7 @@ def run_episode(
         left_logged_path=bool(left_path),
         simulated_time=float(steps_done * scene.dt),
         red_light_crossed=bool(red_crossed),
-        initial_overlaps=int(start_hits.sum()),
+        initial_overlaps=initial_overlaps,
         progress=float(station - start_station),
         logged_progress=float(logged_station[start_step + steps_done] - start_station),
         hard_brake_steps=int(hard_brakes),

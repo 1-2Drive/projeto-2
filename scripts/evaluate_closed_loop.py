@@ -68,6 +68,7 @@ OUTCOMES = {
     "other_collision": "embates de um seguidor (não imputáveis)",
     "red_light_crossed": "passagens com vermelho",
 }
+ORACLE_WITH_SIGNALS = "futuro real + sinais"
 
 
 def run_fold(job):
@@ -80,11 +81,14 @@ def run_fold(job):
     planner = SpeedPlanner(planner_config)
     rows, checks = [], []
     for scene in scenes:
-        first, every = scene.steps(feature_settings.history), scene.steps(simulation_config.replan_interval)
+        first = scene.steps(feature_settings.history)
+        every = simulation_config.replan_steps(scene, planner_config)
         for start in episode_start_steps(scene, simulation_config, range(first, scene.num_steps, every)):
             checks.append(replay_logged_driver(scene, start, simulation_config))
             for source in sources:
-                rows.append(run_episode(scene, start, source, planner, simulation_config).as_dict())
+                rows.append(run_episode(scene, start, source, planner, simulation_config, future_signals=False).as_dict())
+            with_signals = run_episode(scene, start, sources[-1], planner, simulation_config, future_signals=True)
+            rows.append({**with_signals.as_dict(), "source": ORACLE_WITH_SIGNALS})
     return rows, checks
 
 
@@ -133,6 +137,12 @@ def main():
     feature_settings = FeatureSettings(**{f.name: getattr(args, f"feature_{f.name}") for f in fields(feature_defaults)})
     scenes = load_scene_logs(args.scenes)[: args.max_scenes]
     test_scenes = load_scene_logs(args.test_scenes) if args.test_scenes else []
+    for scene in {scene.dt: scene for scene in scenes + test_scenes}.values():
+        try:
+            simulation_config.episode_steps(scene)
+            simulation_config.replan_steps(scene, planner_config)
+        except ValueError as exc:
+            parser.error(str(exc))
     assert_disjoint([s.scenario_id for s in scenes], [s.scenario_id for s in test_scenes])
     samples = pd.read_csv(args.samples, dtype={"scenario_id": "string"})
     samples = samples[samples.scenario_id.isin({s.scenario_id for s in scenes})]
@@ -164,6 +174,8 @@ def main():
             rows.extend(fold_rows)
             checks.extend(fold_checks)
             print(f"  parte {i + 1}/{len(jobs)}: {len(rows)} episódios ({time.time() - t0:.0f} s)", flush=True)
+    if not rows:
+        parser.error("nenhuma cena tem um episódio com a duração e os critérios selecionados")
     results = pd.DataFrame(rows)
     results["location"] = results.scenario_id.map(location)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -181,10 +193,13 @@ def main():
         "cenas": args.scenes, "amostras": args.samples, "cenas_de_teste": args.test_scenes,
         "planeador": asdict(planner_config), "simulacao": asdict(simulation_config),
         "previsao": asdict(feature_settings), "modelo": model_kwargs, "partes": len(jobs),
+        "sinais_futuros": {"comparacao_principal": False, "analise_isolada": ORACLE_WITH_SIGNALS},
     }
     Path(args.out).with_suffix(".json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
     sources = list(dict.fromkeys(results.source))
+    primary = [s for s in sources if s != ORACLE_WITH_SIGNALS]
+    primary_results = results[results.source.isin(primary)]
     episodes = results.groupby(["scenario_id", "start_step"]).ngroups
     print(f"\nCenas sem nenhum episódio (veículo parado ou cena curta): {len(evaluated) - results.scenario_id.nunique()}")
     print(f"Episódios: {episodes} por fonte, em {results.scenario_id.nunique()} cenas "
@@ -192,19 +207,27 @@ def main():
           f"horizonte de {planner_config.horizon:g} s)")
 
     for column, label in OUTCOMES.items():
-        wide, rate, diff = bootstrap(results, column, sources, args.bootstrap)
+        wide, rate, diff = bootstrap(primary_results, column, primary, args.bootstrap)
         print(f"\n== {label} (% dos episódios; IC 95% por local)")
-        for s in sources:
+        for s in primary:
             print(f"  {s:<22}{wide[s].mean() * 100:6.1f}  [{rate[s][0] * 100:.1f}; {rate[s][1] * 100:.1f}]  ({int(wide[s].sum())} episódios)")
         if column != "at_fault_collision":
             continue
         # Os episódios da mesma cena sobrepõem-se no tempo, por isso um teste que os trate como
         # independentes (McNemar, por exemplo) seria otimista. A reamostragem por local não tem esse problema.
         print("  diferenças emparelhadas (pontos percentuais; IC 95% por local):")
-        for a, b in combinations(sources, 2):
+        for a, b in combinations(primary, 2):
             lo, hi = diff[(a, b)] * 100
             flag = "" if lo <= 0 <= hi else "  <- o intervalo exclui o zero"
             print(f"    {a} - {b}: {(wide[a].mean() - wide[b].mean()) * 100:+.1f} [{lo:+.1f}; {hi:+.1f}]{flag}")
+
+    oracle_pair = [OraclePrediction.name, ORACLE_WITH_SIGNALS]
+    print("\n== efeito isolado de conhecer os sinais futuros")
+    for column, label in OUTCOMES.items():
+        wide, _, diff = bootstrap(results[results.source.isin(oracle_pair)], column, oracle_pair, args.bootstrap)
+        lo, hi = -diff[tuple(oracle_pair)][::-1] * 100
+        change = (wide[ORACLE_WITH_SIGNALS].mean() - wide[OraclePrediction.name].mean()) * 100
+        print(f"  {label}: {change:+.1f} pp [{lo:+.1f}; {hi:+.1f}]")
 
     summary = results.assign(progress_ratio=results.progress / results.logged_progress.clip(lower=1e-6)).groupby("source", sort=False).agg(
         progresso_vs_real=("progress_ratio", "median"),
@@ -219,12 +242,12 @@ def main():
     )
     print("\n== condução (médias por episódio; progresso = mediana da distância percorrida face ao veículo real)")
     print(summary.round(2).to_string())
-    print(f"\nObjetos já sobrepostos ao veículo no início (excluídos): {results.initial_overlaps.sum() // len(sources)}")
+    print(f"\nContactos iniciais excluídos (média por fonte): {results.initial_overlaps.sum() / len(sources):.1f}")
     print(f"Resultados por episódio em {args.out} (configuração em {Path(args.out).with_suffix('.json').name})")
 
     # Verificações do próprio teste. Se falharem, os números acima não são de confiança.
     driver = pd.DataFrame(checks)
-    oracle = results[results.source == OraclePrediction.name]
+    oracle = results[results.source == ORACLE_WITH_SIGNALS]
     failures = []
     print("\n== verificações do teste")
     hits = int(driver.at_fault_collision.sum())
@@ -233,7 +256,7 @@ def main():
     if hits:
         failures.append(f"o teste atribui {hits} colisões ao condutor real: {sorted(driver[driver.at_fault_collision].scenario_id.unique())[:5]}")
     oracle_rate = float(oracle.at_fault_collision.mean())
-    print(f"  futuro real: {oracle_rate * 100:.1f}% de episódios com colisão (limite {args.max_oracle_rate * 100:.1f}%)")
+    print(f"  futuro real e sinais: {oracle_rate * 100:.1f}% de episódios com colisão (limite {args.max_oracle_rate * 100:.1f}%)")
     if oracle_rate > args.max_oracle_rate:
         failures.append(f"com o futuro real o planeador colide em {oracle_rate * 100:.1f}% dos episódios")
     if failures:

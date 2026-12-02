@@ -208,6 +208,25 @@ def test_stopped_at_a_line_that_turns_green_the_vehicle_waits_and_then_goes():
     assert front[-1] > line  # and past it once it says go
 
 
+def test_green_crossing_remains_valid_when_signal_later_turns_red():
+    planner = SpeedPlanner()
+    _, steps = planner.config.time_grid(DT)
+    line = 5.0
+    red = np.arange(steps + 1) >= 5
+    plan = planner.plan(straight_path(), 0.0, 10.0, CAR, PredictedObstacles.empty(steps), DT,
+                        stops=[StopConstraint(line, red)])
+    assert plan.feasible
+    first_crossing = np.flatnonzero(plan.stations + CAR[0] / 2 > line)[0]
+    assert not red[first_crossing]
+    assert red[-1]
+
+
+def test_horizon_must_fit_the_decision_grid():
+    planner = SpeedPlanner(PlannerConfig(horizon=4.9))
+    with pytest.raises(ValueError, match="whole number of decision steps"):
+        planner.config.time_grid(DT)
+
+
 def test_plan_ends_slow_enough_to_stop_before_a_red_line():
     """The plan does not reach the line, but holding its speed the vehicle could no longer stop before it."""
     planner = SpeedPlanner()
@@ -545,6 +564,7 @@ def test_location_groups_link_scenes_of_the_same_place_whatever_the_origin():
 
     here = scene_with("a", np.zeros(2), range(6))
     same_place = scene_with("b", np.array([1000.0, -250.0]), range(1, 7))  # another origin, five lanes in common
+    same_place.lanes = [Lane(lane.lane_id, lane.polyline[1:-1], lane.speed_limit) for lane in same_place.lanes]
     elsewhere = scene_with("c", np.zeros(2), [6, 7])
     groups = location_groups([here, same_place, elsewhere])
     assert groups["a"] == groups["b"] != groups["c"]

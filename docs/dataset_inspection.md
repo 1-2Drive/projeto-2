@@ -13,6 +13,15 @@ Este painel apresenta a estrutura, contratos de dados, estatísticas e amostras 
 
 O comando `python scripts/run_predict_to_plan.py` usa as três partições fixas e verifica que os IDs de cenário são exclusivos de cada uma. A afinação corre em `train.csv`, o treino final usa `train.csv` e `val.csv`, e a avaliação final usa `test.csv`. Para avaliar outras partições já preparadas, usar `--splits-dir CAMINHO`.
 
+Os CSV versionados contêm alvos históricos a 5 s. Para reconstruir esses alvos com os TFRecords de origem, preservando as linhas e as partições, indicar os ficheiros que cobrem todos os cenários:
+
+```bash
+python scripts/refresh_5s_targets.py --files 'training*' 'validation*' --out-dir /tmp/predict-to-plan-refreshed
+python scripts/run_predict_to_plan.py --splits-dir /tmp/predict-to-plan-refreshed
+```
+
+Uma observação em falta aos 5 s produz um alvo vazio. O manifesto regista os ficheiros de origem e o número de alvos observados de cada partição.
+
 ## 2. Dicionário de Colunas e Contratos Formais
 
 O dataset contém **44 colunas** divididas em 4 grupos funcionais rigorosos:

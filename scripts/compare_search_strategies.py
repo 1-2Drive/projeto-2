@@ -46,12 +46,13 @@ def planning_problems(scenes, planner_config, simulation_config, max_problems):
     source = ConstantVelocityPrediction()
     for scene in scenes:
         ego = scene.ego_index
-        horizon_steps = scene.steps(planner_config.horizon)
-        lattice = range(scene.steps(simulation_config.replan_interval), scene.num_steps, scene.steps(simulation_config.replan_interval))
+        _, horizon_steps = planner_config.time_grid(scene.dt)
+        every = simulation_config.replan_steps(scene, planner_config)
+        lattice = range(every, scene.num_steps, every)
         for step in episode_start_steps(scene, simulation_config, lattice):
             path = logged_path(scene, step)
             position, heading = scene.positions[ego, step], scene.headings[ego, step]
-            others = np.array([i for i in range(len(scene.track_ids)) if i != ego])
+            others = np.array([i for i in range(len(scene.track_ids)) if i != ego], dtype=int)
             near = scene.valid[others, step] & (np.hypot(*(scene.positions[others, step] - position).T) < simulation_config.perception_radius)
             stops = [
                 StopConstraint(station, np.full(horizon_steps + 1, line.must_stop[step]))

@@ -24,14 +24,19 @@ class DataQualityChecker:
         dup_scenarios = summary_df["scenario_id"].duplicated().sum()
         nan_counts = summary_df.isna().sum().to_dict()
         ego_valid_count = int(summary_df["ego_valid"].sum()) if "ego_valid" in summary_df.columns else 0
+        bad_timestamps = 0
+        if "timestamps_count" in summary_df:
+            timestamps = summary_df["timestamps_count"].to_numpy(dtype=float)
+            bad_timestamps = int((~np.isfinite(timestamps) | (timestamps <= 0)).sum())
 
         return {
             "total_scenarios": total,
             "duplicate_scenario_ids": int(dup_scenarios),
             "nan_counts": {k: int(v) for k, v in nan_counts.items() if v > 0},
+            "invalid_timestamp_counts": bad_timestamps,
             "ego_valid_count": ego_valid_count,
             "ego_valid_percentage": round(100.0 * ego_valid_count / max(1, total), 2),
-            "passed": bool(dup_scenarios == 0 and ego_valid_count == total),
+            "passed": bool(total and dup_scenarios == 0 and not any(nan_counts.values()) and not bad_timestamps and ego_valid_count == total),
         }
 
     @staticmethod
@@ -51,12 +56,18 @@ class DataQualityChecker:
 
         # Check speed range on valid records
         valid_subset = objects_df[objects_df["valid"]] if "valid" in objects_df.columns else objects_df
-        speeds = valid_subset["speed"].dropna()
+        observed_speed = valid_subset["speed"].to_numpy(dtype=float)
+        speeds = observed_speed[np.isfinite(observed_speed)]
         neg_speeds = int((speeds < 0).sum())
         excessive_speeds = int((speeds > 80.0).sum())  # > 288 km/h is physical anomaly for urban scenarios
-        inf_speeds = int(np.isinf(speeds).sum())
+        inf_speeds = int(np.isinf(observed_speed).sum())
+        nan_speeds = int(np.isnan(observed_speed).sum())
 
         nan_positions = int(valid_subset[["x", "y", "z"]].isna().any(axis=1).sum())
+        nonfinite_positions = int((~np.isfinite(valid_subset[["x", "y", "z"]].to_numpy(dtype=float))).any(axis=1).sum())
+        velocity_columns = [column for column in ("velocity_x", "velocity_y") if column in valid_subset]
+        nonfinite_velocities = int((~np.isfinite(valid_subset[velocity_columns].to_numpy(dtype=float))).any(axis=1).sum())
+        missing_ids = int(objects_df[["scenario_id", "object_id"]].isna().any(axis=1).sum())
 
         return {
             "total_records": total_rows,
@@ -64,12 +75,17 @@ class DataQualityChecker:
             "duplicate_object_ids_in_scenario": int(dups),
             "negative_speeds": neg_speeds,
             "infinite_speeds": inf_speeds,
+            "nan_speeds": nan_speeds,
             "excessive_speeds_gt_80ms": excessive_speeds,
             "valid_records_with_nan_coords": nan_positions,
-            "min_speed_ms": float(speeds.min()) if not speeds.empty else 0.0,
-            "max_speed_ms": float(speeds.max()) if not speeds.empty else 0.0,
-            "mean_speed_ms": float(speeds.mean()) if not speeds.empty else 0.0,
-            "passed": bool(dups == 0 and neg_speeds == 0 and inf_speeds == 0 and nan_positions == 0),
+            "valid_records_with_nonfinite_coords": nonfinite_positions,
+            "valid_records_with_nonfinite_velocities": nonfinite_velocities,
+            "records_with_missing_ids": missing_ids,
+            "min_speed_ms": float(speeds.min()) if speeds.size else 0.0,
+            "max_speed_ms": float(speeds.max()) if speeds.size else 0.0,
+            "mean_speed_ms": float(speeds.mean()) if speeds.size else 0.0,
+            "passed": not any((dups, neg_speeds, inf_speeds, nan_speeds, excessive_speeds,
+                               nonfinite_positions, nonfinite_velocities, missing_ids)),
         }
 
     @staticmethod

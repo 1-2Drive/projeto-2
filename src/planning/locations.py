@@ -28,27 +28,16 @@ def location_groups(
     """
     Place of each scene: {scenario_id: group number}. Scenes of the same place get the same number.
 
-    A lane is identified by its shape (its points relative to its first point, rounded to
-    `shape_precision` decimals); short lanes are ignored because many of them look alike. Two
-    scenes are linked when at least `min_shared_lanes` shared lanes agree, within
-    `shift_tolerance` metres, on the shift between the two maps. Links are transitive.
+    Match overlapping runs of `min_lane_points` consecutive points, even when a lane's ends
+    are cropped. A translation needs support from distinct lanes in both scenes.
     """
-    lanes_of = []
-    for scene in scenes:
-        shapes = {}
-        for lane in scene.lanes:
-            if len(lane.polyline) >= min_lane_points:
-                shapes[np.round(lane.polyline - lane.polyline[0], shape_precision).tobytes()] = lane.polyline[0]
-        lanes_of.append(shapes)
-    owners = defaultdict(list)
-    for index, shapes in enumerate(lanes_of):
-        for shape in shapes:
-            owners[shape].append(index)
-    shifts = defaultdict(list)
-    for shape, indices in owners.items():
-        for i, a in enumerate(indices):
-            for b in indices[i + 1 :]:
-                shifts[(a, b)].append(lanes_of[b][shape] - lanes_of[a][shape])
+    owners = defaultdict(lambda: defaultdict(list))
+    for index, scene in enumerate(scenes):
+        for lane_index, lane in enumerate(scene.lanes):
+            for start in range(len(lane.polyline) - min_lane_points + 1):
+                points = lane.polyline[start : start + min_lane_points]
+                shape = np.rint((points - points[0]) * 10**shape_precision).astype(np.int64).tobytes()
+                owners[shape][index].append((lane_index, points[0]))
 
     parent = list(range(len(scenes)))
 
@@ -58,11 +47,27 @@ def location_groups(
             i = parent[i]
         return i
 
-    for (a, b), values in shifts.items():
-        values = np.asarray(values)
-        agreeing = np.hypot(*(values - np.median(values, axis=0)).T) < shift_tolerance
-        if agreeing.sum() >= min_shared_lanes:
-            parent[root(a)] = root(b)
+    shifts = defaultdict(dict)
+    for by_scene in owners.values():
+        indices = list(by_scene)
+        for i, a in enumerate(indices):
+            for b in indices[i + 1 :]:
+                if root(a) == root(b):
+                    continue
+                buckets = shifts[(a, b)]
+                for lane_a, point_a in by_scene[a]:
+                    for lane_b, point_b in by_scene[b]:
+                        dx, dy = point_b - point_a
+                        cell = (round(dx / shift_tolerance), round(dy / shift_tolerance))
+                        left, right = buckets.setdefault(cell, (set(), set()))
+                        left.add(lane_a)
+                        right.add(lane_b)
+                        if min(len(left), len(right)) >= min_shared_lanes:
+                            parent[root(a)] = root(b)
+                            del shifts[(a, b)]
+                            break
+                    if root(a) == root(b):
+                        break
     return {scene.scenario_id: root(i) for i, scene in enumerate(scenes)}
 
 

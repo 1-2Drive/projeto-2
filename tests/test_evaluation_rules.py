@@ -164,6 +164,20 @@ def test_perfect_prediction_avoids_the_same_crossing_traffic():
     assert result.progress > result.logged_progress  # and not by standing still: further than the log, which crept along
 
 
+def test_initial_overlap_only_exempts_that_contact():
+    ego = straight([0.0, 0.0], EAST, 5.0, 100)
+    positions = ego[0].copy()
+    positions[:, 1] = 10.0
+    positions[10:13, 1] = 0.0
+    positions[18:23, 1] = 0.0
+    scene = scene_of(ego, (positions, ego[1], ego[2]))
+    result = drive(scene, 5.0, duration=2.0)
+    replay = replay_logged_driver(scene, 10, SimulationConfig(duration=2.0))
+    assert result.initial_overlaps == replay["initial_overlaps"] == 1
+    assert result.at_fault_collision and replay["at_fault_collision"]
+    assert result.simulated_time == pytest.approx(0.8)
+
+
 @pytest.mark.parametrize(
     "speed, crossing_speed",
     [
@@ -382,6 +396,19 @@ def test_prediction_is_asked_for_once_per_replan_interval(replan_interval, asked
     source = RecordingSource()
     run_episode(open_road_scene(), 10, source, ScriptedPlanner(5.0), SimulationConfig(replan_interval=replan_interval))
     assert source.asked_at == asked_at
+
+
+def test_episode_stops_after_a_partial_replan_interval():
+    source = RecordingSource()
+    result = run_episode(open_road_scene(), 10, source, SpeedPlanner(), SimulationConfig(duration=1.5))
+    assert source.asked_at == [10, 20]
+    assert result.simulated_time == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("interval", [0.01, 6.0])
+def test_invalid_replan_interval_is_rejected(interval):
+    with pytest.raises(ValueError, match="replan interval"):
+        run_episode(open_road_scene(), 10, StaticPrediction(), SpeedPlanner(), SimulationConfig(replan_interval=interval))
 
 
 def test_prediction_source_is_told_where_the_simulated_vehicle_is():
