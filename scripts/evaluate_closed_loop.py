@@ -69,6 +69,10 @@ OUTCOMES = {
     "red_light_crossed": "passagens com vermelho",
 }
 ORACLE_WITH_SIGNALS = "futuro real + sinais"
+# Medidas contínuas por episódio que também levam intervalo de confiança: coluna -> (nome, unidade).
+MEASURES = {
+    "mean_abs_jerk": ("jerk médio: variação da aceleração por segundo conduzido", "m/s³"),
+}
 
 
 def run_fold(job):
@@ -102,6 +106,22 @@ def bootstrap(results: pd.DataFrame, column: str, sources, n_boot: int, seed: in
     rate = {s: np.percentile(means[:, order.index(s)], [2.5, 97.5]) for s in sources}
     diff = {(a, b): np.percentile(means[:, order.index(a)] - means[:, order.index(b)], [2.5, 97.5]) for a, b in combinations(sources, 2)}
     return wide, rate, diff
+
+
+def measure_lines(results: pd.DataFrame, column: str, unit: str, sources, n_boot: int) -> list[str]:
+    """
+    Linhas da tabela de uma medida contínua: a média por fonte com IC a 95% por local e, por baixo,
+    as diferenças emparelhadas entre fontes (os mesmos episódios conduzidos com cada uma).
+    """
+    wide, rate, diff = bootstrap(results, column, sources, n_boot)
+    width = max(len(s) for s in sources) + 2
+    lines = [f"  {s:<{width}}{wide[s].mean():6.2f}  [{rate[s][0]:.2f}; {rate[s][1]:.2f}]" for s in sources]
+    lines.append(f"  diferenças emparelhadas ({unit}; IC 95% por local):")
+    for a, b in combinations(sources, 2):
+        lo, hi = diff[(a, b)]
+        flag = "" if lo <= 0 <= hi else "  <- o intervalo exclui o zero"
+        lines.append(f"    {a} - {b}: {wide[a].mean() - wide[b].mean():+.2f} [{lo:+.2f}; {hi:+.2f}]{flag}")
+    return lines
 
 
 def main():
@@ -221,6 +241,10 @@ def main():
             flag = "" if lo <= 0 <= hi else "  <- o intervalo exclui o zero"
             print(f"    {a} - {b}: {(wide[a].mean() - wide[b].mean()) * 100:+.1f} [{lo:+.1f}; {hi:+.1f}]{flag}")
 
+    for column, (label, unit) in MEASURES.items():
+        print(f"\n== {label} ({unit}, média por episódio; IC 95% por local)")
+        print("\n".join(measure_lines(primary_results, column, unit, primary, args.bootstrap)))
+
     oracle_pair = [OraclePrediction.name, ORACLE_WITH_SIGNALS]
     print("\n== efeito isolado de conhecer os sinais futuros")
     for column, label in OUTCOMES.items():
@@ -233,6 +257,7 @@ def main():
         progresso_vs_real=("progress_ratio", "median"),
         travagens_fortes=("hard_brake_steps", "mean"),
         aceleracao_media=("mean_abs_acceleration", "mean"),
+        jerk_medio=("mean_abs_jerk", "mean"),
         planos_sem_solucao=("infeasible_plans", "mean"),
         limite_da_pesquisa=("search_limits", "mean"),
         fim_do_caminho=("left_logged_path", "mean"),
