@@ -10,6 +10,7 @@ python scripts/evaluate_closed_loop.py --workers 4                            # 
 python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # com desvio lateral
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
 python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
+python scripts/rank_prediction_sources.py                                     # ordena as fontes de previsão com AHP + TOPSIS, a partir dos resultados
 pytest tests/test_speed_planner.py
 ```
 
