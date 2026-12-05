@@ -6,9 +6,11 @@ Implements:
 Evaluates standard autonomous driving metrics: ADE, FDE, and inference latency.
 """
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from joblib import parallel_backend
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import (
@@ -29,9 +31,23 @@ from sklearn.model_selection import GroupKFold, RandomizedSearchCV
 from sklearn.multioutput import MultiOutputRegressor
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.tree import DecisionTreeRegressor
+import threadpoolctl  # installed with scikit-learn, which depends on it
 
 
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
+
+
+_openmp_controller = None
+
+
+def _single_openmp_thread():
+    """Context manager: OpenMP code (gradient boosting's prediction) runs on one thread inside it."""
+    global _openmp_controller
+    if not hasattr(threadpoolctl, "ThreadpoolController"):  # threadpoolctl before 3.0: looks the libraries up at every call
+        return threadpoolctl.threadpool_limits(limits=1, user_api="openmp")
+    if _openmp_controller is None:  # looked up once, the first time a fitted model predicts
+        _openmp_controller = threadpoolctl.ThreadpoolController()
+    return _openmp_controller.limit(limits=1, user_api="openmp")
 
 
 @dataclass
@@ -142,6 +158,20 @@ class MLTrajectoryPredictor(BasePredictor):
     AGENT_FRAME_FEATURE_COLS = PandasFeaturePipeline.AGENT_FRAME_FEATURE_COLS
     TARGET_COLS = PandasFeaturePipeline.TARGET_REGRESSION_COLS
     HORIZONS = (1, 3, 5)
+    # Largest batch (rows) predicted on the calling thread instead of being handed to joblib
+    # workers; None means any size. The forest predicts with a pool of threads and gradient
+    # boosting with worker processes (one per output), and for a few rows the hand-off costs
+    # far more than the prediction: one horizon for 25 rows took 15 ms against 2 ms (forest)
+    # and 24 ms against 3 ms (gradient boosting) on 8 cores. The forest's threads only pay
+    # off above roughly 10,000 rows; gradient boosting's processes never did (206 ms against
+    # 41 ms for 24,000 rows). Training is not affected. Models not listed are left as they are.
+    SEQUENTIAL_PREDICTION_UP_TO: Dict[str, Optional[int]] = {"random_forest": 5000, "gradient_boosting": None}
+    # Largest batch for which gradient boosting's own OpenMP threads are also held to one. For a
+    # few rows they are slower than one thread (25 rows: 7.3 ms against 3.2 ms for the three
+    # horizons) and, worse, about one call in twenty took 20 to 900 ms when the planner's
+    # numerical code was competing for the same processors. Above roughly 500 rows the threads
+    # pay off (24,000 rows: 92 ms against 321 ms), so larger batches keep them.
+    SINGLE_OPENMP_THREAD_UP_TO: Dict[str, int] = {"gradient_boosting": 256}
 
     def __init__(self, model_type: str = "random_forest", frame: str = "agent", residual: bool = True, **kwargs):
         if frame not in ("agent", "global"):
@@ -240,11 +270,23 @@ class MLTrajectoryPredictor(BasePredictor):
             self.models[horizon] = self._new_model().fit(X[has_target], y[has_target])
         return self
 
+    def _prediction_threads(self, rows: int) -> ExitStack:
+        """Context manager for predicting a batch of `rows` on as few threads as is fastest for it (see the two tables above)."""
+        stack = ExitStack()
+        limit = self.SEQUENTIAL_PREDICTION_UP_TO.get(self.model_type, 0)
+        if limit is None or rows <= limit:
+            stack.enter_context(parallel_backend("sequential"))
+        if rows <= self.SINGLE_OPENMP_THREAD_UP_TO.get(self.model_type, 0):
+            stack.enter_context(_single_openmp_thread())
+        return stack
+
     def predict_displacements(self, df: pd.DataFrame) -> Dict[str, np.ndarray]:
         X = self._features(df)
         out = {}
+        with self._prediction_threads(len(X)):
+            raw = {horizon: self.models[horizon].predict(X) for horizon in self.HORIZONS}
         for horizon in self.HORIZONS:
-            pred = self.models[horizon].predict(X)
+            pred = raw[horizon]
             if self.residual:
                 pred = pred + self._constant_velocity(df, horizon)
             if self.frame == "agent":
