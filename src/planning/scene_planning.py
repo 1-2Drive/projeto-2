@@ -95,6 +95,7 @@ class EpisodeResult:
     mean_expanded: float  # search states expanded per plan
     mean_abs_acceleration: float  # m/s^2, a simple measure of how smooth the ride was
     max_lateral_offset: float = 0.0  # metres: furthest the vehicle moved sideways from the logged path
+    mean_abs_jerk: float = 0.0  # m/s^3: change of acceleration per second driven, a measure of how jerky the ride was
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -393,6 +394,9 @@ def run_episode(
             break
 
     executed = np.asarray(executed_acc) if executed_acc else np.zeros(1)
+    # Sum of the changes of acceleration over the time driven. It does not depend on how long the
+    # planner holds an action: one change of 2 m/s^2 counts the same in one step or spread over five.
+    jerk = float(np.abs(np.diff(executed)).sum() / (len(executed) * scene.dt))
     return EpisodeResult(
         scenario_id=scene.scenario_id,
         start_step=int(start_step),
@@ -412,4 +416,5 @@ def run_episode(
         mean_expanded=float(np.mean(expanded)),
         mean_abs_acceleration=float(np.mean(np.abs(executed))),
         max_lateral_offset=float(widest),
+        mean_abs_jerk=jerk,
     )
