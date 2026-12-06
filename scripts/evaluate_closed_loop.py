@@ -267,6 +267,22 @@ def main():
     )
     print("\n== condução (médias por episódio; progresso = mediana da distância percorrida face ao veículo real)")
     print(summary.round(2).to_string())
+
+    # Latência: quanto tempo cada ciclo de replaneamento demora neste computador. Os valores são
+    # médias por episódio; a mediana e o percentil 95 descrevem os episódios, o máximo é o pior ciclo.
+    cycle_ms = results.mean_prediction_ms + results.mean_planning_ms
+    latency = results.assign(ciclo_ms=cycle_ms).groupby("source", sort=False).agg(
+        previsao_mediana=("mean_prediction_ms", "median"),
+        planeamento_mediana=("mean_planning_ms", "median"),
+        ciclo_mediana=("ciclo_ms", "median"),
+        ciclo_p95=("ciclo_ms", lambda x: x.quantile(0.95)),
+        pior_ciclo=("max_cycle_ms", "max"),
+    )
+    budget_ms = simulation_config.replan_interval * 1000.0
+    print(f"\n== latência por ciclo de replaneamento (ms; orçamento: {budget_ms:g} ms entre planos)")
+    print(latency.round(2).to_string())
+    print(f"  pior ciclo de todos: {results.max_cycle_ms.max():.1f} ms "
+          f"({results.max_cycle_ms.max() / budget_ms * 100:.1f}% do orçamento)")
     print(f"\nContactos iniciais excluídos (média por fonte): {results.initial_overlaps.sum() / len(sources):.1f}")
     print(f"Resultados por episódio em {args.out} (configuração em {Path(args.out).with_suffix('.json').name})")
 
