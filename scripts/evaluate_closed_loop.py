@@ -283,6 +283,9 @@ def main():
     print(latency.round(2).to_string())
     print(f"  pior ciclo de todos: {results.max_cycle_ms.max():.1f} ms "
           f"({results.max_cycle_ms.max() / budget_ms * 100:.1f}% do orçamento)")
+    latency_path = Path(args.out).with_name(Path(args.out).stem + "_latencia.csv")
+    latency.round(3).to_csv(latency_path)
+    print(f"  tabela guardada em {latency_path}")
     print(f"\nContactos iniciais excluídos (média por fonte): {results.initial_overlaps.sum() / len(sources):.1f}")
     print(f"Resultados por episódio em {args.out} (configuração em {Path(args.out).with_suffix('.json').name})")
 

@@ -150,6 +150,25 @@ Problemas de planeamento reais, previsão de velocidade constante (`compare_sear
 
 O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
 
+### Latência
+
+Tempo de cada ciclo de replaneamento: pedir a previsão e planear (grelha S-T e pesquisa). Cada episódio guarda o tempo médio de cada parte e o ciclo mais lento; `evaluate_closed_loop.py` mostra a tabela e guarda-a em `closed_loop_results_latencia.csv`, ao lado dos resultados.
+
+**Medição preliminar.** 25 cenas de um ficheiro `training` de 9 s (não os `training_20s` dos resultados acima), 12 episódios por fonte, `--workers 1`. Portátil com Intel Core i7-8550U (1,8 GHz) e 20 GB de RAM, Python 3.11, scikit-learn 1.9. Os tempos dependem do computador e da carga: com `--workers 4` no mesmo portátil o planeador demorou 1,3 a 2 vezes mais. É preciso repetir com as 149 cenas.
+
+| Previsão | Previsão (mediana) | Planeador (mediana) | Ciclo (mediana) | Ciclo (percentil 95) | Pior ciclo |
+|---|---|---|---|---|---|
+| Nenhuma | 0,05 ms | 425 ms | 425 ms | 1239 ms | 2267 ms |
+| Velocidade constante | 0,43 ms | 421 ms | 422 ms | 1418 ms | 2309 ms |
+| Floresta aleatória | 24 ms | 406 ms | 433 ms | 1270 ms | 2175 ms |
+| Futuro real | 0,05 ms | 430 ms | 430 ms | 801 ms | 2178 ms |
+
+O intervalo entre planos é de 1000 ms.
+
+- **A previsão aprendida é leve:** cerca de 24 ms por ciclo, pouco mais de 2% do intervalo.
+- **O planeador ocupa quase todo o ciclo:** cerca de 0,4 s em mediana, mas em cerca de 5% dos episódios passa de 1 s e o pior ciclo chega a 2,3 s. Assim, ainda não garante tempo real.
+- **O tempo do planeador vai sobretudo para a pesquisa.** Medido com `cProfile`: cerca de 90% na pesquisa e cerca de 9% na construção da grelha S-T. A pesquisa expande cerca de 2000 estados por plano, cada um tratado em Python.
+
 ### O teste antigo e o novo aplicados ao condutor real
 
 O condutor real nunca colidiu, por isso um teste correto tem de lhe dar 0% (`check_planner_evaluation.py`, 877 situações em 121 cenas).
