@@ -164,28 +164,7 @@ class AStarTrajectoryPlanner:
         self.ego_box = ego_box
         self.box_margin = box_margin
         self.last_expansions = 0
-        self.last_pruned = 0
         self.last_planning_time_ms = 0.0
-
-    def _speed_cost_lower_bound(self, step: int, v: float) -> float:
-        """
-        The least speed cost (w_speed term) the rest of a plan can have from speed v at `step`:
-        accelerating as hard as allowed, the speed j steps later is at most v + a_max * dt * j (and
-        never above max_speed), so each step costs at least w_speed * (max_speed - that)^2 * dt.
-        The other costs (comfort, collision, terminal braking) are never negative.
-        """
-        if not self.w_speed:
-            return 0.0
-        a_max = max(self.accel_options)
-        u = self.max_speed - v
-        r = self.horizon_steps - step
-        if u <= 0 or r <= 0:
-            return 0.0
-        d = a_max * self.dt
-        # Steps j = 1..m with a positive gap u - d*j, then the closed-form sum of (u - d*j)^2.
-        m = r if d <= 0 else min(r, int(np.ceil(u / d)) - 1)
-        total = m * u * u - u * d * m * (m + 1) + d * d * m * (m + 1) * (2 * m + 1) / 6.0
-        return self.w_speed * self.dt * max(0.0, total)
 
     def _braking_collision_cost(self, s: float, v: float, collides_at_end) -> float:
         """w_collision if braking at the hardest deceleration from (s, v) reaches an obstacle.
@@ -263,35 +242,14 @@ class AStarTrajectoryPlanner:
                 d = ego_path_xy[idx] - ego_path_xy[idx - 1]
                 return float(np.arctan2(d[1], d[0]))
 
-            def overlaps(tid: int, step_idx: int, s_val: float, ex: float, ey: float, eh: float) -> bool:
-                ox, oy, oh = poses[tid][min(step_idx, len(poses[tid]) - 1)]
-                if abs(ex - ox) > reach[tid] or abs(ey - oy) > reach[tid]:
-                    return False
-                ol, ow = sizes[tid]
-                return check_obb_collision(ex, ey, eh, ego_l, ego_w, ox, oy, oh, ol, ow, safety_margin=self.box_margin)
-
-            # An obstacle already within the margins of the ego at the start (stopped 0.9 m behind a
-            # car, with 2 x 0.5 m of margin) would make every plan collide, standing still included:
-            # the search could then no longer tell plans apart by safety, and the cheapest one drove
-            # on into the car (and through the red light ahead of it). For such an obstacle, only
-            # moving further than the ego must anyway (braking as hard as it can) counts as a collision.
-            x0, y0 = s_to_xy(0.0)
-            h0 = s_to_heading(0.0)
-            touching = {tid for tid in poses if overlaps(tid, 0, 0.0, x0, y0, h0)}
-            creep = 0.0
-            if touching:
-                v_brake = ego_init_v
-                while v_brake > 0 and min(self.accel_options) < 0:
-                    v_after = max(0.0, v_brake + min(self.accel_options) * self.dt)
-                    creep += 0.5 * (v_brake + v_after) * self.dt
-                    v_brake = v_after
-
             def box_collision(step_idx: int, s_val: float, ex: float, ey: float) -> bool:
                 eh = s_to_heading(s_val)
-                for tid in poses:
-                    if tid in touching and s_val <= creep + 1e-6:
+                for tid, pose in poses.items():
+                    ox, oy, oh = pose[min(step_idx, len(pose) - 1)]
+                    if abs(ex - ox) > reach[tid] or abs(ey - oy) > reach[tid]:
                         continue
-                    if overlaps(tid, step_idx, s_val, ex, ey, eh):
+                    ol, ow = sizes[tid]
+                    if check_obb_collision(ex, ey, eh, ego_l, ego_w, ox, oy, oh, ol, ow, safety_margin=self.box_margin):
                         return True
                 return False
 
@@ -309,19 +267,9 @@ class AStarTrajectoryPlanner:
 
         best_terminal = None
         best_cost = float("inf")
-        # Branch and bound: every step cost is >= 0, so a state whose cost so far plus the least
-        # cost still to come (_speed_cost_lower_bound) already reaches the best complete plan found
-        # cannot lead to a cheaper one; it is neither expanded nor queued. The plan returned is the
-        # same as without the pruning (a plan only replaces the best when strictly cheaper), with
-        # far fewer expansions. The tolerance keeps rounding in the bound from cutting a tie.
-        prune_tolerance = 1e-6
-        pruned = 0
 
         while open_set and len(nodes_history) < self.max_expansions:
             f, step, s, v, g, parent, a = heapq.heappop(open_set)
-            if g + self._speed_cost_lower_bound(step, v) - prune_tolerance >= best_cost:
-                pruned += 1
-                continue
 
             # Discretize state key to 0.5m and 0.5m/s resolution
             state_key = self._state_key(step, s, v)
@@ -365,9 +313,6 @@ class AStarTrajectoryPlanner:
                     step_cost += self.w_speed * (self.max_speed - v_next) ** 2 * self.dt
 
                 g_next = g + step_cost
-                if g_next + self._speed_cost_lower_bound(step + 1, v_next) - prune_tolerance >= best_cost:
-                    pruned += 1
-                    continue
                 remaining_steps = self.horizon_steps - (step + 1)
                 h_next = -self.w_progress * (s_next + v_next * remaining_steps * self.dt)
                 f_next = g_next + h_next
@@ -375,7 +320,6 @@ class AStarTrajectoryPlanner:
                 heapq.heappush(open_set, (f_next, step + 1, s_next, v_next, g_next, node_idx, accel))
 
         self.last_expansions = len(nodes_history)
-        self.last_pruned = pruned
         self.last_planning_time_ms = (time.perf_counter() - t0) * 1000.0
 
         if best_terminal is None and nodes_history:

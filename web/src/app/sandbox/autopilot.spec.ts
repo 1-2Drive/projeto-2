@@ -1,4 +1,4 @@
-import { Autopilot, Decision, HISTORY, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
+import { Autopilot, Decision, HISTORY, MAX_DECEL, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
 import { World } from './sim';
 
 const box = (x: number, y: number, heading = 0, length = 4.5, width = 1.9) => ({ x, y, heading, length, width });
@@ -73,7 +73,12 @@ describe('Autopilot', () => {
       expect(a.id).not.toBe(world.ego.id);
     }
     expect(obs.agents.some((a) => a.type === 'PEDESTRIAN')).toBe(true);
-    if (obs.stop_s !== null) expect(obs.stop_s).toBeGreaterThanOrEqual(world.ego.length / 2 + STOP_CLEARANCE);
+    if (obs.stop_s !== null) {
+      // STOP_CLEARANCE before the line, but never closer than the ego can still stop
+      const stop = world.egoStopTarget(world.ego)!;
+      const reachable = world.ego.length / 2 + world.ego.v ** 2 / (2 * MAX_DECEL);
+      expect(obs.stop_s).toBeCloseTo(Math.max(stop.dist - STOP_CLEARANCE, reachable + 0.01), 6);
+    }
   });
 
   it('follows the speed of a recent plan and falls back to the IDM without one', async () => {

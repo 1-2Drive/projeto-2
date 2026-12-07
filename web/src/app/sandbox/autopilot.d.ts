@@ -8,6 +8,7 @@ export const PED_ID_OFFSET: number;
 export const OBSERVATION_RADIUS: number;
 export const PATH_LENGTH: number;
 export const STOP_CLEARANCE: number;
+export const MAX_DECEL: number;
 export const SIGNAL_RADIUS: number;
 export const POSITION_GAIN: number;
 

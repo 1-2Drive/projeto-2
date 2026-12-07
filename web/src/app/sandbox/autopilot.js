@@ -22,11 +22,12 @@ export const PATH_LENGTH = 60; // m of route sent as the A* reference path
  */
 export const SIGNAL_RADIUS = 140;
 /**
- * Clearance the planner keeps between the ego's front and a stop line: twice its box margin
- * (src/sandbox/live_decision.py, BOX_MARGIN = 0.5), plus 5 cm so that standing still is clear.
+ * Room left between the ego's front and a stop line: the planner (src/sandbox/live_decision.py)
+ * stops the front bumper at the line it is given, so the line is sent this much earlier.
  */
-export const STOP_CLEARANCE = 1.05;
-const MAX_DECEL = 3.0; // the planner's hardest braking (m/s2)
+export const STOP_CLEARANCE = 0.5;
+/** The planner's hardest braking (m/s2): -min(PlannerConfig.accelerations). */
+export const MAX_DECEL = 4.0;
 /**
  * Speed taken off the plan's target for each metre the ego is ahead of where the plan expected it
  * (1/s). A plan is made for the ego's position when it was asked for; while the answer was on its
@@ -234,12 +235,14 @@ export class Autopilot {
       const p = w.pathPoint(ego, s);
       path.push([p.x, p.y]);
     }
-    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget).
-    // Never closer than the ego can still stop clear of it: otherwise every plan would count as a
-    // collision and the cheapest one would drive on (and the line would move with the ego).
+    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget):
+    // STOP_CLEARANCE before the line. When the ego can no longer stop there, the nearest point it can
+    // still stop at, braking as hard as the planner does (no plan would be feasible otherwise); for a
+    // stopped ego that is where its front is, so it stays put. No extra room is added there: a line
+    // placed ahead of a stopped ego made it creep after the line, decision after decision, over it.
     const stop = w.egoStopTarget(ego);
-    const reachable = ego.length / 2 + STOP_CLEARANCE + (ego.v * ego.v) / (2 * MAX_DECEL);
-    const stopS = stop ? Math.max(stop.dist, reachable) : null;
+    const reachable = ego.length / 2 + (ego.v * ego.v) / (2 * MAX_DECEL) + 0.01;
+    const stopS = stop ? Math.max(stop.dist - STOP_CLEARANCE, reachable) : null;
     return {
       ego: { length: ego.length, width: ego.width, history: this.history.get(ego.id).slice() },
       agents,
