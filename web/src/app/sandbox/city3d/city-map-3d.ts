@@ -180,19 +180,18 @@ function parks(city: SimCity, parkTrees: TreeItem[], mat: <T extends THREE.Mater
 }
 
 /**
- * One head per approach, on the far-right corner of the junction, facing incoming traffic, so a
- * driver waiting at the stop line sees it through the windscreen. Keyed by the lane id the sandbox
- * records the signal states with.
+ * One head per approach, as in Portugal: on a pole on the right-hand sidewalk, just before the stop
+ * line (on this side of the junction, not across it), facing incoming traffic. Keyed by the lane id
+ * the sandbox records the signal states with.
  */
 function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.Material>(m: T) => T): SignalHead[] {
   const poleMat = mat(stdMat('#3b3f45', { metalness: 0.5, roughness: 0.5 }));
   const boxMat = mat(stdMat('#16181b'));
   const lampGeo = new THREE.SphereGeometry(0.12, 12, 8);
-  const poleGeo = new THREE.CylinderGeometry(0.08, 0.1, 5.2, 8);
-  const armGeo = new THREE.BoxGeometry(3.4, 0.12, 0.12);
+  const poleGeo = new THREE.CylinderGeometry(0.08, 0.1, 3.4, 8);
   const headGeo = new THREE.BoxGeometry(0.36, 1.05, 0.36);
   const heads: SignalHead[] = [];
-  // Poles, arms and housings never change: merged into two meshes (80 signals would be 240 draw calls).
+  // Poles and housings never change: merged into two meshes (80 signals would be 160 draw calls).
   const metal: THREE.BufferGeometry[] = [];
   const housings: THREE.BufferGeometry[] = [];
   const placed = (geo: THREE.BufferGeometry, pos: THREE.Vector3, rotY = 0) =>
@@ -201,20 +200,22 @@ function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.
     if (!lane.dir) continue;
     const stop = lane.pts[lane.pts.length - 1];
     const { x: dx, y: dy } = lane.dir;
-    const e = { x: stop.x + dx * (2 * JUNCTION_HALF + 0.5), y: stop.y + dy * (2 * JUNCTION_HALF + 0.5) };
     const rx = dy;
     const ry = -dx;
-    const px = e.x + rx * (LANE_W / 2 + 1.4);
-    const py = e.y + ry * (LANE_W / 2 + 1.4);
-    metal.push(placed(poleGeo, toV3(px, py, 2.6)), placed(armGeo, toV3(px - rx * 1.7, py - ry * 1.7, 5.1), Math.atan2(ry, rx)));
-    const hx = px - rx * 3.3;
-    const hy = py - ry * 3.3;
-    housings.push(placed(headGeo, toV3(hx, hy, 4.5)));
+    // 0.3 m before the stop line, 0.5 m into the sidewalk (clear of the corner hydrant).
+    const px = stop.x - dx * 0.3 + rx * (LANE_W / 2 + 1.4);
+    const py = stop.y - dy * 0.3 + ry * (LANE_W / 2 + 1.4);
+    metal.push(placed(poleGeo, toV3(px, py, 1.7)));
+    // The head sits on the pole's upstream side, lamps towards the oncoming cars.
+    const hx = px - dx * 0.3;
+    const hy = py - dy * 0.3;
+    const hz = 2.9;
+    housings.push(placed(headGeo, toV3(hx, hy, hz)));
     const lamps = {} as SignalHead['lamps'];
     for (const [k, dz] of [['red', 0.33], ['yellow', 0], ['green', -0.33]] as const) {
       const lampMat = mat(new THREE.MeshStandardMaterial({ color: '#202020', emissive: LIGHT_COLORS[k], emissiveIntensity: 0.05 }));
       const lamp = new THREE.Mesh(lampGeo, lampMat);
-      lamp.position.copy(toV3(hx - dx * 0.19, hy - dy * 0.19, 4.5 + dz));
+      lamp.position.copy(toV3(hx - dx * 0.19, hy - dy * 0.19, hz + dz));
       group.add(lamp);
       lamps[k] = lampMat;
     }
@@ -227,7 +228,7 @@ function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
   }
-  for (const g of [poleGeo, armGeo, headGeo]) g.dispose();
+  for (const g of [poleGeo, headGeo]) g.dispose();
   return heads;
 }
 
