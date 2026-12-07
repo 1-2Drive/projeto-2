@@ -41,3 +41,4 @@ data/processed/test_samples.csv
 data/processed/final_test_results.csv
 data/processed/final_test_results.json
 data/processed/planner_cv_results.csv
+data/processed/planner_weights_results*.csv

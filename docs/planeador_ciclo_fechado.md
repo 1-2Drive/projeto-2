@@ -11,6 +11,7 @@ python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # 
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
 python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
 python scripts/rank_prediction_sources.py                                     # ordena as fontes de previsão com AHP + TOPSIS, a partir dos resultados
+python scripts/compare_planner_weights.py --workers 4                         # o mesmo teste com vários perfis de pesos (conforto, pressa)
 pytest tests/test_speed_planner.py
 ```
 
@@ -149,6 +150,35 @@ Problemas de planeamento reais, previsão de velocidade constante (`compare_sear
 | Gulosa, com desvio lateral | 100% | 2,98 | 0% | 459 |
 
 O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
+
+### Pesos do planeador
+
+`compare_planner_weights.py` repete a avaliação em ciclo fechado com vários perfis de pesos. Cada perfil multiplica alguns pesos por omissão só nessa corrida: os valores de `PlannerConfig` não mudam. O modelo é treinado uma vez por parte e usado por todos os perfis, e os episódios são os mesmos, por isso as diferenças vêm só dos pesos.
+
+| Perfil | Progresso | Aceleração | Jerk |
+|---|---|---|---|
+| Base (atual) | 1,0 | 0,3 | 0,1 |
+| Conforto ×3 | 1,0 | 0,9 | 0,3 |
+| Conforto ×10 | 1,0 | 3,0 | 1,0 |
+| Pressa ×3 | 3,0 | 0,3 | 0,1 |
+| Sem conforto | 1,0 | 0 | 0 |
+
+**Medição preliminar.** 80 cenas de um ficheiro `training` de 9 s (não os `training_20s`), 46 episódios por perfil, previsão por floresta aleatória com validação cruzada por local. O tempo foi medido com `--workers 4` no mesmo portátil das secções anteriores, por isso só serve para comparar os perfis entre si.
+
+| Perfil | Colisões | Embates de um seguidor | Travagens fortes por episódio | Aceleração média (m/s²) | Jerk médio (m/s³) | Progresso face ao real | Estados expandidos | Tempo por ciclo (mediana) |
+|---|---|---|---|---|---|---|---|---|
+| Base | 0% | 2,2% | 0,80 | 1,01 | 0,81 | 1,15 | 1940 | 697 ms |
+| Conforto ×3 | 0% | 6,5% | 0,57 | 0,83 | 0,76 | 1,08 | 1265 | 489 ms |
+| Conforto ×10 | 0% | 15,2% | 0,41 | 0,35 | 0,35 | 1,00 | 511 | 239 ms |
+| Pressa ×3 | 0% | 2,2% | 2,11 | 1,21 | 1,02 | 1,21 | 2060 | 853 ms |
+| Sem conforto | 0% | 2,2% | 7,93 | 1,59 | 2,05 | 1,19 | 1899 | 814 ms |
+
+- **Os pesos de conforto fazem muita diferença.** Sem eles o veículo trava forte quase 8 vezes por episódio, 10 vezes mais do que com os pesos atuais, e o jerk sobe para mais do dobro.
+- **Mais conforto é mais suave, mas mais lento.** Com conforto ×10 a aceleração média e o jerk caem para cerca de um terço e o veículo anda o mesmo que o condutor real (1,00). Mas os seguidores batem-lhe por trás em 15% dos episódios contra 2% na base: na simulação os outros não reagem, mas na estrada um veículo tão lento seria um obstáculo para quem vem atrás.
+- **Mais pressa é mais brusco:** o veículo anda 21% mais do que o real, mas as travagens fortes passam de 0,80 para 2,11 por episódio.
+- **Nenhum perfil colide por culpa do planeador** nestes 46 episódios. A amostra é pequena; com as 149 cenas pode haver diferenças.
+- **Com mais conforto, o planeamento é mais rápido:** conforto ×10 expande 4 vezes menos estados. As ações bruscas ficam tão caras que o A* as põe de parte cedo e a pesquisa segue quase só os planos suaves.
+- **Os pesos atuais são um compromisso razoável** entre suavidade, progresso e não incomodar quem vem atrás. Escolher outros valores é uma decisão do grupo; falta repetir com as 149 cenas.
 
 ### O teste antigo e o novo aplicados ao condutor real
 
