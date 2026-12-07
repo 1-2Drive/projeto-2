@@ -454,6 +454,48 @@ def test_search_strategies_compare_as_expected():
     assert expanded["greedy"] <= expanded["astar"] <= expanded["uniform"]
 
 
+def test_breadth_and_depth_first_search_find_valid_plans():
+    """bfs and dfs ignore the costs: their plans are valid but never cheaper than A*'s; bfs expands the most."""
+    rng = np.random.default_rng(4)
+    planners = {name: SpeedPlanner(PlannerConfig(search=name)) for name in ("astar", "bfs", "dfs")}
+    steps = int(PlannerConfig().horizon / DT)
+    path = straight_path()
+    expanded = {name: 0 for name in planners}
+    for _ in range(8):
+        obstacles = obstacle_at(rng.uniform(15, 60), rng.uniform(-1, 1), steps, speed=rng.uniform(0, 6))
+        args = (path, 0.0, float(rng.uniform(2, 12)), CAR, obstacles, DT)
+        plans = {name: planner.plan(*args, speed_limit=12.0) for name, planner in planners.items()}
+        if not plans["astar"].feasible:
+            continue
+        for name in ("bfs", "dfs"):
+            plan = plans[name]
+            if not plan.feasible:
+                continue  # bfs may run out of its expansion budget
+            assert plan.cost >= plans["astar"].cost - 1e-9
+            hit = boxes_overlap(path.position(plan.stations), path.heading(plan.stations), CAR,
+                                obstacles.positions[0], obstacles.headings[0], CAR)
+            assert not hit.any()
+            assert plan.speeds.max() <= 12.0 + 1e-6
+        for name in planners:
+            expanded[name] += plans[name].expanded
+    assert expanded["astar"] <= expanded["bfs"]
+    assert expanded["dfs"] <= expanded["bfs"]
+
+
+def test_depth_first_search_reaches_the_horizon_quickly_on_a_free_road():
+    """With nothing in the way no state is a dead end: dfs goes straight down, one state per decision step."""
+    planner = SpeedPlanner(PlannerConfig(search="dfs"))
+    steps = int(planner.config.horizon / DT)
+    plan = planner.plan(straight_path(), 0.0, 5.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=10.0)
+    assert plan.feasible
+    assert plan.expanded == round(planner.config.horizon / planner.config.step)
+
+
+def test_unknown_search_strategy_is_refused():
+    with pytest.raises(ValueError):
+        PlannerConfig(search="random")
+
+
 # ----------------------------------------------------------------------------- evaluation rules
 def curve_scene(num_steps=120, radius=10.0, speed=4.0, follower_gap=7.0, red=False, crossing=False):
     """Ego driving round a right-hand bend with a vehicle following it at `follower_gap` metres along the bend."""

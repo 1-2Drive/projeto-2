@@ -3,17 +3,22 @@ Compara as estratégias de pesquisa do planeador nos mesmos problemas reais.
 
 Os problemas são os que o planeador encontra nas cenas: em cada instante de planeamento
 de um episódio, os obstáculos previstos (velocidade constante), o caminho, o limite de
-velocidade e os semáforos. As três estratégias partilham estados, ações e custos:
+velocidade e os semáforos. As cinco estratégias partilham estados, ações e custos:
 
   astar    f = g + h   (heurística admissível: devolve o plano mais barato)
   uniform  f = g       (custo uniforme, o mesmo que Dijkstra: mesmo plano, mais estados)
   greedy   f = h       (primeiro o melhor, guloso: rápido, sem garantia de qualidade)
+  bfs      em largura  (fila: camada a camada, sem olhar aos custos)
+  dfs      em profundidade (pilha: desce até ao horizonte, sem olhar aos custos)
 
 Para cada uma mede-se o custo do plano face ao ótimo, os estados expandidos e o tempo.
+A pesquisa em largura pode esgotar o limite de estados (--max-expansions): nesse caso
+conta como sem plano.
 
 Uso:
     python scripts/compare_search_strategies.py
     python scripts/compare_search_strategies.py --max-problems 300 --max-lateral-offset 1.5
+    python scripts/compare_search_strategies.py --strategies astar uniform greedy
 """
 
 import argparse
@@ -81,10 +86,15 @@ def main():
     parser.add_argument("--max-problems", type=int, default=200)
     parser.add_argument("--max-lateral-offset", type=float, default=PlannerConfig().max_lateral_offset)
     parser.add_argument("--horizon", type=float, default=PlannerConfig().horizon)
+    parser.add_argument("--max-expansions", type=int, default=PlannerConfig().max_expansions)
+    parser.add_argument("--strategies", nargs="+", choices=SEARCH_STRATEGIES, default=list(SEARCH_STRATEGIES),
+                        help="estratégias a comparar (o A* é sempre incluído: é a referência do ótimo)")
+    parser.add_argument("--out", default=None, help="CSV onde guardar a tabela (opcional)")
     args = parser.parse_args()
 
-    base = PlannerConfig(max_lateral_offset=args.max_lateral_offset, horizon=args.horizon)
-    planners = {name: SpeedPlanner(replace(base, search=name)) for name in SEARCH_STRATEGIES}
+    base = PlannerConfig(max_lateral_offset=args.max_lateral_offset, horizon=args.horizon, max_expansions=args.max_expansions)
+    strategies = ["astar"] + [s for s in args.strategies if s != "astar"]
+    planners = {name: SpeedPlanner(replace(base, search=name)) for name in strategies}
     rows = []
     for problem in planning_problems(load_scene_logs(args.scenes), base, SimulationConfig(), args.max_problems):
         row = {}
@@ -104,19 +114,27 @@ def main():
     print(f"Problemas: {len(results)} | com solução (A*): {len(solved)}"
           f" | desvio lateral máximo: {base.max_lateral_offset:g} m | horizonte: {base.horizon:g} s\n")
     table = []
-    for name in SEARCH_STRATEGIES:
+    for name in strategies:
         both = solved[solved[f"{name}_feasible"]]
         ratio = both[f"{name}_cost"] / both.astar_cost.clip(lower=1e-9)
         table.append({
             "estratégia": name,
             "encontra plano (%)": solved[f"{name}_feasible"].mean() * 100,
             "custo / ótimo (média)": ratio.mean(),
+            "custo / ótimo (mediana)": ratio.median(),
             "planos ótimos (%)": (ratio <= 1 + 1e-9).mean() * 100,
             "estados expandidos (mediana)": solved[f"{name}_expanded"].median(),
             "tempo (ms, mediana)": solved[f"{name}_ms"].median(),
+            "tempo (ms, p95)": solved[f"{name}_ms"].quantile(0.95),
         })
-    print(pd.DataFrame(table).round(2).to_string(index=False))
-    print("\nO tempo inclui a construção da grelha distância-tempo, que é igual para as três estratégias.")
+    table = pd.DataFrame(table).round(2)
+    print(table.to_string(index=False))
+    print("\nO tempo inclui a construção da grelha distância-tempo, que é igual para todas as estratégias.")
+    print(f"Limite de estados expandidos por plano: {base.max_expansions}.")
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        table.to_csv(args.out, index=False)
+        print(f"Tabela guardada em {args.out}")
 
 
 if __name__ == "__main__":
