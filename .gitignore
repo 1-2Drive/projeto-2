@@ -50,7 +50,3 @@ web/public/models/renault_clio_moschino.glb
 web/node_modules/
 web/dist/
 web/.angular/
-# Unused models (neither the app nor the demo loads them; two have no credits)
-web/public/models/new_york_buildings.glb
-web/public/models/realistic_trees_collection.glb
-web/public/models/modern_bench_1.glb
