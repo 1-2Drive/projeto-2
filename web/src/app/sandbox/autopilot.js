@@ -21,6 +21,8 @@ export const PATH_LENGTH = 60; // m of route sent as the A* reference path
  * predicts vehicles up to 50 m from the ego, and each one looks for a signal up to 80 m ahead.
  */
 export const SIGNAL_RADIUS = 140;
+/** Steps of the plan's horizon (3 s at 10 Hz): each signal says whether it is red at each of them. */
+export const HORIZON_STEPS = 30;
 /**
  * Room left between the ego's front and a stop line: the planner (src/sandbox/live_decision.py)
  * stops the front bumper at the line it is given, so the line is sent this much earlier.
@@ -235,12 +237,14 @@ export class Autopilot {
       const p = w.pathPoint(ego, s);
       path.push([p.x, p.y]);
     }
-    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget):
-    // STOP_CLEARANCE before the line. When the ego can no longer stop there, the nearest point it can
+    // Where the ego's front must stop for a blocked exit or the destination, along the path from its
+    // centre (see sim.js egoStopTarget). Traffic lights are not here: the planner gets them as stop
+    // lines that hold while they are red (`signals`, must_stop), and chooses itself whether to stop
+    // or go through on yellow. STOP_CLEARANCE before the line. When the ego can no longer stop there, the nearest point it can
     // still stop at, braking as hard as the planner does (no plan would be feasible otherwise); for a
     // stopped ego that is where its front is, so it stays put. No extra room is added there: a line
     // placed ahead of a stopped ego made it creep after the line, decision after decision, over it.
-    const stop = w.egoStopTarget(ego);
+    const stop = w.egoStopTarget(ego, { lights: false });
     const reachable = ego.length / 2 + (ego.v * ego.v) / (2 * MAX_DECEL) + 0.01;
     const stopS = stop ? Math.max(stop.dist - STOP_CLEARANCE, reachable) : null;
     return {
@@ -251,10 +255,18 @@ export class Autopilot {
       stop_s: stopS,
       stop_reason: stop ? stop.reason : null,
       source: this.source,
-      // The traffic lights around, for the traffic-signal features of the vehicles (Waymo names).
+      // The traffic lights around (Waymo names), for the traffic-signal features of the other
+      // vehicles, and whether each is red at every step of the plan's horizon (the light's known
+      // timing, as a light that broadcasts it), for the planner's stop lines.
       signals: this.signals
         .filter((s) => Math.hypot(s.x - ego.x, s.y - ego.y) <= SIGNAL_RADIUS)
-        .map((s) => ({ x: s.x, y: s.y, heading: s.heading, state: SIGNAL_STATE[lightState(w.city, s.approachKey, w.t)] })),
+        .map((s) => ({
+          x: s.x,
+          y: s.y,
+          heading: s.heading,
+          state: SIGNAL_STATE[lightState(w.city, s.approachKey, w.t)],
+          must_stop: Array.from({ length: HORIZON_STEPS + 1 }, (_, k) => lightState(w.city, s.approachKey, w.t + k * STEP) === 'red'),
+        })),
     };
   }
 

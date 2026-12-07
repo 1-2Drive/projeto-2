@@ -11,6 +11,7 @@ export const STOP_CLEARANCE: number;
 export const MAX_DECEL: number;
 export const SIGNAL_RADIUS: number;
 export const POSITION_GAIN: number;
+export const HORIZON_STEPS: number;
 
 /** One history entry: [x, y, vx, vy, heading], or null when not observed. */
 export type HistoryEntry = [number, number, number, number, number] | null;
@@ -23,8 +24,8 @@ export interface Observation {
   stop_s: number | null;
   stop_reason: string | null;
   source: 'ml' | 'cv';
-  /** Traffic lights within SIGNAL_RADIUS of the ego: stop point, lane direction and state. */
-  signals: { x: number; y: number; heading: number; state: 'STOP' | 'CAUTION' | 'GO' }[];
+  /** Traffic lights within SIGNAL_RADIUS of the ego: stop point, lane direction, state, and red at each of the HORIZON_STEPS + 1 steps. */
+  signals: { x: number; y: number; heading: number; state: 'STOP' | 'CAUTION' | 'GO'; must_stop: boolean[] }[];
 }
 
 export interface DecisionPlanPoint {
@@ -42,6 +43,9 @@ export interface Decision {
   uncertainty: Record<string, { heading: number; '1s': { fwd: [number, number]; lat: [number, number] }; '3s': { fwd: [number, number]; lat: [number, number] } }>;
   min_distance: number | null;
   clearance_violation: boolean;
+  /** The binding stop of the plan: station of the front's line from the ego's centre, and why. */
+  stop_s: number | null;
+  stop_reason: 'red' | 'box' | 'destination' | null;
   ml_agents: number;
   expansions: number;
   timing_ms: { features: number; predict: number; plan: number };

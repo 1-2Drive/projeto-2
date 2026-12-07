@@ -2,8 +2,8 @@
 Live decisions for the closed-loop sandbox.
 
 The browser simulates a city and sends, every half second, an observation: the last second of every
-road user around the ego at 10 Hz, the ego's route ahead, its speed limit and the stop line it must
-respect (a red light, a blocked exit or its destination). This module answers with the decision of
+road user around the ego at 10 Hz, the ego's route ahead, its speed limit, the traffic lights around
+and the stop line of a blocked exit or of its destination. This module answers with the decision of
 the Predict-to-Plan pipeline, using the code of the benchmark unchanged:
 
 1. the observation becomes a scenario_pb2.Scenario with 11 steps (1 s of history + the present);
@@ -12,18 +12,24 @@ the Predict-to-Plan pipeline, using the code of the benchmark unchanged:
 3. build_obstacle_predictions gives the ML trajectory (tuned HistGB) of every vehicle the extractor
    accepts; the others (stopped vehicles, pedestrians, cyclists) get constant velocity;
 4. SpeedPlanner (the closed-loop planner, docs/planeador_ciclo_fechado.md) plans the speed along
-   the route: collisions are forbidden, the stop line is a hard constraint on the front bumper,
-   and the plan is the cheapest of the discretised problem.
+   the route: collisions are forbidden, the stop lines are hard constraints on the front bumper
+   (a traffic light's only in the steps it is red), and the plan is the cheapest of the
+   discretised problem. Whether the ego stops at a light or goes through on yellow is the
+   planner's choice: no rule decides it.
 
 Observation (JSON):
     {"ego": {"length", "width", "history": [[x, y, vx, vy, heading] | null] * 11},
      "agents": [{"id", "type": "VEHICLE"|"PEDESTRIAN"|"CYCLIST"|"OTHER", "length", "width", "history": [...] * 11}],
      "path": [[x, y], ...], "max_speed": m/s, "stop_s": m | null, "source": "ml"|"cv",
-     "signals": [{"x", "y", "heading", "state": "STOP"|"CAUTION"|"GO"|"UNKNOWN"}]}
-stop_s is the distance along the path, from the ego's centre, of the line where its front must stop.
+     "signals": [{"x", "y", "heading", "state": "STOP"|"CAUTION"|"GO"|"UNKNOWN", "must_stop": [bool] * 31}]}
+stop_s is the distance along the path, from the ego's centre, of a line where its front must stop
+other than a traffic light (a blocked exit or the destination), with its stop_reason.
 signals (optional) are the traffic lights around: the stop point of each controlled lane, the lane's
-direction there and its present state. They become a Waymo map lane and its lane state, so that the
-extractor computes the signal features of the vehicles as it does on recorded scenarios.
+direction there, its present state and whether it is red at each step of the next 3 s (must_stop;
+without it the present state is held, as the benchmark does with predictions). They become a Waymo
+map lane and its lane state, so that the extractor computes the signal features of the vehicles as
+it does on recorded scenarios; the lights on the route become stop constraints of the planner
+(signal_constraints).
 History entries are oldest first; the last one is the present. Map coordinates in metres.
 """
 
@@ -61,6 +67,9 @@ SIGNAL_STATES = {
 }
 SIGNAL_LANE_ID0 = 1_000_000  # map ids of the signal lanes (no clash with track ids)
 SIGNAL_LANE_HALF = 5.0  # m of lane drawn on each side of the stop point, for its direction
+SIGNAL_LATERAL = 1.0  # m: a stop point farther than this from the route belongs to another lane
+SIGNAL_HEADING = np.radians(30.0)  # a lane more than this off the route's direction is not the ego's
+STOP_CLEARANCE = 0.5  # m left between the ego's front and a light's line
 
 
 def live_extractor() -> SequenceExtractor:
@@ -201,13 +210,51 @@ def obstacles_near_path(path: np.ndarray, obstacles: Dict[int, List[Tuple[float,
     return keep
 
 
+def signals_on_route(path: ReferencePath, signals) -> List[Tuple[float, np.ndarray, str]]:
+    """
+    The traffic lights on the route: (station of the stop point from the ego's centre, red at each
+    of the HORIZON_STEPS + 1 steps, present state), nearest first. A light counts when its stop point
+    is on the route (within SIGNAL_LATERAL) and its lane runs the route's way; once the ego's centre
+    has crossed the line it no longer does.
+    """
+    out = []
+    for sig in signals or []:
+        station, lateral = path.project((float(sig["x"]), float(sig["y"])))
+        if station <= 0.0 or lateral > SIGNAL_LATERAL:
+            continue
+        turn = (float(sig["heading"]) - float(path.heading(station)) + np.pi) % (2 * np.pi) - np.pi
+        if abs(turn) > SIGNAL_HEADING:
+            continue
+        state = str(sig.get("state", "UNKNOWN")).upper()
+        future = sig.get("must_stop")
+        if future is None:
+            red = np.full(HORIZON_STEPS + 1, state == "STOP")
+        else:
+            future = np.asarray(future, bool)[: HORIZON_STEPS + 1]
+            red = np.concatenate([future, np.repeat(future[-1:], HORIZON_STEPS + 1 - len(future))])
+        out.append((station, red, state))
+    return sorted(out, key=lambda item: item[0])
+
+
+def signal_constraints(lights, ego_length: float) -> List[StopConstraint]:
+    """
+    Two stop constraints per light, both only in the steps it is red: the front may not pass
+    STOP_CLEARANCE before the line (where it waits), and the centre may not pass the line (the
+    sandbox counts a red-light violation when the centre crosses it; the planner checks the front,
+    so that line is half a length further on). Going through on yellow is then allowed only if the
+    whole car is over the line before it turns red.
+    """
+    return [StopConstraint(station + shift, red) for station, red, _ in lights for shift in (-STOP_CLEARANCE, ego_length / 2)]
+
+
 def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float]]]):
     """
     Speed plan along the route with the closed-loop planner (SpeedPlanner): no overlap with a
-    predicted obstacle (with margins), the front bumper never past the stop line, the road's
-    speed limit, and the plan must end where the ego can still stop. Returns the stations, speeds
-    and accelerations at 10 Hz (31 points), their positions, the closest predicted approach and
-    the MotionPlan.
+    predicted obstacle (with margins), the front bumper never past the stop line sent nor a traffic
+    light's while it is red (signal_constraints), the road's speed limit, and the plan must end
+    where the ego can still stop. Returns the stations, speeds and accelerations at 10 Hz (31
+    points), their positions, the closest predicted approach, the MotionPlan and the stop that held
+    the plan ((station of the front's line, reason) or None).
     """
     path_xy = np.asarray(obs["path"], dtype=float)
     if len(path_xy) < 2:
@@ -232,16 +279,23 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
         predicted = PredictedObstacles(positions, headings_from_motion(positions, current_heading, MIN_HEADING_STEP), sizes, np.ones(positions.shape[:2], bool))
     else:
         predicted = PredictedObstacles.empty(HORIZON_STEPS)
+    path = ReferencePath(path_xy)
     stops = []
     if obs.get("stop_s") is not None:
         stops.append(StopConstraint(float(obs["stop_s"]), np.ones(HORIZON_STEPS + 1, bool)))
-
-    path = ReferencePath(path_xy)
+    lights = signals_on_route(path, obs.get("signals"))
+    stops += signal_constraints(lights, ego_size[0])
     plan = SpeedPlanner(PLANNER_CONFIG).plan(
         path, 0.0, ego_v, ego_size, predicted, DT,
         speed_limit=float(obs.get("max_speed", 12.5)), stops=stops, start_acceleration=start_acc,
     )
     s, v = plan.stations, plan.speeds
+    # What held the plan: the first line ahead the front ends behind, that still says stop then.
+    held = [(float(obs["stop_s"]), obs.get("stop_reason") or "stop")] if obs.get("stop_s") is not None else []
+    held += [(station - STOP_CLEARANCE, "red") for station, red, _ in lights if red.any()]
+    front = s[-1] + ego_size[0] / 2
+    held = [h for h in held if ego_size[0] / 2 <= h[0] and front <= h[0] + 1e-6]
+    stop = min(held) if held else None
     a = np.append(plan.accelerations, plan.accelerations[-1] if len(plan.accelerations) else 0.0)
     xy = path.position(s)
     # Closest predicted approach along the plan (centre to centre), the stop line excluded
@@ -250,7 +304,7 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
         for tid, traj in obstacles.items():
             ox, oy = traj[min(k, len(traj) - 1)]
             min_dist = min(min_dist, float(np.hypot(px - ox, py - oy)))
-    return s, v, a, xy, min_dist, plan
+    return s, v, a, xy, min_dist, plan, stop
 
 
 def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, Any]:
@@ -262,7 +316,7 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
     source = obs.get("source", "ml")
     trajectories, used, intervals = predict_obstacles(obs, samples, models, source)
     t2 = time.perf_counter()
-    s, v, a, xy, min_dist, plan = plan_route(obs, trajectories)
+    s, v, a, xy, min_dist, plan, stop = plan_route(obs, trajectories)
     t3 = time.perf_counter()
     return {
         "plan": [
@@ -273,6 +327,8 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
         "uncertainty": {str(tid): u for tid, u in intervals.items()},
         "min_distance": None if not np.isfinite(min_dist) else round(min_dist, 2),
         "clearance_violation": bool(np.isfinite(min_dist) and min_dist < SAFETY_RADIUS),
+        "stop_s": None if stop is None else round(stop[0], 3),
+        "stop_reason": None if stop is None else stop[1],
         "ml_agents": sum(1 for s_ in used.values() if s_ == "ml"),
         "expansions": plan.expanded,
         "feasible": bool(plan.feasible),

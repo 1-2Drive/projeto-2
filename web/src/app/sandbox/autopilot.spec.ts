@@ -1,4 +1,4 @@
-import { Autopilot, Decision, HISTORY, MAX_DECEL, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
+import { Autopilot, Decision, HISTORY, HORIZON_STEPS, MAX_DECEL, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
 import { World } from './sim';
 
 const box = (x: number, y: number, heading = 0, length = 4.5, width = 1.9) => ({ x, y, heading, length, width });
@@ -10,6 +10,8 @@ function fakeDecision(v: number[]): Decision {
     uncertainty: {},
     min_distance: null,
     clearance_violation: false,
+    stop_s: null,
+    stop_reason: null,
     ml_agents: 2,
     expansions: 100,
     timing_ms: { features: 1, predict: 1, plan: 1 },
@@ -73,9 +75,16 @@ describe('Autopilot', () => {
       expect(a.id).not.toBe(world.ego.id);
     }
     expect(obs.agents.some((a) => a.type === 'PEDESTRIAN')).toBe(true);
+    // every light: red at each step of the plan's horizon, starting with its present state
+    expect(obs.signals.length).toBeGreaterThan(0);
+    for (const s of obs.signals) {
+      expect(s.must_stop).toHaveLength(HORIZON_STEPS + 1);
+      expect(s.must_stop[0]).toBe(s.state === 'STOP');
+    }
+    expect(obs.signals.some((s) => s.must_stop.some((red) => red !== s.must_stop[0]))).toBe(true); // some change within 3 s
     if (obs.stop_s !== null) {
       // STOP_CLEARANCE before the line, but never closer than the ego can still stop
-      const stop = world.egoStopTarget(world.ego)!;
+      const stop = world.egoStopTarget(world.ego, { lights: false })!;
       const reachable = world.ego.length / 2 + world.ego.v ** 2 / (2 * MAX_DECEL);
       expect(obs.stop_s).toBeCloseTo(Math.max(stop.dist - STOP_CLEARANCE, reachable + 0.01), 6);
     }
