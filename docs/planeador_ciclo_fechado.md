@@ -11,6 +11,7 @@ python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # 
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
 python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
 python scripts/rank_prediction_sources.py                                     # ordena as fontes de previsão com AHP + TOPSIS, a partir dos resultados
+python scripts/compare_planner_weights.py --workers 4                         # o mesmo teste com vários perfis de pesos (conforto, pressa)
 pytest tests/test_speed_planner.py
 ```
 
@@ -150,24 +151,34 @@ Problemas de planeamento reais, previsão de velocidade constante (`compare_sear
 
 O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
 
-### Latência
+### Pesos do planeador
 
-Tempo de cada ciclo de replaneamento: pedir a previsão e planear (grelha S-T e pesquisa). Cada episódio guarda o tempo médio de cada parte e o ciclo mais lento; `evaluate_closed_loop.py` mostra a tabela e guarda-a em `closed_loop_results_latencia.csv`, ao lado dos resultados.
+`compare_planner_weights.py` repete a avaliação em ciclo fechado com vários perfis de pesos. Cada perfil multiplica alguns pesos por omissão só nessa corrida: os valores de `PlannerConfig` não mudam. O modelo é treinado uma vez por parte e usado por todos os perfis, e os episódios são os mesmos, por isso as diferenças vêm só dos pesos.
 
-**Medição preliminar.** 25 cenas de um ficheiro `training` de 9 s (não os `training_20s` dos resultados acima), 12 episódios por fonte, `--workers 1`. Portátil com Intel Core i7-8550U (1,8 GHz) e 20 GB de RAM, Python 3.11, scikit-learn 1.9. Os tempos dependem do computador e da carga: com `--workers 4` no mesmo portátil o planeador demorou 1,3 a 2 vezes mais. É preciso repetir com as 149 cenas.
+| Perfil | Progresso | Aceleração | Jerk |
+|---|---|---|---|
+| Base (atual) | 1,0 | 0,3 | 0,1 |
+| Conforto ×3 | 1,0 | 0,9 | 0,3 |
+| Conforto ×10 | 1,0 | 3,0 | 1,0 |
+| Pressa ×3 | 3,0 | 0,3 | 0,1 |
+| Sem conforto | 1,0 | 0 | 0 |
 
-| Previsão | Previsão (mediana) | Planeador (mediana) | Ciclo (mediana) | Ciclo (percentil 95) | Pior ciclo |
-|---|---|---|---|---|---|
-| Nenhuma | 0,05 ms | 425 ms | 425 ms | 1239 ms | 2267 ms |
-| Velocidade constante | 0,43 ms | 421 ms | 422 ms | 1418 ms | 2309 ms |
-| Floresta aleatória | 24 ms | 406 ms | 433 ms | 1270 ms | 2175 ms |
-| Futuro real | 0,05 ms | 430 ms | 430 ms | 801 ms | 2178 ms |
+**Medição preliminar.** 80 cenas de um ficheiro `training` de 9 s (não os `training_20s`), 46 episódios por perfil, previsão por floresta aleatória com validação cruzada por local. O tempo foi medido com `--workers 4` no mesmo portátil das secções anteriores, por isso só serve para comparar os perfis entre si.
 
-O intervalo entre planos é de 1000 ms.
+| Perfil | Colisões | Embates de um seguidor | Travagens fortes por episódio | Aceleração média (m/s²) | Jerk médio (m/s³) | Progresso face ao real | Estados expandidos | Tempo por ciclo (mediana) |
+|---|---|---|---|---|---|---|---|---|
+| Base | 0% | 2,2% | 0,80 | 1,01 | 0,81 | 1,15 | 1940 | 697 ms |
+| Conforto ×3 | 0% | 6,5% | 0,57 | 0,83 | 0,76 | 1,08 | 1265 | 489 ms |
+| Conforto ×10 | 0% | 15,2% | 0,41 | 0,35 | 0,35 | 1,00 | 511 | 239 ms |
+| Pressa ×3 | 0% | 2,2% | 2,11 | 1,21 | 1,02 | 1,21 | 2060 | 853 ms |
+| Sem conforto | 0% | 2,2% | 7,93 | 1,59 | 2,05 | 1,19 | 1899 | 814 ms |
 
-- **A previsão aprendida é leve:** cerca de 24 ms por ciclo, pouco mais de 2% do intervalo.
-- **O planeador ocupa quase todo o ciclo:** cerca de 0,4 s em mediana, mas em cerca de 5% dos episódios passa de 1 s e o pior ciclo chega a 2,3 s. Assim, ainda não garante tempo real.
-- **O tempo do planeador vai sobretudo para a pesquisa.** Medido com `cProfile`: cerca de 90% na pesquisa e cerca de 9% na construção da grelha S-T. A pesquisa expande cerca de 2000 estados por plano, cada um tratado em Python.
+- **Os pesos de conforto fazem muita diferença.** Sem eles o veículo trava forte quase 8 vezes por episódio, 10 vezes mais do que com os pesos atuais, e o jerk sobe para mais do dobro.
+- **Mais conforto é mais suave, mas mais lento.** Com conforto ×10 a aceleração média e o jerk caem para cerca de um terço e o veículo anda o mesmo que o condutor real (1,00). Mas os seguidores batem-lhe por trás em 15% dos episódios contra 2% na base: na simulação os outros não reagem, mas na estrada um veículo tão lento seria um obstáculo para quem vem atrás.
+- **Mais pressa é mais brusco:** o veículo anda 21% mais do que o real, mas as travagens fortes passam de 0,80 para 2,11 por episódio.
+- **Nenhum perfil colide por culpa do planeador** nestes 46 episódios. A amostra é pequena; com as 149 cenas pode haver diferenças.
+- **Com mais conforto, o planeamento é mais rápido:** conforto ×10 expande 4 vezes menos estados. As ações bruscas ficam tão caras que o A* as põe de parte cedo e a pesquisa segue quase só os planos suaves.
+- **Os pesos atuais são um compromisso razoável** entre suavidade, progresso e não incomodar quem vem atrás. Escolher outros valores é uma decisão do grupo; falta repetir com as 149 cenas.
 
 ### O teste antigo e o novo aplicados ao condutor real
 
