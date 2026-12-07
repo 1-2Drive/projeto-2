@@ -1,0 +1,95 @@
+// Types of the parts of sim.js (the sandbox copy of the prototype's simulation) that the app uses.
+
+export const LANE_W: number;
+export const ROAD_HALF: number;
+export const JUNCTION_HALF: number;
+export const NPC_LENGTH: number;
+export const NPC_WIDTH: number;
+
+export function mulberry32(seed: number): () => number;
+
+export interface SimPoint {
+  x: number;
+  y: number;
+}
+
+export interface SimLane {
+  id: number;
+  kind: 'road' | 'connector';
+  pts: SimPoint[];
+  length: number;
+  speedLimit: number;
+  approachKey?: string;
+  dir?: SimPoint;
+  next: number[];
+  prev: number[];
+}
+
+export interface SimIntersection extends SimPoint {
+  id: string;
+}
+
+/** A city block between roads (or out to the city edge), kerb to kerb plus half a road each side. */
+export interface SimBlock {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  inner: boolean;
+  park: boolean;
+}
+
+export interface SimCity {
+  inters: SimIntersection[];
+  roads: [SimIntersection, SimIntersection][];
+  lanes: SimLane[];
+  blocks: SimBlock[];
+}
+
+export interface SimVehicle {
+  id: number;
+  isEgo: boolean;
+  lane: number;
+  s: number;
+  x: number;
+  y: number;
+  heading: number;
+  v: number;
+  acc: number;
+  length: number;
+  width: number;
+  color: number;
+  queue: number[];
+}
+
+export interface SimPedestrian {
+  id: number;
+  x: number;
+  y: number;
+  heading: number;
+  speed: number;
+}
+
+export interface StopTarget {
+  dist: number;
+  reason: 'red' | 'yellow' | 'box' | 'destination';
+}
+
+export function lightState(city: SimCity, approachKey: string, t: number): 'red' | 'yellow' | 'green';
+
+export class World {
+  constructor(options?: { seed?: number; agents?: number });
+  city: SimCity;
+  t: number;
+  vehicles: SimVehicle[];
+  peds: SimPedestrian[];
+  ego: SimVehicle;
+  status: string;
+  stats: { redLightViolations: number; egoRedLightViolations: number };
+  egoControl: ((V: SimVehicle) => number | null) | null;
+  step(dt: number): void;
+  curvature(V: SimVehicle, ahead?: number, d?: number): number;
+  pathPoint(V: SimVehicle, offset: number): SimPoint;
+  desiredSpeed(V: SimVehicle): number;
+  egoStopTarget(V: SimVehicle): StopTarget | null;
+}

@@ -1,0 +1,129 @@
+// Global look of the UI, ported from the prototype (public/demo/index.html) with the same
+// values: dark glass panels floating over a full-screen canvas.
+
+:root {
+  --bg: #0b0f14;
+  --panel: rgba(13, 18, 25, 0.78);
+  --panel-border: rgba(148, 163, 184, 0.18);
+  --text: #e6edf3;
+  --muted: #9fb0c0;
+  --accent: #22d3ee;
+  --accent-ink: #06202a;
+  --radius: 12px;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  // Colours of the prediction sources
+  --mode-cv: #f97316;
+  --mode-ml: #10b981;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 var(--font);
+}
+
+// Floating glass panel (.card in the demo)
+.card {
+  position: fixed;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  padding: 12px 14px;
+}
+
+// Pill buttons; the active one has aria-pressed="true"
+button {
+  font: inherit;
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+kbd {
+  font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--panel-border);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--panel-border);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  text-decoration-color: var(--accent);
+}
+
+// Collapsible panel (#calib in the demo): <details class="card fold">
+details.fold {
+  padding: 0;
+}
+
+details.fold > summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 600;
+  list-style: none;
+}
+
+details.fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.fold > summary::after {
+  content: '▸';
+  float: right;
+  color: var(--muted);
+}
+
+details.fold[open] > summary::after {
+  content: '▾';
+}
+
+details.fold > .fold-body {
+  padding: 0 14px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.muted {
+  color: var(--muted);
+}
