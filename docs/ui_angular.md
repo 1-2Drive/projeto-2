@@ -143,7 +143,7 @@ Abaixo de 860 px de largura, a ajuda e os painéis secundários escondem-se.
 | Outros veículos | `renault_clio_moschino.glb` | Sketchfab Free Standard (não pode ser distribuído isolado) |
 | Peões | `man_in_suit.glb` | CC BY 4.0 |
 
-As atribuições estão em `web/public/models/CREDITS.md`. Na mesma pasta há modelos que a app não usa (`modern_bench_1.glb`, `new_york_buildings.glb`, `private_jet.glb`, `realistic_trees_collection.glb`).
+As atribuições estão em `web/public/models/CREDITS.md`. Na mesma pasta está também o `private_jet.glb`, que só a demo usa.
 
 ## Limitações e trabalho em aberto
 

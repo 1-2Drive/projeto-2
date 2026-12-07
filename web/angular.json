@@ -28,10 +28,7 @@
                 "glob": "**/*",
                 "input": "public",
                 "ignore": [
-                  "data/**",
-                  "models/new_york_buildings.glb",
-                  "models/realistic_trees_collection.glb",
-                  "models/modern_bench_1.glb"
+                  "data/**"
                 ]
               }
             ],

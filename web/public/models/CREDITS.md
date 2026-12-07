@@ -36,25 +36,6 @@ Attribution:
 
 Before publishing this `.glb`, note how this license differs from CC BY. Section 2.2(b) of the Sketchfab license agreement says the licensee may not "distribute or otherwise make available the Licensed Material as a stand-alone file". The model can be used inside the demo. Committing the file to a public repository, or serving it where it can be downloaded on its own, conflicts with that clause. The license does not grant any rights to the Renault or Moschino names, logos or vehicle design, which belong to their owners.
 
-## New York Buildings (no longer used)
-
-The demo used this model for its buildings until they were replaced by procedural ones. The file is still in this folder; its credit stays here for as long as the file does.
-
-| | |
-| :--- | :--- |
-| **File** | `new_york_buildings.glb` |
-| **Title** | "New York Buildings" |
-| **Author** | sumitmangela ([@sumitmangela](https://sketchfab.com/sumitmangela)) |
-| **Source** | https://sketchfab.com/3d-models/new-york-buildings-e7922fe0f7b14ed786f84529f9217dac |
-| **License** | [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/) |
-| **Changes** | None to the file. At runtime the demo does the following: it splits the model into its 19 buildings; it drops a few stray slivers of geometry that lie outside the One World Trade Center footprint; it scales each building to a target height; and it places copies of the buildings across the city blocks. Landmarks are built at about half their real height. |
-
-Attribution:
-
-> "New York Buildings" by sumitmangela (@sumitmangela), https://sketchfab.com/3d-models/new-york-buildings-e7922fe0f7b14ed786f84529f9217dac, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Split, rescaled and repeated at runtime.
-
-The license covers the author's copyright in the 3D model. It does not grant any rights to the buildings' names or designs, such as the Empire State Building or the Chrysler Building, which belong to their owners. The model is used here only for non-commercial academic visualization.
-
 ## Man In Suit (pedestrians)
 
 | | |
