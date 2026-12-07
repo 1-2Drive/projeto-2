@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Predict-to-Plan Demo</title>
+    <style>
+      :root {
+        --bg: #0b0f14;
+        --panel: rgba(13, 18, 25, 0.78);
+        --panel-border: rgba(148, 163, 184, 0.18);
+        --text: #e6edf3;
+        --muted: #9fb0c0;
+        --accent: #22d3ee;
+        --accent-ink: #06202a;
+        --radius: 12px;
+        --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 var(--font);
+      }
+      #scene {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        touch-action: none;
+      }
+      .card {
+        position: fixed;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: var(--radius);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        padding: 12px 14px;
+      }
+      #title {
+        top: 16px;
+        left: 16px;
+        max-width: 340px;
+      }
+      #title h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: 0.01em;
+      }
+      #title p {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #title .credits {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--panel-border);
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.4;
+      }
+      #title .credits ul {
+        margin: 2px 0 0;
+        padding-left: 14px;
+      }
+      #title a {
+        color: var(--text);
+        text-decoration: underline;
+        text-decoration-color: var(--panel-border);
+        text-underline-offset: 2px;
+      }
+      #title a:hover {
+        text-decoration-color: var(--accent);
+      }
+      #rightCol {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        width: 300px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #rightCol > .card {
+        position: static;
+      }
+      #stats {
+        margin: 0;
+        display: grid;
+        grid-template-columns: auto auto;
+        gap: 4px 14px;
+        min-width: 250px;
+      }
+      #stats dt {
+        color: var(--muted);
+      }
+      #stats dd {
+        margin: 0;
+        font-weight: 600;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      #toolbar {
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 999px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        max-width: calc(100vw - 32px);
+      }
+      #toolbar .sep {
+        width: 1px;
+        background: var(--panel-border);
+        margin: 4px 2px;
+      }
+      button {
+        font: inherit;
+        color: var(--text);
+        background: rgba(148, 163, 184, 0.12);
+        border: 1px solid transparent;
+        border-radius: 999px;
+        padding: 7px 14px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: rgba(148, 163, 184, 0.22);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      button[aria-pressed='true'] {
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-weight: 600;
+      }
+      kbd {
+        font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+        padding: 2px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--panel-border);
+        background: rgba(148, 163, 184, 0.12);
+      }
+      #help {
+        bottom: 16px;
+        left: 16px;
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.9;
+      }
+      #calib {
+        padding: 0;
+      }
+      #calib summary {
+        cursor: pointer;
+        padding: 10px 14px;
+        font-weight: 600;
+        list-style: none;
+      }
+      #calib summary::-webkit-details-marker {
+        display: none;
+      }
+      #calib summary::after {
+        content: '▸';
+        float: right;
+        color: var(--muted);
+      }
+      #calib[open] summary::after {
+        content: '▾';
+      }
+      #calibBody {
+        padding: 0 14px 12px;
+        display: grid;
+        gap: 6px;
+      }
+      #calibBody .row {
+        display: grid;
+        grid-template-columns: 1fr 110px 44px;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #calibBody .row.check {
+        grid-template-columns: auto 1fr;
+      }
+      #calibBody output {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        color: var(--text);
+      }
+      #calibBody input[type='range'] {
+        width: 100%;
+        accent-color: var(--accent);
+      }
+      #calibReset {
+        justify-self: start;
+        margin-top: 4px;
+        font-size: 12px;
+        padding: 5px 12px;
+      }
+      #loading {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        width: min(340px, calc(100vw - 32px));
+        text-align: center;
+      }
+      #loading .bar {
+        height: 6px;
+        border-radius: 3px;
+        background: rgba(148, 163, 184, 0.2);
+        overflow: hidden;
+        margin-top: 10px;
+      }
+      #loadBar {
+        display: block;
+        height: 100%;
+        width: 0;
+        background: var(--accent);
+        transition: width 0.2s;
+      }
+      #toast {
+        position: fixed;
+        top: 16px;
+        left: 50%;
+        transform: translate(-50%, -8px);
+        opacity: 0;
+        transition: opacity 0.25s, transform 0.25s;
+        pointer-events: none;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 999px;
+        padding: 8px 16px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+      }
+      #toast.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      #nojs {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+      }
+      #nojs code {
+        color: var(--text);
+      }
+      @media (max-width: 860px) {
+        #help,
+        #calib {
+          display: none;
+        }
+        #rightCol {
+          top: auto;
+          bottom: 84px;
+          left: 16px;
+          width: auto;
+        }
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="scene" aria-label="3D scene"></canvas>
+
+    <div id="nojs">
+      <p>
+        This demo must be served over HTTP.<br />
+        From the project root run <code>python3 -m http.server 8080 --directory web/public</code><br />
+        and open <code>http://localhost:8080/demo/</code>
+      </p>
+    </div>
+
+    <div id="rightCol">
+    <dl class="card" id="stats">
+      <dt>Camera</dt>
+      <dd id="hudCam">–</dd>
+      <dt>Speed</dt>
+      <dd id="hudSpeed">–</dd>
+      <dt>Status</dt>
+      <dd id="hudStatus">–</dd>
+      <dt>Route</dt>
+      <dd id="hudRoute">–</dd>
+      <dt>Sim time</dt>
+      <dd id="hudClock">–</dd>
+    </dl>
+
+    <details class="card" id="calib">
+      <summary>Cockpit calibration</summary>
+      <div id="calibBody">
+        <button id="calibReset" type="button">Reset to defaults</button>
+      </div>
+    </details>
+    </div>
+
+    <aside class="card" id="help" aria-label="Keyboard shortcuts">
+      <kbd>E</kbd> driver seat · <kbd>M</kbd> map on dashboard · <kbd>Esc</kbd> back to the road<br />
+      <kbd>C</kbd> cycle cameras · <kbd>G</kbd> go · <kbd>Space</kbd> pause<br />
+      In the car: drag to look around, click the screen to use it
+    </aside>
+
+    <nav id="toolbar" aria-label="View controls">
+      <button type="button" data-cam="orbit" aria-pressed="false">Orbit</button>
+      <button type="button" data-cam="chase" aria-pressed="true">Chase</button>
+      <button type="button" data-cam="top" aria-pressed="false">Top</button>
+      <button type="button" data-cam="cockpit" aria-pressed="false">Driver seat</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" id="btnMap" aria-pressed="false">Map</button>
+      <button type="button" id="btnPause" aria-pressed="false">Pause</button>
+      <button type="button" id="btnSpeed">1×</button>
+    </nav>
+
+    <div class="card" id="loading">
+      Loading Urus model… <span id="loadPct">0%</span>
+      <div class="bar"><span id="loadBar"></span></div>
+    </div>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./main.js?v=22"></script>
+  </body>
+</html>

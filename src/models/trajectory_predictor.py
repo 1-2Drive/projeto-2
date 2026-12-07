@@ -307,6 +307,150 @@ class MLTrajectoryPredictor(BasePredictor):
         return pd.Series(mean_imp, index=self.feature_cols).sort_values(ascending=False)
 
 
+class QuantileTrajectoryPredictor:
+    """
+    Prediction interval of an obstacle's displacement, for the uncertainty cone of the 3D UI.
+
+    In boosting each tree corrects the previous ones, so the spread between trees is not a
+    measure of uncertainty. Instead, one HistGradientBoosting model with the quantile loss
+    is trained per quantile (lower and upper), per axis (forward and lateral, in the
+    obstacle's own frame) and per horizon (1 s and 3 s): 8 models in all, sharing the same
+    HistGradientBoosting settings (pass the ones tune_trajectory_predictor chose).
+
+    Features and targets are those of MLTrajectoryPredictor(frame="agent", residual=True):
+    the models learn the correction to constant velocity, and predict_intervals() adds
+    constant velocity back. The interval does not have to be symmetric around the ML
+    prediction: a car that may brake has more room behind than ahead.
+
+    Quantile models fit their training data too closely, so their intervals come out too
+    narrow on new scenes. calibrate() fixes this with conformalized quantile regression
+    (Romano, Patterson and Candes, 2019): on scenes kept out of training, it measures by how
+    much the intervals miss and widens every interval by that amount, so that the share of
+    recorded positions inside is close to upper - lower quantile (80% by default) on each axis.
+    """
+
+    HORIZONS = (1, 3)
+    AXES = ("fwd", "lat")
+
+    def __init__(self, quantiles: Tuple[float, float] = (0.1, 0.9), **kwargs):
+        if not 0.0 < quantiles[0] < quantiles[1] < 1.0:
+            raise ValueError(f"Quantiles must satisfy 0 < lower < upper < 1, got {quantiles}")
+        self.quantiles = quantiles
+        self.kwargs = kwargs  # HistGradientBoosting settings, e.g. the ones tune_trajectory_predictor chose
+        # Reuses the features, targets and constant velocity of the point predictor.
+        self._frame = MLTrajectoryPredictor(model_type="gradient_boosting", frame="agent", residual=True)
+        self.models: Dict[Tuple[int, int, float], Any] = {}
+        self.margins: Dict[Tuple[int, int], float] = {}  # (horizon, axis) -> metres added on each side
+        lo, hi = (round(q * 100) for q in quantiles)
+        self.name = f"Quantile HistGB (p{lo}-p{hi})"
+
+    def _new_model(self, quantile: float) -> HistGradientBoostingRegressor:
+        kwargs = self.kwargs
+        return HistGradientBoostingRegressor(
+            loss="quantile",
+            quantile=quantile,
+            max_iter=kwargs.get("max_iter", 100),
+            max_depth=kwargs.get("max_depth", 6),
+            learning_rate=kwargs.get("learning_rate", 0.1),
+            min_samples_leaf=kwargs.get("min_samples_leaf", 20),
+            l2_regularization=kwargs.get("l2_regularization", 0.0),
+            random_state=42,
+        )
+
+    def fit(self, df_train: pd.DataFrame):
+        X = self._frame._features(df_train)
+        for horizon in self.HORIZONS:
+            y = self._frame._targets(df_train, horizon)
+            has_target = ~np.isnan(y).any(axis=1)
+            for axis in range(len(self.AXES)):
+                for q in self.quantiles:
+                    model = self._new_model(q).fit(X[has_target], y[has_target, axis])
+                    self.models[(horizon, axis, q)] = model
+        return self
+
+    def calibrate(self, df_cal: pd.DataFrame):
+        """
+        Conformal calibration on samples from scenes not used by fit(). For each horizon and
+        axis, the margin is the conformity score (how far the recorded value falls outside the
+        interval; negative when inside) at the target coverage level. A negative margin
+        narrows the intervals.
+        """
+        intervals = self.predict_intervals(df_cal, calibrated=False)
+        target = self.quantiles[1] - self.quantiles[0]
+        for horizon in self.HORIZONS:
+            true = self.true_displacements(df_cal, horizon)
+            valid = ~np.isnan(true).any(axis=1)
+            for axis, axis_name in enumerate(self.AXES):
+                lo, hi = intervals[f"{horizon}s"][axis_name]
+                y = true[valid, axis]
+                scores = np.maximum(lo[valid] - y, y - hi[valid])
+                n = len(scores)
+                if n == 0:
+                    self.margins[(horizon, axis)] = 0.0
+                    continue
+                level = min(1.0, np.ceil((n + 1) * target) / n)
+                self.margins[(horizon, axis)] = float(np.quantile(scores, level, method="higher"))
+        return self
+
+    def predict_intervals(
+        self, df: pd.DataFrame, calibrated: bool = True
+    ) -> Dict[str, Dict[str, Tuple[np.ndarray, np.ndarray]]]:
+        """
+        {"1s": {"fwd": (lo, hi), "lat": (lo, hi)}, "3s": {...}}: the bounds of the displacement
+        from the current position, in metres, in the obstacle's frame (forward, left).
+        Each bound is an array of shape (N,), with lo <= hi. With calibrated=True the margins
+        found by calibrate() are applied (none if calibrate() was not called).
+        """
+        X = self._frame._features(df)
+        q_lo, q_hi = self.quantiles
+        out = {}
+        for horizon in self.HORIZONS:
+            cv = self._frame._constant_velocity(df, horizon)
+            out[f"{horizon}s"] = {}
+            for axis, axis_name in enumerate(self.AXES):
+                lo = self.models[(horizon, axis, q_lo)].predict(X) + cv[:, axis]
+                hi = self.models[(horizon, axis, q_hi)].predict(X) + cv[:, axis]
+                # Two separately trained quantiles can cross: keep lo <= hi.
+                lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
+                margin = self.margins.get((horizon, axis), 0.0) if calibrated else 0.0
+                lo, hi = lo - margin, hi + margin
+                # A negative margin can make a narrow interval empty: collapse it to its middle.
+                mid = 0.5 * (lo + hi)
+                out[f"{horizon}s"][axis_name] = (np.minimum(lo, mid), np.maximum(hi, mid))
+        return out
+
+    def true_displacements(self, df: pd.DataFrame, horizon: int) -> np.ndarray:
+        """Recorded displacement at the horizon in the obstacle's frame: (N, 2), NaN when missing."""
+        residual = self._frame._targets(df, horizon)
+        return residual + self._frame._constant_velocity(df, horizon)
+
+
+def interval_coverage(
+    predictor: QuantileTrajectoryPredictor, df_eval: pd.DataFrame, calibrated: bool = True
+) -> pd.DataFrame:
+    """
+    Share of recorded positions that fall inside the predicted interval, per horizon:
+    on each axis and on both axes at once. Samples without a recorded future are skipped.
+    """
+    intervals = predictor.predict_intervals(df_eval, calibrated=calibrated)
+    rows = []
+    for horizon in predictor.HORIZONS:
+        true = predictor.true_displacements(df_eval, horizon)
+        valid = ~np.isnan(true).any(axis=1)
+        inside = []
+        for axis, axis_name in enumerate(predictor.AXES):
+            lo, hi = intervals[f"{horizon}s"][axis_name]
+            inside.append((true[valid, axis] >= lo[valid]) & (true[valid, axis] <= hi[valid]))
+        rows.append({
+            "horizon_s": horizon,
+            "samples": int(valid.sum()),
+            "coverage_fwd": float(inside[0].mean()),
+            "coverage_lat": float(inside[1].mean()),
+            "coverage_both": float((inside[0] & inside[1]).mean()),
+        })
+    return pd.DataFrame(rows)
+
+
 def evaluate_trajectory_predictor(
     predictor: BasePredictor, df_eval: pd.DataFrame
 ) -> Tuple[PredictionMetrics, Dict[str, np.ndarray]]:

@@ -122,183 +122,199 @@ class SequenceExtractor:
 
         # Loop through valid observation timestamps
         for t_curr in range(self.history_steps, num_steps - self.future_steps, self.step_stride):
-            sdc_state = sdc_states[t_curr]
-            if not sdc_state.valid:
-                continue
-
-            ego_x = sdc_state.center_x
-            ego_y = sdc_state.center_y
-            ego_heading = sdc_state.heading
-            ego_vx = sdc_state.velocity_x
-            ego_vy = sdc_state.velocity_y
-            ego_speed = float(np.hypot(ego_vx, ego_vy))
-
-            # Snapshot of every vehicle and cyclist observed at this instant (ego included).
-            # Used to find who is driving directly ahead of each agent.
-            snap = [
-                (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
-                if tr.object_type in (1, 3) and t_curr < len(tr.states) and tr.states[t_curr].valid
-            ]
-            snap_idx = np.array([i for i, _ in snap])
-            snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
-            snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
-            snap_len = np.array([st.length for _, st in snap])
-
-            # Iterate over all non-SDC tracks (focusing on vehicles: object_type == 1)
-            for idx, track in enumerate(tracks):
-                if idx == sdc_index:
-                    continue
-                # object_type 1 = TYPE_VEHICLE
-                if track.object_type != 1:
-                    continue
-
-                states = list(track.states)
-                t_1s, t_3s, t_5s = (t_curr + steps for steps in self.horizon_offsets)
-                if t_3s >= len(states):
-                    continue
-                curr_st = states[t_curr]
-                if not curr_st.valid:
-                    continue
-
-                # Distance check to SDC
-                dx = curr_st.center_x - ego_x
-                dy = curr_st.center_y - ego_y
-                dist = float(np.hypot(dx, dy))
-                if dist > self.max_distance_to_ego or dist < 1.0:
-                    continue
-
-                agent_vx = curr_st.velocity_x
-                agent_vy = curr_st.velocity_y
-                agent_speed = float(np.hypot(agent_vx, agent_vy))
-                if agent_speed < self.min_agent_speed:
-                    continue
-
-                # Check if history is valid
-                past_valid = all(states[t_curr - k].valid for k in range(1, self.history_steps + 1))
-                if not past_valid:
-                    continue
-
-                # Check future validity (at least at 1s, 3s)
-                if not (states[t_1s].valid and states[t_3s].valid):
-                    continue
-
-                # Compute past motion features
-                past_st = states[t_curr - self.history_steps]
-                past_dx = curr_st.center_x - past_st.center_x
-                past_dy = curr_st.center_y - past_st.center_y
-                past_speeds = [
-                    np.hypot(states[t_curr - k].velocity_x, states[t_curr - k].velocity_y)
-                    for k in range(self.history_steps)
-                ]
-                past_speed_mean = float(np.mean(past_speeds))
-                past_heading_change = float(curr_st.heading - past_st.heading)
-                # Normalize angle to [-pi, pi]
-                past_heading_change = (past_heading_change + np.pi) % (2 * np.pi) - np.pi
-
-                # Ego-relative transforms
-                cos_ego = np.cos(ego_heading)
-                sin_ego = np.sin(ego_heading)
-                rel_x = cos_ego * dx + sin_ego * dy
-                rel_y = -sin_ego * dx + cos_ego * dy
-
-                dvx = agent_vx - ego_vx
-                dvy = agent_vy - ego_vy
-                rel_vx = cos_ego * dvx + sin_ego * dvy
-                rel_vy = -sin_ego * dvx + cos_ego * dvy
-
-                rel_heading = (curr_st.heading - ego_heading + np.pi) % (2 * np.pi) - np.pi
-
-                # Global future displacements
-                fut_dx_1s = states[t_1s].center_x - curr_st.center_x
-                fut_dy_1s = states[t_1s].center_y - curr_st.center_y
-                fut_dx_3s = states[t_3s].center_x - curr_st.center_x
-                fut_dy_3s = states[t_3s].center_y - curr_st.center_y
-
-                # The 5s target only exists when the agent is really observed 5s later.
-                # Otherwise it is left empty (NaN): no extrapolation and no shorter horizon.
-                if t_5s < min(num_steps, len(states)) and states[t_5s].valid:
-                    fut_dx_5s = states[t_5s].center_x - curr_st.center_x
-                    fut_dy_5s = states[t_5s].center_y - curr_st.center_y
-                else:
-                    fut_dx_5s = float("nan")
-                    fut_dy_5s = float("nan")
-
-                # Agent-relative future displacements (rotated into agent's heading)
-                cos_ag = np.cos(curr_st.heading)
-                sin_ag = np.sin(curr_st.heading)
-
-                # Road user directly ahead of this agent (in the agent's own frame)
-                d_xy = snap_xy - np.array([curr_st.center_x, curr_st.center_y])
-                lon = cos_ag * d_xy[:, 0] + sin_ag * d_xy[:, 1]
-                lat = -sin_ag * d_xy[:, 0] + cos_ag * d_xy[:, 1]
-                ahead = (
-                    (snap_idx != idx)
-                    & (lon > 1.0)
-                    & (lon < self.LEAD_MAX_DISTANCE)
-                    & (np.abs(lat) < self.LEAD_HALF_WIDTH)
-                )
-                agent_v_lon = cos_ag * agent_vx + sin_ag * agent_vy
-                if ahead.any():
-                    j = int(np.argmin(np.where(ahead, lon, np.inf)))
-                    lead_gap = float(max(lon[j] - 0.5 * (curr_st.length + snap_len[j]), 0.0))
-                    lead_speed = float(cos_ag * snap_vel[j, 0] + sin_ag * snap_vel[j, 1])
-                    lead_closing_speed = float(agent_v_lon - lead_speed)
-                else:
-                    lead_gap = self.LEAD_NONE_GAP
-                    lead_speed = float(agent_v_lon)
-                    lead_closing_speed = 0.0
-
-                fut_ag_dx_1s = cos_ag * fut_dx_1s + sin_ag * fut_dy_1s
-                fut_ag_dy_1s = -sin_ag * fut_dx_1s + cos_ag * fut_dy_1s
-                fut_ag_dx_3s = cos_ag * fut_dx_3s + sin_ag * fut_dy_3s
-                fut_ag_dy_3s = -sin_ag * fut_dx_3s + cos_ag * fut_dy_3s
-                fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
-                fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
-
-                sample = TrajectorySample(
-                    scenario_id=scenario.scenario_id,
-                    track_id=track.id,
-                    object_type=track.object_type,
-                    current_time_step=t_curr,
-                    ego_x=ego_x,
-                    ego_y=ego_y,
-                    ego_speed=ego_speed,
-                    ego_heading=ego_heading,
-                    agent_x=curr_st.center_x,
-                    agent_y=curr_st.center_y,
-                    agent_vx=agent_vx,
-                    agent_vy=agent_vy,
-                    agent_speed=agent_speed,
-                    agent_heading=curr_st.heading,
-                    rel_x=rel_x,
-                    rel_y=rel_y,
-                    rel_vx=rel_vx,
-                    rel_vy=rel_vy,
-                    rel_heading=rel_heading,
-                    distance_to_ego=dist,
-                    past_dx_1s=past_dx,
-                    past_dy_1s=past_dy,
-                    past_speed_mean=past_speed_mean,
-                    past_heading_change=past_heading_change,
-                    lead_gap=lead_gap,
-                    lead_speed=lead_speed,
-                    lead_closing_speed=lead_closing_speed,
-                    future_dx_1s=fut_dx_1s,
-                    future_dy_1s=fut_dy_1s,
-                    future_dx_3s=fut_dx_3s,
-                    future_dy_3s=fut_dy_3s,
-                    future_dx_5s=fut_dx_5s,
-                    future_dy_5s=fut_dy_5s,
-                    future_agent_dx_1s=fut_ag_dx_1s,
-                    future_agent_dy_1s=fut_ag_dy_1s,
-                    future_agent_dx_3s=fut_ag_dx_3s,
-                    future_agent_dy_3s=fut_ag_dy_3s,
-                    future_agent_dx_5s=fut_ag_dx_5s,
-                    future_agent_dy_5s=fut_ag_dy_5s,
-                )
-                samples.append(sample)
+            samples.extend(self.samples_at(scenario, t_curr))
 
         return samples
+
+    def samples_at(self, scenario, t_curr: int, require_future: bool = True) -> List[TrajectorySample]:
+        """
+        Samples of every vehicle around the SDC at one time step.
+        With require_future=False (live inference, where the future is unknown) agents without
+        a recorded future are kept and their future targets are NaN; the features are the same.
+        """
+        samples: List[TrajectorySample] = []
+        sdc_index = scenario.sdc_track_index
+        tracks = scenario.tracks
+        sdc_states = list(tracks[sdc_index].states)
+        num_steps = len(sdc_states)
+
+        sdc_state = sdc_states[t_curr]
+        if not sdc_state.valid:
+            return samples
+
+        ego_x = sdc_state.center_x
+        ego_y = sdc_state.center_y
+        ego_heading = sdc_state.heading
+        ego_vx = sdc_state.velocity_x
+        ego_vy = sdc_state.velocity_y
+        ego_speed = float(np.hypot(ego_vx, ego_vy))
+
+        # Snapshot of every vehicle and cyclist observed at this instant (ego included).
+        # Used to find who is driving directly ahead of each agent.
+        snap = [
+            (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
+            if tr.object_type in (1, 3) and t_curr < len(tr.states) and tr.states[t_curr].valid
+        ]
+        snap_idx = np.array([i for i, _ in snap])
+        snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
+        snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
+        snap_len = np.array([st.length for _, st in snap])
+
+        # Iterate over all non-SDC tracks (focusing on vehicles: object_type == 1)
+        for idx, track in enumerate(tracks):
+            if idx == sdc_index:
+                continue
+            # object_type 1 = TYPE_VEHICLE
+            if track.object_type != 1:
+                continue
+
+            states = list(track.states)
+            t_1s, t_3s, t_5s = (t_curr + steps for steps in self.horizon_offsets)
+            if require_future and t_3s >= len(states):
+                continue
+            curr_st = states[t_curr]
+            if not curr_st.valid:
+                continue
+
+            # Distance check to SDC
+            dx = curr_st.center_x - ego_x
+            dy = curr_st.center_y - ego_y
+            dist = float(np.hypot(dx, dy))
+            if dist > self.max_distance_to_ego or dist < 1.0:
+                continue
+
+            agent_vx = curr_st.velocity_x
+            agent_vy = curr_st.velocity_y
+            agent_speed = float(np.hypot(agent_vx, agent_vy))
+            if agent_speed < self.min_agent_speed:
+                continue
+
+            # Check if history is valid
+            past_valid = all(states[t_curr - k].valid for k in range(1, self.history_steps + 1))
+            if not past_valid:
+                continue
+
+            # Check future validity (at least at 1s, 3s)
+            if require_future and not (states[t_1s].valid and states[t_3s].valid):
+                continue
+
+            # Compute past motion features
+            past_st = states[t_curr - self.history_steps]
+            past_dx = curr_st.center_x - past_st.center_x
+            past_dy = curr_st.center_y - past_st.center_y
+            past_speeds = [
+                np.hypot(states[t_curr - k].velocity_x, states[t_curr - k].velocity_y)
+                for k in range(self.history_steps)
+            ]
+            past_speed_mean = float(np.mean(past_speeds))
+            past_heading_change = float(curr_st.heading - past_st.heading)
+            # Normalize angle to [-pi, pi]
+            past_heading_change = (past_heading_change + np.pi) % (2 * np.pi) - np.pi
+
+            # Ego-relative transforms
+            cos_ego = np.cos(ego_heading)
+            sin_ego = np.sin(ego_heading)
+            rel_x = cos_ego * dx + sin_ego * dy
+            rel_y = -sin_ego * dx + cos_ego * dy
+
+            dvx = agent_vx - ego_vx
+            dvy = agent_vy - ego_vy
+            rel_vx = cos_ego * dvx + sin_ego * dvy
+            rel_vy = -sin_ego * dvx + cos_ego * dvy
+
+            rel_heading = (curr_st.heading - ego_heading + np.pi) % (2 * np.pi) - np.pi
+
+            # Global future displacements
+            # (NaN when not recorded: only possible with require_future=False for 1 s and 3 s)
+            fut_dx_1s, fut_dy_1s = self._future_displacement(states, curr_st, t_1s, num_steps)
+            fut_dx_3s, fut_dy_3s = self._future_displacement(states, curr_st, t_3s, num_steps)
+
+            # The 5s target only exists when the agent is really observed 5s later.
+            # Otherwise it is left empty (NaN): no extrapolation and no shorter horizon.
+            fut_dx_5s, fut_dy_5s = self._future_displacement(states, curr_st, t_5s, num_steps)
+
+            # Agent-relative future displacements (rotated into agent's heading)
+            cos_ag = np.cos(curr_st.heading)
+            sin_ag = np.sin(curr_st.heading)
+
+            # Road user directly ahead of this agent (in the agent's own frame)
+            d_xy = snap_xy - np.array([curr_st.center_x, curr_st.center_y])
+            lon = cos_ag * d_xy[:, 0] + sin_ag * d_xy[:, 1]
+            lat = -sin_ag * d_xy[:, 0] + cos_ag * d_xy[:, 1]
+            ahead = (
+                (snap_idx != idx)
+                & (lon > 1.0)
+                & (lon < self.LEAD_MAX_DISTANCE)
+                & (np.abs(lat) < self.LEAD_HALF_WIDTH)
+            )
+            agent_v_lon = cos_ag * agent_vx + sin_ag * agent_vy
+            if ahead.any():
+                j = int(np.argmin(np.where(ahead, lon, np.inf)))
+                lead_gap = float(max(lon[j] - 0.5 * (curr_st.length + snap_len[j]), 0.0))
+                lead_speed = float(cos_ag * snap_vel[j, 0] + sin_ag * snap_vel[j, 1])
+                lead_closing_speed = float(agent_v_lon - lead_speed)
+            else:
+                lead_gap = self.LEAD_NONE_GAP
+                lead_speed = float(agent_v_lon)
+                lead_closing_speed = 0.0
+
+            fut_ag_dx_1s = cos_ag * fut_dx_1s + sin_ag * fut_dy_1s
+            fut_ag_dy_1s = -sin_ag * fut_dx_1s + cos_ag * fut_dy_1s
+            fut_ag_dx_3s = cos_ag * fut_dx_3s + sin_ag * fut_dy_3s
+            fut_ag_dy_3s = -sin_ag * fut_dx_3s + cos_ag * fut_dy_3s
+            fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
+            fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
+
+            sample = TrajectorySample(
+                scenario_id=scenario.scenario_id,
+                track_id=track.id,
+                object_type=track.object_type,
+                current_time_step=t_curr,
+                ego_x=ego_x,
+                ego_y=ego_y,
+                ego_speed=ego_speed,
+                ego_heading=ego_heading,
+                agent_x=curr_st.center_x,
+                agent_y=curr_st.center_y,
+                agent_vx=agent_vx,
+                agent_vy=agent_vy,
+                agent_speed=agent_speed,
+                agent_heading=curr_st.heading,
+                rel_x=rel_x,
+                rel_y=rel_y,
+                rel_vx=rel_vx,
+                rel_vy=rel_vy,
+                rel_heading=rel_heading,
+                distance_to_ego=dist,
+                past_dx_1s=past_dx,
+                past_dy_1s=past_dy,
+                past_speed_mean=past_speed_mean,
+                past_heading_change=past_heading_change,
+                lead_gap=lead_gap,
+                lead_speed=lead_speed,
+                lead_closing_speed=lead_closing_speed,
+                future_dx_1s=fut_dx_1s,
+                future_dy_1s=fut_dy_1s,
+                future_dx_3s=fut_dx_3s,
+                future_dy_3s=fut_dy_3s,
+                future_dx_5s=fut_dx_5s,
+                future_dy_5s=fut_dy_5s,
+                future_agent_dx_1s=fut_ag_dx_1s,
+                future_agent_dy_1s=fut_ag_dy_1s,
+                future_agent_dx_3s=fut_ag_dx_3s,
+                future_agent_dy_3s=fut_ag_dy_3s,
+                future_agent_dx_5s=fut_ag_dx_5s,
+                future_agent_dy_5s=fut_ag_dy_5s,
+            )
+            samples.append(sample)
+        return samples
+
+    @staticmethod
+    def _future_displacement(states, curr_st, t: int, num_steps: int):
+        """Displacement to the state at step t, or (nan, nan) when it is not recorded."""
+        if t < min(num_steps, len(states)) and states[t].valid:
+            return states[t].center_x - curr_st.center_x, states[t].center_y - curr_st.center_y
+        return float("nan"), float("nan")
 
     def samples_to_dataframe(self, samples: List[TrajectorySample]) -> pd.DataFrame:
         """

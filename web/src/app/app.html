@@ -1,0 +1,27 @@
+<app-viewer />
+
+<app-title-panel />
+
+<div class="right-col">
+  <app-hud />
+  <app-planning-panel />
+  <app-sync-charts class="secondary" />
+</div>
+
+<app-help />
+
+<div class="bottom-bar">
+  <app-toolbar />
+</div>
+
+@if (feedback.loading(); as loading) {
+  <div class="card loading" role="progressbar" [attr.aria-valuenow]="loading.progress === null ? null : loading.progress * 100">
+    {{ loading.label }}
+    @if (loading.progress !== null) {
+      <span>{{ loading.progress * 100 | number: '1.0-0' }}%</span>
+    }
+    <div class="bar"><span [style.width.%]="loading.progress === null ? 30 : loading.progress * 100"></span></div>
+  </div>
+}
+
+<div class="toast" [class.show]="feedback.toastText()" role="status" aria-live="polite">{{ feedback.toastText() }}</div>
