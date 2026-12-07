@@ -377,7 +377,7 @@ export class SandboxService {
     this.decision.set({
       t: t0,
       source: obs.source,
-      stopReason: obs.stop_reason,
+      stopReason: decision.stop_reason,
       mlAgents: decision.ml_agents,
       obstacles: Object.keys(decision.predictions).length,
       minDistance: decision.min_distance,

@@ -16,6 +16,8 @@ const decision: Decision = {
   uncertainty: { '5': { heading: 0, '1s': { fwd: [8, 12], lat: [-0.3, 0.3] }, '3s': { fwd: [25, 35], lat: [-1, 1] } } },
   min_distance: 4.2,
   clearance_violation: false,
+  stop_s: null,
+  stop_reason: null,
   ml_agents: 1,
   expansions: 900,
   timing_ms: { features: 1, predict: 20, plan: 150 },

@@ -91,5 +91,5 @@ export class World {
   curvature(V: SimVehicle, ahead?: number, d?: number): number;
   pathPoint(V: SimVehicle, offset: number): SimPoint;
   desiredSpeed(V: SimVehicle): number;
-  egoStopTarget(V: SimVehicle): StopTarget | null;
+  egoStopTarget(V: SimVehicle, options?: { lights?: boolean }): StopTarget | null;
 }
