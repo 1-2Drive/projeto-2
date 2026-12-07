@@ -26,17 +26,15 @@ from src.models.trajectory_predictor import (
     ConstantVelocityPredictor,
     ManeuverClassifier,
     MLTrajectoryPredictor,
+    QuantileTrajectoryPredictor,
     cross_validate_predictors,
+    interval_coverage,
     evaluate_maneuver_classifier,
     evaluate_trajectory_predictor,
     tune_trajectory_predictor,
 )
-from src.planning.astar_planner import (
-    AStarTrajectoryPlanner,
-    DijkstraTrajectoryPlanner,
-    GreedyTrajectoryPlanner,
-    compute_wilson_score_interval,
-)
+from src.planning.astar_planner import compute_wilson_score_interval
+from src.planning.benchmark_planning import PLAN_MODES, make_planners, plan_scene, select_critical_scenes
 
 
 def load_benchmark_splits(directory: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -136,6 +134,19 @@ def main():
     )
     print(df_cv.to_string(index=False))
 
+    # Uncertainty cone of the 3D UI: 10th-90th percentile interval of the tuned HistGB
+    # Quantile models are fitted on the training split and calibrated on the validation split.
+    print("\n--- 80% prediction interval of the tuned HistGB (quantile models, test set) ---")
+    df_q_cal = df_val
+    quantile_model = QuantileTrajectoryPredictor(**best_params_gb).fit(df_train)
+    fmt = lambda v: f"{v:.3f}"  # noqa: E731
+    print("  Before calibration:")
+    print(interval_coverage(quantile_model, df_test, calibrated=False).to_string(index=False, float_format=fmt))
+    quantile_model.calibrate(df_q_cal)
+    margins = {f"{h}s {QuantileTrajectoryPredictor.AXES[a]}": round(m, 2) for (h, a), m in quantile_model.margins.items()}
+    print(f"  After conformal calibration (margins in m: {margins}):")
+    print(interval_coverage(quantile_model, df_test).to_string(index=False, float_format=fmt))
+
     # Feature Importance analysis
     rf_model = trained_models.get("random_forest")
     importances = None
@@ -168,182 +179,20 @@ def main():
 
     # 4. Multi-Obstacle Closed-Loop Planning Evaluation
     print("\n[3/4] Running Spatiotemporal A* Speed & Collision Planner (Multi-Obstacle)...")
-    planner_1d = AStarTrajectoryPlanner(
-        horizon_steps=30,  # 3.0 seconds horizon
-        dt=0.1,
-        max_speed=18.0,
-        safety_radius=3.5,
-    )
-    planner_2d = AStarTrajectoryPlanner(
-        horizon_steps=30,
-        dt=0.1,
-        max_speed=18.0,
-        safety_radius=3.5,
-        max_expansions=3000,
-    )
-    planner_dijkstra = DijkstraTrajectoryPlanner(
-        horizon_steps=30,
-        dt=0.1,
-        max_speed=18.0,
-        safety_radius=3.5,
-    )
-    planner_greedy = GreedyTrajectoryPlanner(
-        horizon_steps=30,
-        dt=0.1,
-        max_speed=18.0,
-        safety_radius=3.5,
-    )
-
-    # Evaluate closed-loop planning across test scenarios
-    plan_modes = [
-        "Uninformed (1D Reactive)",
-        "Constant Velocity (1D)",
-        "ML Predicted (1D A*)",
-        "ML Predicted (2D Frenet A*)",
-        "Dijkstra Baseline (1D, h=0)",
-        "Greedy Baseline (1D, f=h)",
-        "Oracle (1D Ground Truth)",
-    ]
+    planners = make_planners()
+    plan_modes = [mode.name for mode in PLAN_MODES]
     planning_results = {mode: [] for mode in plan_modes}
 
-    # Group test samples by (scenario_id, current_time_step) to find multi-obstacle scenes
-    scene_groups = df_test.groupby(["scenario_id", "current_time_step"])
-    valid_scenes = []
-    for (scen_id, t_step), group in scene_groups:
-        # Check if there is at least one interactive obstacle ahead of ego
-        has_critical = (
-            (group["distance_to_ego"] < 25.0) &
-            (group["rel_y"].abs() < 4.0) &
-            (group["rel_x"] > 1.0)
-        ).any()
-        if has_critical:
-            valid_scenes.append(group)
-
-    print(f"  Found {len(valid_scenes)} multi-obstacle safety-critical interactive test scenes.")
-    eval_scenes = valid_scenes  # Evaluate all valid test scenes
+    # Scenes = (scenario_id, current_time_step) groups with at least one obstacle ahead of the ego
+    eval_scenes = select_critical_scenes(df_test)  # all valid test scenes
+    print(f"  Found {len(eval_scenes)} multi-obstacle safety-critical interactive test scenes.")
     total_obstacles_evaluated = sum(len(g) for g in eval_scenes)
     print(f"  Evaluating {len(eval_scenes)} distinct scenes with a total of {total_obstacles_evaluated} simultaneous dynamic obstacles...")
 
+    active_ml = trained_models.get("tuned_gradient_boosting") or rf_model
     for scene_df in eval_scenes:
-        ego_sample = scene_df.iloc[0]
-        ego_v = float(ego_sample["ego_speed"])
-        ego_heading = float(ego_sample["ego_heading"])
-
-        # Longitudinal reference path along ego heading
-        path_length = 60.0
-        s_pts = np.linspace(0, path_length, 60)
-        ego_path = np.column_stack([
-            ego_sample["ego_x"] + s_pts * np.cos(ego_heading),
-            ego_sample["ego_y"] + s_pts * np.sin(ego_heading),
-        ])
-
-        gt_obstacles = {}
-        uninformed_obs = {}
-        cv_obs = {}
-        ml_obs = {}
-        gt_headings = {}
-
-        for _, obs_row in scene_df.iterrows():
-            tid = int(obs_row["track_id"])
-            ox0 = float(obs_row["agent_x"])
-            oy0 = float(obs_row["agent_y"])
-            ovx = float(obs_row["agent_vx"])
-            ovy = float(obs_row["agent_vy"])
-            o_head = float(obs_row["agent_heading"])
-            gt_headings[tid] = o_head
-
-            # 1) Ground truth trajectory with piecewise linear interpolation (1s and 3s)
-            p1_x = ox0 + float(obs_row["future_dx_1s"])
-            p1_y = oy0 + float(obs_row["future_dy_1s"])
-            p3_x = ox0 + float(obs_row["future_dx_3s"])
-            p3_y = oy0 + float(obs_row["future_dy_3s"])
-            gt_traj = []
-            for step in range(31):
-                if step <= 10:
-                    ratio = step / 10.0
-                    gt_traj.append((ox0 + (p1_x - ox0) * ratio, oy0 + (p1_y - oy0) * ratio))
-                else:
-                    ratio = (step - 10) / 20.0
-                    gt_traj.append((p1_x + (p3_x - p1_x) * ratio, p1_y + (p3_y - p1_y) * ratio))
-            gt_obstacles[tid] = gt_traj
-
-            # 2) Uninformed trajectory: obstacle assumed stationary
-            uninformed_obs[tid] = [(ox0, oy0)] * 31
-
-            # 3) Constant Velocity trajectory
-            cv_obs[tid] = [(ox0 + ovx * (step * 0.1), oy0 + ovy * (step * 0.1)) for step in range(31)]
-
-            # 4) ML Predicted trajectory (piecewise 1s and 3s predictions)
-            active_ml = trained_models.get("tuned_gradient_boosting") or rf_model
-            if active_ml is not None:
-                ml_p = active_ml.predict_displacements(pd.DataFrame([obs_row]))
-                m1_x = ox0 + float(ml_p["1s"][0, 0])
-                m1_y = oy0 + float(ml_p["1s"][0, 1])
-                m3_x = ox0 + float(ml_p["3s"][0, 0])
-                m3_y = oy0 + float(ml_p["3s"][0, 1])
-                ml_traj = []
-                for step in range(31):
-                    if step <= 10:
-                        ratio = step / 10.0
-                        ml_traj.append((ox0 + (m1_x - ox0) * ratio, oy0 + (m1_y - oy0) * ratio))
-                    else:
-                        ratio = (step - 10) / 20.0
-                        ml_traj.append((m1_x + (m3_x - m1_x) * ratio, m1_y + (m3_y - m1_y) * ratio))
-                ml_obs[tid] = ml_traj
-            else:
-                ml_obs[tid] = cv_obs[tid]
-
-        # 1D A* configurations
-        configs_1d = [
-            ("Uninformed (1D Reactive)", planner_1d, uninformed_obs),
-            ("Constant Velocity (1D)", planner_1d, cv_obs),
-            ("ML Predicted (1D A*)", planner_1d, ml_obs),
-            ("Dijkstra Baseline (1D, h=0)", planner_dijkstra, ml_obs),
-            ("Greedy Baseline (1D, f=h)", planner_greedy, ml_obs),
-            ("Oracle (1D Ground Truth)", planner_1d, gt_obstacles),
-        ]
-
-        for mode_name, pl, pred_obs in configs_1d:
-            s_tr, v_tr, a_tr = pl.plan_trajectory(
-                ego_init_v=ego_v,
-                ego_path_xy=ego_path,
-                predicted_obstacles=pred_obs,
-            )
-            res = pl.evaluate_plan_against_ground_truth(
-                mode=mode_name,
-                ego_path_xy=ego_path,
-                s_traj=s_tr,
-                v_traj=v_tr,
-                a_traj=a_tr,
-                gt_obstacles=gt_obstacles,
-                ego_heading=ego_heading,
-                gt_headings=gt_headings,
-                obb_safety_margin=0.1,
-            )
+        for mode_name, res in plan_scene(planners, scene_df, active_ml).items():
             planning_results[mode_name].append(res)
-
-        # 2D Frenet Spatiotemporal A* with Lateral Evasion
-        s_2d, v_2d, a_2d, d_2d = planner_2d.plan_trajectory_2d(
-            ego_init_v=ego_v,
-            ego_path_xy=ego_path,
-            predicted_obstacles=ml_obs,
-            lat_options=[-1.5, 0.0, 1.5],
-            gt_headings=gt_headings,
-            use_obb=True,
-        )
-        res_2d = planner_2d.evaluate_plan_against_ground_truth(
-            mode="ML Predicted (2D Frenet A*)",
-            ego_path_xy=ego_path,
-            s_traj=s_2d,
-            v_traj=v_2d,
-            a_traj=a_2d,
-            gt_obstacles=gt_obstacles,
-            ego_heading=ego_heading,
-            gt_headings=gt_headings,
-            obb_safety_margin=0.1,
-            d_traj=d_2d,
-        )
-        planning_results["ML Predicted (2D Frenet A*)"].append(res_2d)
 
     # Summarize planning results
     plan_summary_rows = []

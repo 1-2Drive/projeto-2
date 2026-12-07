@@ -1,0 +1,696 @@
+// Synthetic city + traffic simulation for the Predict-to-Plan 3D demo.
+// Pure logic (no DOM, no three.js) so it can be unit-tested in Node.
+//
+// SANDBOX COPY of public/demo/sim.js (README_UI_3D.md, part D). The demo keeps the original. Added:
+// - world.egoControl: when set, it gives the ego's acceleration (the autopilot following the A*
+//   plan); when it returns null, the ego falls back to the demo's IDM;
+// - desiredSpeed(V) and stopLineAhead(V): the speed limit and the stop line the IDM uses;
+// - egoStopTarget(V): where the autopilot must stop (a red light counts until the ego's centre has
+//   crossed the line, because that is when a violation is counted);
+// - stats.egoRedLightViolations.
+// Coordinates follow the Waymo convention: x = east, y = north, metres, heading in radians.
+
+export const LANE_W = 3.6;
+export const ROAD_HALF = 4.5;
+export const SPACING = 70;
+export const JUNCTION_HALF = 8.5;
+const GRID = [-2, -1, 0, 1, 2];
+/** Distance from the centre to the outermost roads, and to the edge of the outer blocks (m). */
+export const GRID_EXTENT = Math.max(...GRID) * SPACING;
+export const CITY_EDGE = GRID_EXTENT + 60;
+export const IDM = { a: 1.6, b: 2.2, s0: 2.2, T: 1.3 };
+export const LIGHT = { green: 5, yellow: 3, allRed: 1.5 };
+// Every non-ego vehicle is a Renault Clio IV in the 3D view, so the sim uses its footprint (metres).
+export const NPC_LENGTH = 4.06;
+export const NPC_WIDTH = 1.73;
+
+const APPROACH_ORDER = ['E', 'N', 'W', 'S'];
+const SLOT = LIGHT.green + LIGHT.yellow + LIGHT.allRed;
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function travelDir(ux, uy) {
+  if (Math.abs(ux) > Math.abs(uy)) return ux > 0 ? 'E' : 'W';
+  return uy > 0 ? 'N' : 'S';
+}
+
+function withLengths(obj) {
+  const cum = [0];
+  for (let i = 1; i < obj.pts.length; i++) {
+    const a = obj.pts[i - 1];
+    const b = obj.pts[i];
+    cum.push(cum[i - 1] + Math.hypot(b.x - a.x, b.y - a.y));
+  }
+  obj.cum = cum;
+  obj.length = cum[cum.length - 1];
+  return obj;
+}
+
+/** Position and heading at arc length s along a polyline ({pts, cum, length}). */
+export function pointAt(path, s) {
+  const { pts, cum, length } = path;
+  const ss = Math.min(Math.max(s, 0), length);
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= ss) lo = mid;
+    else hi = mid;
+  }
+  const a = pts[lo];
+  const b = pts[hi];
+  const seg = cum[hi] - cum[lo] || 1e-9;
+  const t = (ss - cum[lo]) / seg;
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, heading: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+/** 5x5 grid of signalised intersections, one lane per direction, right-hand traffic. */
+export function buildCity() {
+  const inters = [];
+  const interMap = new Map();
+  for (const i of GRID) {
+    for (const j of GRID) {
+      const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4 };
+      inters.push(it);
+      interMap.set(it.id, it);
+    }
+  }
+
+  const roads = [];
+  for (const a of inters) {
+    for (const b of inters) {
+      if ((b.i === a.i + 1 && b.j === a.j) || (b.j === a.j + 1 && b.i === a.i)) roads.push([a, b]);
+    }
+  }
+
+  const lanes = [];
+  const addLane = (lane) => {
+    lane.id = lanes.length;
+    lane.next = [];
+    lane.prev = [];
+    withLengths(lane);
+    lanes.push(lane);
+    return lane;
+  };
+
+  // Road lanes: one per direction, offset to the right of the centre line.
+  for (const [a, b] of roads) {
+    for (const [p, q] of [[a, b], [b, a]]) {
+      const dx = q.x - p.x;
+      const dy = q.y - p.y;
+      const len = Math.hypot(dx, dy);
+      const ux = dx / len;
+      const uy = dy / len;
+      const rx = uy;
+      const ry = -ux;
+      const off = LANE_W / 2;
+      const sx = p.x + ux * JUNCTION_HALF + rx * off;
+      const sy = p.y + uy * JUNCTION_HALF + ry * off;
+      const ex = q.x - ux * JUNCTION_HALF + rx * off;
+      const ey = q.y - uy * JUNCTION_HALF + ry * off;
+      const n = Math.max(2, Math.ceil((len - 2 * JUNCTION_HALF) / 5));
+      const pts = [];
+      for (let k = 0; k <= n; k++) {
+        const t = k / n;
+        pts.push({ x: sx + (ex - sx) * t, y: sy + (ey - sy) * t });
+      }
+      const travel = travelDir(ux, uy);
+      addLane({ kind: 'road', pts, from: p.id, to: q.id, dir: { x: ux, y: uy }, travel, approachKey: `${q.id}:${travel}`, speedLimit: 12.5 });
+    }
+  }
+
+  // Connector lanes inside each junction (straight, left, right; no U-turns).
+  for (const it of inters) {
+    const incoming = lanes.filter((l) => l.kind === 'road' && l.to === it.id);
+    const outgoing = lanes.filter((l) => l.kind === 'road' && l.from === it.id);
+    it.approaches = APPROACH_ORDER.filter((d) => incoming.some((l) => l.travel === d));
+    for (const lin of incoming) {
+      for (const lout of outgoing) {
+        if (lout.to === lin.from) continue;
+        const dot = lin.dir.x * lout.dir.x + lin.dir.y * lout.dir.y;
+        const cross = lin.dir.x * lout.dir.y - lin.dir.y * lout.dir.x;
+        const turn = dot > 0.5 ? 'straight' : cross > 0 ? 'left' : 'right';
+        const p0 = lin.pts[lin.pts.length - 1];
+        const p3 = lout.pts[0];
+        const d = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+        const k = turn === 'straight' ? d / 3 : d * 0.39; // 0.39 * chord ~ circular arc for 90 degrees
+        const p1 = { x: p0.x + lin.dir.x * k, y: p0.y + lin.dir.y * k };
+        const p2 = { x: p3.x - lout.dir.x * k, y: p3.y - lout.dir.y * k };
+        const pts = [];
+        for (let m = 0; m <= 24; m++) {
+          const t = m / 24;
+          const u = 1 - t;
+          pts.push({
+            x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+            y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+          });
+        }
+        const c = addLane({ kind: 'connector', pts, inter: it.id, turn, speedLimit: turn === 'straight' ? 11 : turn === 'left' ? 7 : 5.5 });
+        lin.next.push(c.id);
+        c.prev.push(lin.id);
+        c.next.push(lout.id);
+        lout.prev.push(c.id);
+      }
+    }
+  }
+
+  // City blocks (for buildings / sidewalks) and pedestrian loops around the inner blocks.
+  // Inner blocks have a road on all four sides; the outer ring runs out to CITY_EDGE.
+  const edges = [-CITY_EDGE, ...GRID.map((g) => g * SPACING), CITY_EDGE];
+  const n = edges.length - 1;
+  const parks = new Set(['2,3', '4,1']); // the one next to the ego's start, plus one more
+  const blocks = [];
+  for (let a = 0; a < n; a++) {
+    for (let b = 0; b < n; b++) {
+      const inner = a >= 1 && a <= n - 2 && b >= 1 && b <= n - 2;
+      blocks.push({ x0: edges[a], x1: edges[a + 1], y0: edges[b], y1: edges[b + 1], inner, park: parks.has(`${a},${b}`) });
+    }
+  }
+  const pedLoops = blocks
+    .filter((bl) => bl.inner)
+    .map((bl) => {
+      const m = ROAD_HALF + 1.3;
+      const x0 = bl.x0 + m;
+      const x1 = bl.x1 - m;
+      const y0 = bl.y0 + m;
+      const y1 = bl.y1 - m;
+      return withLengths({ pts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }, { x: x0, y: y0 }] });
+    });
+
+  return { inters, interMap, roads, lanes, blocks, pedLoops };
+}
+
+/** Protected phase per approach: green -> yellow -> all-red, cycling through the approaches. */
+export function lightState(city, approachKey, t) {
+  const sep = approachKey.lastIndexOf(':');
+  const it = city.interMap.get(approachKey.slice(0, sep));
+  const travel = approachKey.slice(sep + 1);
+  const period = it.approaches.length * SLOT;
+  const local = (((t + it.offset) % period) + period) % period;
+  const idx = Math.floor(local / SLOT);
+  if (it.approaches[idx] !== travel) return 'red';
+  const w = local - idx * SLOT;
+  if (w < LIGHT.green) return 'green';
+  if (w < LIGHT.green + LIGHT.yellow) return 'yellow';
+  return 'red';
+}
+
+/** Intelligent Driver Model acceleration. gap = bumper-to-bumper distance to the leader. */
+export function idmAccel(v, v0, gap, vLead) {
+  const free = 1 - Math.pow(v / Math.max(v0, 0.5), 4);
+  let acc = IDM.a * free;
+  if (Number.isFinite(gap)) {
+    const sStar = IDM.s0 + Math.max(0, v * IDM.T + (v * (v - vLead)) / (2 * Math.sqrt(IDM.a * IDM.b)));
+    acc -= IDM.a * Math.pow(sStar / Math.max(gap, 0.05), 2);
+  }
+  return Math.max(-9, Math.min(IDM.a, acc));
+}
+
+/**
+ * A* over the lane graph. Nodes are lanes; g = driven distance to the END of the lane.
+ * Heuristic = straight-line distance from the lane end to the goal (admissible).
+ * Returns { lanes: [...lane ids after the current one, ending with toLane], length, expanded }.
+ */
+export function aStarRoute(city, fromLane, fromS, toLane, toS) {
+  const L = city.lanes;
+  if (fromLane === toLane && toS >= fromS - 0.01) return { lanes: [], length: toS - fromS, expanded: [fromLane] };
+  const goal = pointAt(L[toLane], toS);
+  const h = (id) => {
+    const p = L[id].pts[L[id].pts.length - 1];
+    return Math.hypot(p.x - goal.x, p.y - goal.y);
+  };
+  const start = L[fromLane].length - fromS;
+  const open = [{ id: fromLane, g: start, f: start + h(fromLane) }];
+  const best = new Map([[fromLane, start]]);
+  const came = new Map();
+  const closed = new Set();
+  const expanded = [];
+  let found = null;
+  while (open.length) {
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (open[i].f < open[bi].f) bi = i;
+    const cur = open.splice(bi, 1)[0];
+    if (cur.id === 'GOAL') {
+      found = cur;
+      break;
+    }
+    if (closed.has(cur.id)) continue;
+    closed.add(cur.id);
+    expanded.push(cur.id);
+    for (const nx of L[cur.id].next) {
+      if (nx === toLane) {
+        const total = cur.g + toS;
+        open.push({ id: 'GOAL', g: total, f: total, parent: cur.id });
+      }
+      const g = cur.g + L[nx].length;
+      if (g < (best.get(nx) ?? Infinity)) {
+        best.set(nx, g);
+        came.set(nx, cur.id);
+        open.push({ id: nx, g, f: g + h(nx) });
+      }
+    }
+  }
+  if (!found) return null;
+  const lanes = [toLane];
+  let k = found.parent;
+  while (k !== fromLane) {
+    lanes.unshift(k);
+    k = came.get(k);
+  }
+  return { lanes, length: found.g, expanded };
+}
+
+/** Snap a point to the nearest road lane (connectors excluded). */
+export function snapToRoad(city, x, y, maxDist = 14) {
+  let best = null;
+  for (const lane of city.lanes) {
+    if (lane.kind !== 'road') continue;
+    for (let i = 1; i < lane.pts.length; i++) {
+      const a = lane.pts[i - 1];
+      const b = lane.pts[i];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const len2 = abx * abx + aby * aby;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * abx + (y - a.y) * aby) / len2));
+      const px = a.x + abx * t;
+      const py = a.y + aby * t;
+      const d = Math.hypot(x - px, y - py);
+      if (!best || d < best.dist) best = { lane: lane.id, s: lane.cum[i - 1] + t * Math.sqrt(len2), dist: d };
+    }
+  }
+  if (!best || best.dist > maxDist) return null;
+  const lane = city.lanes[best.lane];
+  best.s = Math.min(Math.max(best.s, 3), lane.length - 3);
+  return { ...best, ...pointAt(lane, best.s) };
+}
+
+export class World {
+  constructor({ seed = 11, agents = 18 } = {}) {
+    this.city = buildCity();
+    this.rand = mulberry32(seed);
+    this.t = 0;
+    this.vehicles = [];
+    this.peds = [];
+    this.status = 'cruise'; // cruise | preview | driving | arrived | noroute
+    this.dest = null;
+    this.route = null;
+    this.arrivedAt = 0;
+    this.stats = { redLightViolations: 0, egoRedLightViolations: 0 };
+    /** (V) => acceleration (m/s2) of the ego, or null for the IDM. */
+    this.egoControl = null;
+
+    const roadLanes = this.city.lanes.filter((l) => l.kind === 'road');
+    const egoLane = roadLanes.find((l) => l.from === '-1,0' && l.to === '0,0');
+    this.ego = this.#add({ isEgo: true, lane: egoLane.id, s: 18, length: 5.1, width: 2.0, v: 0 });
+
+    let tries = 0;
+    while (this.vehicles.length < agents + 1 && tries++ < 2000) {
+      const lane = roadLanes[Math.floor(this.rand() * roadLanes.length)];
+      const s = 6 + this.rand() * (lane.length - 12);
+      if (this.vehicles.some((v) => v.lane === lane.id && Math.abs(v.s - s) < 16)) continue;
+      this.rand(); // formerly a random length; still drawn so each seed spawns the same traffic
+      this.#add({ lane: lane.id, s, length: NPC_LENGTH, width: NPC_WIDTH, v: 3 + this.rand() * 6, color: Math.floor(this.rand() * 7) });
+    }
+
+    this.city.pedLoops.forEach((loop, i) => {
+      for (let k = 0; k < 2; k++) {
+        this.peds.push({ id: i * 2 + k, loop: i, u: this.rand() * loop.length, speed: 1.1 + this.rand() * 0.5, dir: k === 0 ? 1 : -1, x: 0, y: 0, heading: 0 });
+      }
+    });
+    this.#updatePeds(0);
+  }
+
+  #add(o) {
+    const v = { id: this.vehicles.length, isEgo: false, queue: [], acc: 0, color: 0, ...o };
+    Object.assign(v, pointAt(this.city.lanes[v.lane], v.s));
+    this.vehicles.push(v);
+    return v;
+  }
+
+  #ensureQueue(V) {
+    const L = this.city.lanes;
+    while (V.queue.length < 4) {
+      const last = V.queue.length ? V.queue[V.queue.length - 1] : V.lane;
+      const nx = L[last].next;
+      if (!nx.length) break;
+      V.queue.push(nx[Math.floor(this.rand() * nx.length)]);
+    }
+  }
+
+  #pathAhead(V, maxDist) {
+    const L = this.city.lanes;
+    const out = [{ lane: V.lane, start: -V.s }];
+    let acc = L[V.lane].length - V.s;
+    for (const id of V.queue) {
+      if (acc > maxDist) break;
+      out.push({ lane: id, start: acc });
+      acc += L[id].length;
+    }
+    return out;
+  }
+
+  /** Without a destination the ego cruises like any other vehicle, so it never blocks a lane. */
+  egoCruising() {
+    return this.status === 'cruise' || this.status === 'preview' || this.status === 'noroute';
+  }
+
+  /** Desired speed of V (m/s): its lane's limit, lower ahead of tighter connectors (as in #accel). */
+  desiredSpeed(V) {
+    const L = this.city.lanes;
+    const path = this.#pathAhead(V, 110);
+    let v0 = L[V.lane].speedLimit;
+    for (let k = 1; k < path.length; k++) {
+      const seg = path[k];
+      const dist = Math.max(0, seg.start - V.length / 2);
+      v0 = Math.min(v0, Math.sqrt(L[seg.lane].speedLimit ** 2 + 2 * 1.8 * dist));
+    }
+    return v0;
+  }
+
+  /**
+   * Where V must stop, as #accel decides it: the first stop line ahead with a red light, a yellow
+   * it can still stop for, or a full exit lane; and, for the ego, its destination.
+   * Returns { dist, reason }: dist along V's path from V's centre to the line (or to the
+   * destination), or null when nothing asks it to stop.
+   */
+  stopLineAhead(V) {
+    const L = this.city.lanes;
+    const path = this.#pathAhead(V, 110);
+    let best = null;
+    for (let k = 0; k < path.length; k++) {
+      const seg = path[k];
+      const lane = L[seg.lane];
+      if (lane.kind !== 'road') continue;
+      const distToLine = seg.start + lane.length - V.length / 2 - 0.5;
+      if (distToLine < -1) continue;
+      const st = lightState(this.city, lane.approachKey, this.t);
+      let reason = st === 'red' ? 'red' : st === 'yellow' && (V.v * V.v) / (2 * 3.0) <= distToLine ? 'yellow' : null;
+      const exit = path[k + 2];
+      if (!reason && exit && distToLine > 0.5) {
+        const room = V.length + IDM.s0 + 1;
+        if (this.vehicles.some((W) => W !== V && W.lane === exit.lane && W.s - W.length / 2 < room)) reason = 'box';
+      }
+      if (reason) best = { dist: seg.start + lane.length, reason };
+      break;
+    }
+    if (V.isEgo && this.dest) {
+      const d = this.distToDest(V);
+      if (d !== null && (!best || d < best.dist)) best = { dist: d, reason: 'destination' };
+    }
+    return best;
+  }
+
+  /**
+   * Where the autopilot must stop, as a distance from V's centre along its path, or null.
+   * Unlike the IDM (which treats a line as passed once its front is 0.5 m over it, and never stops
+   * there), a line counts until V's centre has crossed it, because a red light is counted as run
+   * when the centre crosses. Red: stop if V can still stop before the line, or (front already over
+   * it) before its centre crosses; otherwise go on. Yellow: stop if it can stop before the line.
+   * A full exit lane and the destination also ask to stop. Returns { dist, reason }: dist from V's
+   * centre to the line (or to where V's front must be for its centre to stop on the destination).
+   */
+  egoStopTarget(V) {
+    const L = this.city.lanes;
+    const path = this.#pathAhead(V, 110);
+    const brake = (V.v * V.v) / (2 * 3.0);
+    const front = V.length / 2;
+    let best = null;
+    for (let k = 0; k < path.length; k++) {
+      const seg = path[k];
+      const lane = L[seg.lane];
+      if (lane.kind !== 'road') continue;
+      const toLine = seg.start + lane.length; // from V's centre
+      if (toLine <= 0) continue; // the centre has crossed it
+      const frontToLine = toLine - front;
+      const st = lightState(this.city, lane.approachKey, this.t);
+      let reason = null;
+      if (st === 'red') reason = brake <= (frontToLine >= 0 ? frontToLine + 1.0 : toLine - 0.5) ? 'red' : null;
+      else if (st === 'yellow') reason = brake <= frontToLine ? 'yellow' : null;
+      const exit = path[k + 2];
+      if (!reason && exit && frontToLine > 0.5) {
+        const room = V.length + IDM.s0 + 1;
+        if (this.vehicles.some((W) => W !== V && W.lane === exit.lane && W.s - W.length / 2 < room)) reason = 'box';
+      }
+      if (reason) best = { dist: toLine, reason };
+      break;
+    }
+    if (V.isEgo && this.dest) {
+      const d = this.distToDest(V);
+      if (d !== null && (!best || d + front < best.dist)) best = { dist: d + front, reason: 'destination' };
+    }
+    return best;
+  }
+
+  #accel(V) {
+    const L = this.city.lanes;
+    if (V.isEgo && this.status === 'arrived') return V.v > 0 ? -Math.min(4, 1 + V.v) : 0;
+    if (V.isEgo && this.egoControl) {
+      const a = this.egoControl(V);
+      if (a !== null && a !== undefined) return a;
+    }
+
+    const path = this.#pathAhead(V, 110);
+
+    // Desired speed, slowing down ahead of tighter connectors (curve look-ahead).
+    let v0 = L[V.lane].speedLimit;
+    for (let k = 1; k < path.length; k++) {
+      const seg = path[k];
+      const dist = Math.max(0, seg.start - V.length / 2);
+      v0 = Math.min(v0, Math.sqrt(L[seg.lane].speedLimit ** 2 + 2 * 1.8 * dist));
+    }
+
+    // Leader on the planned path. Connectors that leave the same incoming lane overlap for their
+    // first metres, so a vehicle on a sibling connector also counts as a leader there.
+    let gap = Infinity;
+    let vLead = 0;
+    for (const W of this.vehicles) {
+      if (W === V) continue;
+      for (const seg of path) {
+        const lane = L[seg.lane];
+        let match = W.lane === seg.lane;
+        if (!match && lane.kind === 'connector' && W.s < 10) {
+          const wl = L[W.lane];
+          match = wl.kind === 'connector' && wl.prev[0] === lane.prev[0];
+        }
+        if (!match) continue;
+        const d = seg.start + W.s;
+        if (d > 0) {
+          const g = d - (V.length + W.length) / 2;
+          if (g < gap) {
+            gap = g;
+            vLead = W.v;
+          }
+        }
+        break;
+      }
+    }
+
+    // First stop line ahead: a red light (or a yellow we can still stop for) acts as a stopped
+    // leader, and so does a full exit lane ("don't block the box").
+    for (let k = 0; k < path.length; k++) {
+      const seg = path[k];
+      const lane = L[seg.lane];
+      if (lane.kind !== 'road') continue;
+      const distToLine = seg.start + lane.length - V.length / 2 - 0.5;
+      if (distToLine < -1) continue;
+      const st = lightState(this.city, lane.approachKey, this.t);
+      let mustStop = st === 'red' || (st === 'yellow' && (V.v * V.v) / (2 * 3.0) <= distToLine);
+      const exit = path[k + 2];
+      if (!mustStop && exit && distToLine > 0.5) {
+        const room = V.length + IDM.s0 + 1;
+        mustStop = this.vehicles.some((W) => W !== V && W.lane === exit.lane && W.s - W.length / 2 < room);
+      }
+      if (!mustStop) break;
+      if (distToLine < gap) {
+        gap = Math.max(distToLine, 0.05);
+        vLead = 0;
+      }
+      break;
+    }
+
+    // Ego destination: a virtual stopped leader placed so that the ego stops on the target.
+    if (V.isEgo && this.dest) {
+      const d = this.distToDest(V);
+      if (d !== null) {
+        const g = d + IDM.s0;
+        if (g < gap) {
+          gap = g;
+          vLead = 0;
+        }
+      }
+    }
+    return idmAccel(V.v, v0, gap, vLead);
+  }
+
+  #updatePeds(dt) {
+    for (const p of this.peds) {
+      const loop = this.city.pedLoops[p.loop];
+      p.u = (((p.u + p.dir * p.speed * dt) % loop.length) + loop.length) % loop.length;
+      const q = pointAt(loop, p.u);
+      p.x = q.x;
+      p.y = q.y;
+      p.heading = p.dir > 0 ? q.heading : q.heading + Math.PI;
+    }
+  }
+
+  step(dt) {
+    this.t += dt;
+    const L = this.city.lanes;
+    for (const V of this.vehicles) if (!V.isEgo || this.egoCruising()) this.#ensureQueue(V);
+    for (const V of this.vehicles) V.acc = this.#accel(V);
+    for (const V of this.vehicles) {
+      V.v = Math.max(0, V.v + V.acc * dt);
+      V.s += V.v * dt;
+      while (V.s > L[V.lane].length) {
+        const lane = L[V.lane];
+        if (!V.queue.length) {
+          V.s = lane.length;
+          V.v = 0;
+          break;
+        }
+        if (lane.kind === 'road' && lightState(this.city, lane.approachKey, this.t) === 'red') {
+          this.stats.redLightViolations++;
+          if (V.isEgo) this.stats.egoRedLightViolations++;
+        }
+        V.s -= lane.length;
+        V.lane = V.queue.shift();
+      }
+      Object.assign(V, pointAt(L[V.lane], V.s));
+    }
+    this.#updatePeds(dt);
+
+    // While previewing, the ego keeps cruising: re-plan whenever it enters a new lane.
+    if (this.status === 'preview' && this.route && this.route.fromLane !== this.ego.lane) this.#replan();
+
+    if (this.status === 'driving') {
+      const d = this.distToDest();
+      if (d !== null && d < 1.0 && this.ego.v < 0.3) {
+        this.status = 'arrived';
+        this.route = null;
+        this.ego.queue = [];
+        this.arrivedAt = this.t;
+      }
+    }
+    if (this.status === 'arrived' && this.t - this.arrivedAt > 6) {
+      this.status = 'cruise';
+      this.dest = null;
+    }
+  }
+
+  #replan() {
+    const res = aStarRoute(this.city, this.ego.lane, this.ego.s, this.dest.lane, this.dest.s);
+    if (res) res.fromLane = this.ego.lane;
+    this.route = res;
+    return res;
+  }
+
+  /** Point on V's planned path at a signed distance `offset` (m) from its current position. */
+  pathPoint(V, offset) {
+    const L = this.city.lanes;
+    let lane = L[V.lane];
+    let s = V.s + offset;
+    if (s < 0) {
+      const p = pointAt(lane, 0);
+      return { x: p.x + Math.cos(p.heading) * s, y: p.y + Math.sin(p.heading) * s };
+    }
+    let k = 0;
+    while (s > lane.length) {
+      if (k >= V.queue.length) {
+        const p = pointAt(lane, lane.length);
+        const extra = s - lane.length;
+        return { x: p.x + Math.cos(p.heading) * extra, y: p.y + Math.sin(p.heading) * extra };
+      }
+      s -= lane.length;
+      lane = L[V.queue[k++]];
+    }
+    return pointAt(lane, s);
+  }
+
+  /**
+   * Signed curvature (1/m, positive = turning left) of the planned path around the front axle,
+   * from three points d metres apart (Menger curvature). Continuous along the path, so the
+   * steering angle derived from it does not depend on the frame rate.
+   */
+  curvature(V, ahead = 1.5, d = 2.5) {
+    const a = this.pathPoint(V, ahead - d);
+    const b = this.pathPoint(V, ahead);
+    const c = this.pathPoint(V, ahead + d);
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const bcx = c.x - b.x;
+    const bcy = c.y - b.y;
+    const den = Math.hypot(abx, aby) * Math.hypot(bcx, bcy) * Math.hypot(c.x - a.x, c.y - a.y);
+    return den > 1e-9 ? (2 * (abx * bcy - aby * bcx)) / den : 0;
+  }
+
+  /** Signed distance along the ego's planned path to the destination (null if not on the path). */
+  distToDest(V = this.ego) {
+    if (!this.dest) return null;
+    if (V.lane === this.dest.lane && this.dest.s >= V.s - 1.5) return this.dest.s - V.s;
+    const L = this.city.lanes;
+    let acc = L[V.lane].length - V.s;
+    for (const id of V.queue) {
+      if (id === this.dest.lane) return acc + this.dest.s;
+      acc += L[id].length;
+    }
+    return null;
+  }
+
+  setDestination(x, y) {
+    const snap = snapToRoad(this.city, x, y);
+    if (!snap) return { ok: false, reason: 'offroad' };
+    this.dest = snap;
+    const res = this.#replan();
+    if (!res) {
+      this.status = 'noroute';
+      return { ok: false, reason: 'noroute' };
+    }
+    if (this.status === 'driving') this.ego.queue = [...res.lanes];
+    else this.status = 'preview';
+    return { ok: true, length: res.length, expanded: res.expanded.length };
+  }
+
+  go() {
+    if (this.status !== 'preview' || !this.dest) return false;
+    const res = this.#replan();
+    if (!res) {
+      this.status = 'noroute';
+      return false;
+    }
+    this.ego.queue = [...res.lanes];
+    this.status = 'driving';
+    return true;
+  }
+
+  cancel() {
+    this.status = 'cruise';
+    this.route = null;
+    this.dest = null;
+    this.ego.queue = [];
+  }
+
+  /** Remaining route as sampled points, from the ego to the destination. */
+  routePoints(step = 2) {
+    if (!this.dest || !this.route) return [];
+    const L = this.city.lanes;
+    const seq = [this.ego.lane, ...(this.status === 'driving' ? this.ego.queue : this.route.lanes)];
+    const pts = [];
+    seq.forEach((id, k) => {
+      const lane = L[id];
+      const s0 = k === 0 ? this.ego.s : 0;
+      const s1 = k === seq.length - 1 ? this.dest.s : lane.length;
+      for (let s = s0; s < s1; s += step) pts.push(pointAt(lane, s));
+      if (s1 > s0) pts.push(pointAt(lane, s1));
+    });
+    return pts;
+  }
+}
