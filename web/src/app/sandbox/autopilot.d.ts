@@ -8,6 +8,8 @@ export const PED_ID_OFFSET: number;
 export const OBSERVATION_RADIUS: number;
 export const PATH_LENGTH: number;
 export const STOP_CLEARANCE: number;
+export const SIGNAL_RADIUS: number;
+export const POSITION_GAIN: number;
 
 /** One history entry: [x, y, vx, vy, heading], or null when not observed. */
 export type HistoryEntry = [number, number, number, number, number] | null;
@@ -20,6 +22,8 @@ export interface Observation {
   stop_s: number | null;
   stop_reason: string | null;
   source: 'ml' | 'cv';
+  /** Traffic lights within SIGNAL_RADIUS of the ego: stop point, lane direction and state. */
+  signals: { x: number; y: number; heading: number; state: 'STOP' | 'CAUTION' | 'GO' }[];
 }
 
 export interface DecisionPlanPoint {
@@ -69,7 +73,9 @@ export class Autopilot {
   world: World;
   source: 'ml' | 'cv';
   history: Map<number, HistoryEntry[]>;
-  plan: { t0: number; v: number[]; decision: Decision } | null;
+  plan: { t0: number; v: number[]; s?: number[]; odo0?: number; decision: Decision } | null;
+  /** Distance driven by the ego (m). */
+  odometer: number;
   inFlight: boolean;
   lastError?: unknown;
   /** The observation the last decision was made from. */

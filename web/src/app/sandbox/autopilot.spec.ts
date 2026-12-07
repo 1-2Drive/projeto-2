@@ -27,6 +27,24 @@ describe('boxesOverlap', () => {
 });
 
 describe('Autopilot', () => {
+  it('slows below the plan when the ego is ahead of where the plan expected it, and never speeds up to catch up', () => {
+    const world = new World({ seed: 11, agents: 32 });
+    const pilot = new Autopilot(world, { decide: async () => fakeDecision([0]) });
+    // A plan at a steady 5 m/s from where the ego was when it asked (odometer 0).
+    const v = Array.from({ length: 31 }, () => 5);
+    const s = v.map((_, k) => 0.5 * k);
+    pilot.plan = { t0: world.t, v, s, odo0: 0, decision: fakeDecision(v) };
+    const ego = { ...world.ego, v: 5 };
+    pilot.odometer = 0.5; // on the plan (0.1 s later it expects 0.5 m)
+    expect(pilot.control(ego)).toBeCloseTo(0);
+    pilot.odometer = 0.8; // 0.3 m ahead: target 5 - 0.3 = 4.7 m/s
+    expect(pilot.control(ego)).toBeCloseTo((4.7 - 5) / 0.1);
+    pilot.odometer = 5; // far ahead: the hardest braking
+    expect(pilot.control(ego)).toBe(-6);
+    pilot.odometer = 0; // behind: the plan's speed, no more
+    expect(pilot.control(ego)).toBeCloseTo(0);
+  });
+
   it('records the last second of everyone at 10 Hz', () => {
     const world = new World({ seed: 11, agents: 32 });
     const pilot = new Autopilot(world, { decide: async () => fakeDecision([0]) });

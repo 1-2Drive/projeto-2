@@ -49,7 +49,11 @@ AGENTS = {  # id: (type, length, width, states over 41 steps)
 }
 
 
-def _recorded_scenario():
+# A red light ahead of 5 and 7 (lane along +x, stop point at x = 60): not for 6, which drives the other way.
+SIGNAL = {"x": 60.0, "y": 0.0, "heading": 0.0, "state": "STOP"}
+
+
+def _recorded_scenario(with_signal=False):
     sc = scenario_pb2.Scenario()
     sc.scenario_id, sc.sdc_track_index, sc.current_time_index = "recorded", 0, 10
     for tid, (kind, length, width, states) in AGENTS.items():
@@ -59,6 +63,16 @@ def _recorded_scenario():
             st = tr.states.add()
             st.center_x, st.center_y, st.velocity_x, st.velocity_y, st.heading = x, y, vx, vy, h
             st.length, st.width, st.height, st.valid = length, width, 1.6, True
+    if with_signal:  # as Waymo records it: a map lane and its state at every step
+        lane = sc.map_features.add()
+        lane.id = 77
+        for x in range(40, 81, 2):
+            p = lane.lane.polyline.add()
+            p.x, p.y = float(x), 0.0
+        for _ in range(41):
+            ls = sc.dynamic_map_states.add().lane_states.add()
+            ls.lane, ls.state = 77, 4  # LANE_STATE_STOP
+            ls.stop_point.x, ls.stop_point.y = SIGNAL["x"], SIGNAL["y"]
     return sc
 
 
@@ -83,15 +97,20 @@ def _observation(t_curr=10, **extra):
 
 
 def test_live_features_equal_the_extractor_on_the_same_history():
-    reference = live_extractor().samples_at(_recorded_scenario(), 10)  # with the recorded future
+    reference = live_extractor().samples_at(_recorded_scenario(with_signal=True), 10)  # with the recorded future
     ref = PandasFeaturePipeline.add_vectorized_kinematic_features(live_extractor().samples_to_dataframe(reference))
-    live = live_samples(observation_to_scenario(_observation()))
+    live = live_samples(observation_to_scenario(_observation(signals=[SIGNAL])))
     assert sorted(live["track_id"]) == sorted(ref["track_id"]) == [5, 6, 7]  # moving vehicles only
     ref, live = ref.sort_values("track_id").reset_index(drop=True), live.sort_values("track_id").reset_index(drop=True)
     features = [c for c in ref.columns if not c.startswith("future_") and c != "scenario_id"]
     pd.testing.assert_frame_equal(live[features], ref[features], check_exact=False, rtol=1e-12, atol=1e-9)
     # the lead vehicle of 5 is 7, as the extractor finds it
     assert live.loc[live["track_id"] == 5, "lead_gap"].iloc[0] < 100
+    # the red light: ahead of 5 and 7, not of 6 (oncoming)
+    by_id = live.set_index("track_id")
+    assert by_id.loc[5, "signal_stop"] == 1 and by_id.loc[7, "signal_stop"] == 1
+    assert by_id.loc[5, "signal_dist"] == pytest.approx(60 - 28)
+    assert by_id.loc[6, "signal_stop"] == 0 and by_id.loc[6, "signal_dist"] == 100
     assert live["future_dx_1s"].isna().all()  # no future in live mode
 
 
@@ -140,6 +159,28 @@ def test_the_plan_stops_before_the_stop_line():
     assert v[-1] < v[0]  # it brakes
     free = plan_route({**obs, "stop_s": None}, {})[0]
     assert max(free) > max(s)  # without the red light it keeps going
+
+
+def test_stopped_just_behind_a_car_the_plan_stays_put_and_does_not_drive_into_it():
+    # Stopped 0.9 m (bumper to bumper) behind a stopped car, inside the planner's 2 x 0.5 m margin,
+    # with a red light further on: every plan used to collide from the start, and the cheapest one
+    # drove on into the car and through the red light.
+    still = [[0.0, 0.0, 0.0, 0.0, 0.0]] * 11
+    car_x = 5.1 / 2 + 0.9 + 4.5 / 2
+    obs = {
+        "ego": {"length": 5.1, "width": 2.0, "history": still},
+        "agents": [{"id": 5, "type": "VEHICLE", "length": 4.5, "width": 1.9, "history": [[car_x, 0.0, 0.0, 0.0, 0.0]] * 11}],
+        "path": [[float(x), 0.0] for x in range(0, 61)],
+        "max_speed": 12.5,
+        "stop_s": 12.0,
+        "source": "cv",
+    }
+    trajectories = {5: [(car_x, 0.0)] * 31}
+    s, v, _, _, _, _ = plan_route(obs, trajectories)
+    assert max(s) < 0.05 and max(v) < 0.05  # it stays where it is
+    # Once the car has driven away, the ego goes up to the red light and stops before it.
+    s, v, _, _, _, _ = plan_route(obs, {5: [(car_x + 30.0, 0.0)] * 31})
+    assert 1.0 < s[-1] and s[-1] + v[-1] ** 2 / (2 * 3.0) + 5.1 / 2 <= 12.0
 
 
 def test_the_plan_respects_the_speed_limit():
