@@ -101,6 +101,8 @@ const groundZ = (track: Track | undefined, step: number, fallback: number) => {
 export class PlanningLayer {
   /** Road height under a point, or null when unknown (set by the viewer from the map layer). */
   roadHeight: (x: number, y: number) => number | null = () => null;
+  /** Hides the translucent ego on the plan (in the driver seat it would sit around the camera). */
+  hideGhostModel = false;
 
   private readonly root = new THREE.Group();
   private readonly staticGroup = new THREE.Group();
@@ -162,7 +164,7 @@ export class PlanningLayer {
     if (plan && at) {
       toV3(at.x, at.y, this.height(at.x, at.y), this.ghost.position);
       this.ghost.rotation.y = planHeadingAt(plan, t - scene.step, this.egoHeading);
-      if (this.ghostModel) this.ghostModel.visible = layers.has('plans');
+      if (this.ghostModel) this.ghostModel.visible = layers.has('plans') && !this.hideGhostModel;
       this.footprint.visible = layers.has('footprint');
     }
 

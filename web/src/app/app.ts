@@ -1,6 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 
+import { CockpitPanel } from './components/cockpit-panel/cockpit-panel';
 import { Help } from './components/help/help';
 import { Hud } from './components/hud/hud';
 import { PlanningPanel } from './components/planning-panel/planning-panel';
@@ -18,14 +19,14 @@ import { ViewStateService } from './services/view-state.service';
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, Viewer, TitlePanel, Hud, PlanningPanel, SyncCharts, Help, Toolbar],
+  imports: [DecimalPipe, Viewer, TitlePanel, Hud, PlanningPanel, SyncCharts, CockpitPanel, Help, Toolbar],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   host: { '(window:keydown)': 'onKey($event)' },
 })
 export class App {
   protected readonly feedback = inject(FeedbackService);
-  private readonly view = inject(ViewStateService);
+  protected readonly view = inject(ViewStateService);
   private readonly playback = inject(PlaybackService);
 
   constructor() {
@@ -40,6 +41,8 @@ export class App {
     const key = event.key;
     if (key.toLowerCase() === 'c') {
       this.view.cycleCamera();
+    } else if (key.toLowerCase() === 'e') {
+      this.view.toggleCockpit();
     } else if (key === ' ') {
       this.playback.toggle();
     } else if (key >= '1' && key <= String(PLAN_MODES.length)) {

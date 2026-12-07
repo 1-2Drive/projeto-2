@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import { CameraMode } from '../models/view.model';
 import { clearEyeDistance } from './camera-occlusion';
+import { CABIN_DEFAULT, CALIBRATION_DEFAULT, Cabin, CockpitCalibration, HEAD_PITCH, Head, eyeInVehicle, headQuaternion, turnHead } from './cockpit';
 import { clamp } from './coords';
 import { SceneLights, createLights, followWithSun } from './look/lights';
 import { applySky } from './look/sky';
@@ -19,10 +20,15 @@ const TOP_HEIGHT = 120;
 const ORBIT_START = new THREE.Vector3(-22, 16, 22);
 /** Among buildings: behind the ego and above it, in the ego frame, looking down the street. */
 const ORBIT_START_STREET = new THREE.Vector3(-24, 18, 4);
+/** Field of view and near plane of the driver-seat camera (the cabin is a few centimetres away). */
+const COCKPIT_FOV = 68;
+const COCKPIT_NEAR = 0.02;
+/** Warm light inside the cabin, on only in the driver seat (the demo's cabinLight). */
+const CABIN_LIGHT_INTENSITY = 1.2;
 
 /**
  * Three.js scene with the look of the prototype: renderer settings, sky, fog, environment map,
- * lights, ground, and the orbit, chase and top cameras that follow `focus` (the ego).
+ * lights, ground, and the orbit, chase, top and driver-seat cameras that follow `focus` (the ego).
  * Plain TypeScript: the viewer component creates it, feeds it the canvas size and disposes it.
  */
 export class SceneRenderer {
@@ -37,6 +43,12 @@ export class SceneRenderer {
   readonly focus = new THREE.Group();
   /** Boxes (buildings) the orbit camera pulls in front of, so they never hide the ego. */
   occluders: THREE.Box3[] = [];
+  /** The ego model's size and driver side (set when the Urus loads), for the driver-seat eye. */
+  cabin: Cabin = CABIN_DEFAULT;
+  /** Where the driver's eye is (the calibration panel). */
+  calibration: CockpitCalibration = CALIBRATION_DEFAULT;
+  /** Where the driver looks, turned by dragging in the driver seat. */
+  head: Head = { yaw: 0, pitch: HEAD_PITCH };
 
   private cameraMode: CameraMode | null = null;
   private readonly hooks = new Set<FrameHook>();
@@ -50,6 +62,10 @@ export class SceneRenderer {
   private orbitPulled = false;
   /** Rendered / wanted orbit distance: drops at once in front of a wall, recovers over ~1 s. */
   private orbitReach = 1;
+  private readonly cabinLight = new THREE.PointLight('#fff1dc', 0, 3.5);
+  private drag: { id: number; x: number; y: number } | null = null;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly tmpQ = new THREE.Quaternion();
 
   constructor(canvas: HTMLCanvasElement) {
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -76,7 +92,36 @@ export class SceneRenderer {
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
     this.scene.add(this.ground, this.focus);
+
+    this.cabinLight.position.set(0.1, 1.45, 0);
+    this.focus.add(this.cabinLight);
+    this.canvas = canvas;
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointermove', this.onPointerMove);
+    canvas.addEventListener('pointerup', this.onPointerUp);
+    canvas.addEventListener('pointercancel', this.onPointerUp);
   }
+
+  // Driver seat: dragging turns the head (the other cameras leave the pointer to OrbitControls).
+  private readonly onPointerDown = (ev: PointerEvent): void => {
+    if (this.cameraMode !== 'cockpit') return;
+    this.drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+    this.canvas.setPointerCapture?.(ev.pointerId);
+    this.canvas.style.cursor = 'grabbing';
+  };
+
+  private readonly onPointerMove = (ev: PointerEvent): void => {
+    if (this.cameraMode !== 'cockpit' || !this.drag || ev.pointerId !== this.drag.id) return;
+    this.head = turnHead(this.head, ev.clientX - this.drag.x, ev.clientY - this.drag.y);
+    this.drag.x = ev.clientX;
+    this.drag.y = ev.clientY;
+  };
+
+  private readonly onPointerUp = (ev: PointerEvent): void => {
+    if (!this.drag || ev.pointerId !== this.drag.id) return;
+    this.drag = null;
+    this.canvas.style.cursor = this.cameraMode === 'cockpit' ? 'grab' : '';
+  };
 
   /** Canvas size in CSS pixels. */
   setSize(width: number, height: number): void {
@@ -102,8 +147,13 @@ export class SceneRenderer {
       else this.camera.position.copy(this.focus.position).add(ORBIT_START);
       this.orbitReach = 1;
     }
-    this.camera.fov = 55;
-    this.camera.near = 0.1;
+    const cockpit = mode === 'cockpit';
+    if (cockpit) this.head = { yaw: 0, pitch: HEAD_PITCH };
+    this.drag = null;
+    this.canvas.style.cursor = cockpit ? 'grab' : '';
+    this.cabinLight.intensity = cockpit ? CABIN_LIGHT_INTENSITY : 0;
+    this.camera.fov = cockpit ? COCKPIT_FOV : 55;
+    this.camera.near = cockpit ? COCKPIT_NEAR : 0.1;
     this.camera.updateProjectionMatrix();
     this.firstCameraFrame = true;
   }
@@ -160,6 +210,10 @@ export class SceneRenderer {
       this.camera.position.lerp(this.tmp.copy(focusPos).add(new THREE.Vector3(0, TOP_HEIGHT, 0)), k);
       this.camera.up.set(0, 0, -1); // north up
       this.camera.lookAt(focusPos);
+    } else if (this.cameraMode === 'cockpit') {
+      // Fixed to the car (no easing): the eye moves and turns with it, the head on top.
+      this.camera.position.copy(this.focus.localToWorld(eyeInVehicle(this.calibration, this.cabin, this.tmp)));
+      this.camera.quaternion.copy(this.focus.getWorldQuaternion(this.tmpQ)).multiply(headQuaternion(this.head));
     }
     this.lastFocusPos.copy(focusPos);
     followWithSun(this.lights.sun, focusPos);
@@ -185,6 +239,10 @@ export class SceneRenderer {
   dispose(): void {
     this.stop();
     this.hooks.clear();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
     this.controls.dispose();
     const textures = new Set<THREE.Texture>();
     this.scene.traverse((o) => {

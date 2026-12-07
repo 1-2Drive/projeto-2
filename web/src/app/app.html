@@ -4,6 +4,9 @@
 
 <div class="right-col">
   <app-hud />
+  @if (view.camera() === 'cockpit') {
+    <app-cockpit-panel />
+  }
   <app-planning-panel />
   <app-sync-charts class="secondary" />
 </div>

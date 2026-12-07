@@ -16,14 +16,15 @@ export const MODE_COLORS: Record<PlanModeId, string> = {
   cv: '#f97316',
 };
 
-/** Cameras of the prototype. */
-export const CAMERAS = ['orbit', 'chase', 'top'] as const;
+/** Cameras of the prototype; cockpit is the driver seat (E key). */
+export const CAMERAS = ['orbit', 'chase', 'top', 'cockpit'] as const;
 export type CameraMode = (typeof CAMERAS)[number];
 
 export const CAMERA_LABELS: Record<CameraMode, string> = {
   orbit: 'Orbit',
   chase: 'Chase',
   top: 'Top',
+  cockpit: 'Driver seat',
 };
 
 /** Layers that can be shown or hidden. */
