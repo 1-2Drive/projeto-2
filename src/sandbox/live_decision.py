@@ -11,13 +11,19 @@ the Predict-to-Plan pipeline, using the code of the benchmark unchanged:
    same features as for training;
 3. build_obstacle_predictions gives the ML trajectory (tuned HistGB) of every vehicle the extractor
    accepts; the others (stopped vehicles, pedestrians, cyclists) get constant velocity;
-4. AStarTrajectoryPlanner plans the speed along the route, with the stop line as a stopped obstacle.
+4. SpeedPlanner (the closed-loop planner, docs/planeador_ciclo_fechado.md) plans the speed along
+   the route: collisions are forbidden, the stop line is a hard constraint on the front bumper,
+   and the plan is the cheapest of the discretised problem.
 
 Observation (JSON):
     {"ego": {"length", "width", "history": [[x, y, vx, vy, heading] | null] * 11},
      "agents": [{"id", "type": "VEHICLE"|"PEDESTRIAN"|"CYCLIST"|"OTHER", "length", "width", "history": [...] * 11}],
-     "path": [[x, y], ...], "max_speed": m/s, "stop_s": m | null, "source": "ml"|"cv"}
+     "path": [[x, y], ...], "max_speed": m/s, "stop_s": m | null, "source": "ml"|"cv",
+     "signals": [{"x", "y", "heading", "state": "STOP"|"CAUTION"|"GO"|"UNKNOWN"}]}
 stop_s is the distance along the path, from the ego's centre, of the line where its front must stop.
+signals (optional) are the traffic lights around: the stop point of each controlled lane, the lane's
+direction there and its present state. They become a Waymo map lane and its lane state, so that the
+extractor computes the signal features of the vehicles as it does on recorded scenarios.
 History entries are oldest first; the last one is the present. Map coordinates in metres.
 """
 
@@ -31,32 +37,30 @@ from waymo_open_dataset.protos import map_pb2, scenario_pb2
 
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.benchmark_models import BenchmarkModels
-from src.planning.astar_planner import AStarTrajectoryPlanner
-from src.planning.benchmark_planning import DT, HORIZON_STEPS, build_obstacle_predictions, path_positions
+from src.planning.benchmark_planning import DT, HORIZON_STEPS, build_obstacle_predictions
+from src.planning.geometry import ReferencePath
+from src.planning.predictions import headings_from_motion
+from src.planning.speed_planner import PlannerConfig, PredictedObstacles, SpeedPlanner, StopConstraint
 from src.preprocessing.sequence_extractor import SequenceExtractor
 
 HISTORY_STEPS = 10  # 1 s at 10 Hz, as the extractor expects
 CURRENT = HISTORY_STEPS
 OBJECT_TYPES = {"VEHICLE": 1, "PEDESTRIAN": 2, "CYCLIST": 3, "OTHER": 4}
-SAFETY_RADIUS = 3.5  # the benchmark's planner
-# The benchmark merges search states on a 0.5 m x 0.5 m/s grid, which hides braking (a braking step
-# changes the speed by 0.15-0.3 m/s): the sandbox, which must stop at red lights, uses 0.1 m/s and a
-# larger node budget (about 100 ms per plan). See AStarTrajectoryPlanner.state_resolution.
-STATE_RESOLUTION = (0.5, 0.1)
-MAX_EXPANSIONS = 20000
-# The benchmark's A* only rewards progress in its search heuristic, so the plan it returns keeps the
-# initial speed (a stopped ego never starts). The sandbox adds a cost for driving below the speed
-# limit, and requires the last state of a plan to be able to stop before the obstacles.
-# See AStarTrajectoryPlanner.w_speed and .terminal_braking.
-W_SPEED = 0.3
-# The sandbox checks oriented boxes (as the benchmark's evaluation does) instead of the planner's
-# 3.5 m circle, which lets two cars in the same lane overlap. BOX_MARGIN grows every box on each
-# side, so the planner keeps at least 2 x BOX_MARGIN between bumpers.
-BOX_MARGIN = 0.5
-STOP_BOX = (0.2, 9.0)  # the stop line: thin along the path, wider than the road
-NEAR_PATH = 6.5  # m: farther than this from the path, no box can touch the ego's
-STOP_LINE_ID = -1  # track id of the virtual obstacle on the stop line
+SAFETY_RADIUS = 3.5  # m between centres: below it a decision reports a clearance violation (as the benchmark)
+# The closed-loop planner with its own settings, except the horizon: 3 s (31 points at 10 Hz), as
+# the predictions of the benchmark's model, the uncertainty cone and the UI expect.
+PLANNER_CONFIG = PlannerConfig(horizon=HORIZON_STEPS * DT)
+NEAR_PATH = 6.5  # m: farther than this from the path, no obstacle can touch the ego's box
+MIN_HEADING_STEP = 0.05  # m: below it an obstacle keeps its heading (as the closed-loop predictions)
 DEFAULT_HEIGHT = {"VEHICLE": 1.6, "PEDESTRIAN": 1.8, "CYCLIST": 1.7, "OTHER": 1.5}
+SIGNAL_STATES = {
+    "UNKNOWN": map_pb2.TrafficSignalLaneState.LANE_STATE_UNKNOWN,
+    "STOP": map_pb2.TrafficSignalLaneState.LANE_STATE_STOP,
+    "CAUTION": map_pb2.TrafficSignalLaneState.LANE_STATE_CAUTION,
+    "GO": map_pb2.TrafficSignalLaneState.LANE_STATE_GO,
+}
+SIGNAL_LANE_ID0 = 1_000_000  # map ids of the signal lanes (no clash with track ids)
+SIGNAL_LANE_HALF = 5.0  # m of lane drawn on each side of the stop point, for its direction
 
 
 def live_extractor() -> SequenceExtractor:
@@ -96,22 +100,31 @@ def observation_to_scenario(obs: Dict[str, Any]) -> scenario_pb2.Scenario:
         if int(agent["id"]) == 0:
             raise ValueError("track id 0 is reserved for the ego")
         _add_track(sc, agent["id"], agent.get("type", "VEHICLE"), agent.get("length", 4.5), agent.get("width", 1.9), agent["history"])
-    _add_red_light(sc, obs)
+    _add_signals(sc, obs.get("signals") or [])
     return sc
 
 
-def _add_red_light(scenario: scenario_pb2.Scenario, obs: Dict[str, Any]) -> None:
-    """A red stop line becomes a STOP lane state at the present step, as in the Waymo logs."""
-    path = np.asarray(obs.get("path") or [], float)
-    if obs.get("stop_s") is None or obs.get("stop_reason") != "red" or len(path) < 2:
-        return
-    sx, sy, _ = _path_heading(path, float(obs["stop_s"]))
-    for step in range(HISTORY_STEPS + 1):
-        state = scenario.dynamic_map_states.add()
-        if step == CURRENT:
-            lane = state.lane_states.add()
-            lane.state = map_pb2.TrafficSignalLaneState.LANE_STATE_STOP
-            lane.stop_point.x, lane.stop_point.y = float(sx), float(sy)
+def _add_signals(scenario: scenario_pb2.Scenario, signals) -> None:
+    """
+    Each signal as Waymo has it: a short straight map lane through the stop point, in the lane's
+    direction, and its state at every step (the present one, held over the second of history).
+    """
+    states = [scenario.dynamic_map_states.add() for _ in range(HISTORY_STEPS + 1)]
+    for i, sig in enumerate(signals):
+        state = str(sig.get("state", "UNKNOWN")).upper()
+        if state not in SIGNAL_STATES:
+            raise ValueError(f"signal {i}: unknown state {sig.get('state')!r}")
+        x, y, h = float(sig["x"]), float(sig["y"]), float(sig["heading"])
+        lane = scenario.map_features.add()
+        lane.id = SIGNAL_LANE_ID0 + i
+        for k in (-1, 1):
+            p = lane.lane.polyline.add()
+            p.x, p.y = x + k * SIGNAL_LANE_HALF * np.cos(h), y + k * SIGNAL_LANE_HALF * np.sin(h)
+        for dms in states:
+            ls = dms.lane_states.add()
+            ls.lane = lane.id
+            ls.state = SIGNAL_STATES[state]
+            ls.stop_point.x, ls.stop_point.y = x, y
 
 
 def live_samples(scenario: scenario_pb2.Scenario) -> pd.DataFrame:
@@ -169,7 +182,7 @@ def obstacles_near_path(path: np.ndarray, obstacles: Dict[int, List[Tuple[float,
     """
     The obstacles whose predicted trajectory comes within `radius` of the reference path. The ego
     only ever stands on the path, so the others can never touch its box: leaving them out gives the
-    same plan, much faster (the A* checks every obstacle at every node).
+    same plan, faster (the planner projects every obstacle on its station-time grid).
     """
     if not obstacles:
         return {}
@@ -188,66 +201,56 @@ def obstacles_near_path(path: np.ndarray, obstacles: Dict[int, List[Tuple[float,
     return keep
 
 
-def _path_heading(path: np.ndarray, s: float) -> Tuple[float, float, float]:
-    """Point and direction of the path at arc length s (extended straight past its end)."""
-    seg = np.linalg.norm(np.diff(path, axis=0), axis=1)
-    cum = np.insert(np.cumsum(seg), 0, 0.0)
-    i = int(np.clip(np.searchsorted(cum, s), 1, len(cum) - 1))
-    d = path[i] - path[i - 1]
-    h = float(np.arctan2(d[1], d[0]))
-    f = (s - cum[i - 1]) / max(seg[i - 1], 1e-9)
-    p = path[i - 1] + f * d
-    return float(p[0]), float(p[1]), h
-
-
 def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float]]]):
     """
-    Speed plan along the route: the benchmark's A* search, capped at the route's speed limit, with
-    the sandbox options (finer state grid, speed term, braking check, oriented boxes).
+    Speed plan along the route with the closed-loop planner (SpeedPlanner): no overlap with a
+    predicted obstacle (with margins), the front bumper never past the stop line, the road's
+    speed limit, and the plan must end where the ego can still stop. Returns the stations, speeds
+    and accelerations at 10 Hz (31 points), their positions, the closest predicted approach and
+    the MotionPlan.
     """
-    path = np.asarray(obs["path"], dtype=float)
-    if len(path) < 2:
+    path_xy = np.asarray(obs["path"], dtype=float)
+    if len(path_xy) < 2:
         raise ValueError("path needs at least two points")
-    cur = _current(obs["ego"]["history"])
+    history = obs["ego"]["history"]
+    cur = _current(history)
     if cur is None:
         raise ValueError("the ego has no present state")
     ego_v = float(np.hypot(cur[2], cur[3]))
+    prev = history[-2] if len(history) > 1 else None
+    start_acc = (ego_v - float(np.hypot(prev[2], prev[3]))) / DT if prev is not None else 0.0
     ego = obs["ego"]
-    planner = AStarTrajectoryPlanner(
-        horizon_steps=HORIZON_STEPS,
-        dt=DT,
-        max_speed=float(obs.get("max_speed", 12.5)),
-        safety_radius=SAFETY_RADIUS,
-        max_expansions=MAX_EXPANSIONS,
-        state_resolution=STATE_RESOLUTION,
-        w_speed=W_SPEED,
-        terminal_braking=True,
-        ego_box=(float(ego.get("length", 5.1)), float(ego.get("width", 2.0))),
-        box_margin=BOX_MARGIN,
-    )
-    blocked = obstacles_near_path(path, obstacles)
-    sizes = {int(a["id"]): (float(a.get("length", 4.5)), float(a.get("width", 1.9))) for a in obs.get("agents", [])}
-    headings = {int(a["id"]): float(_current(a["history"])[4]) for a in obs.get("agents", []) if _current(a["history"])}
+    ego_size = (float(ego.get("length", 5.1)), float(ego.get("width", 2.0)))
+
+    near = obstacles_near_path(path_xy, obstacles)
+    agents = {int(a["id"]): a for a in obs.get("agents", [])}
+    ids = list(near)
+    if ids:
+        positions = np.array([near[t] for t in ids], dtype=float)
+        current_heading = np.array([float(_current(agents[t]["history"])[4]) if t in agents else 0.0 for t in ids])
+        sizes = np.array([[float(agents[t].get("length", 4.5)), float(agents[t].get("width", 1.9))] if t in agents else [4.5, 1.9] for t in ids])
+        predicted = PredictedObstacles(positions, headings_from_motion(positions, current_heading, MIN_HEADING_STEP), sizes, np.ones(positions.shape[:2], bool))
+    else:
+        predicted = PredictedObstacles.empty(HORIZON_STEPS)
+    stops = []
     if obs.get("stop_s") is not None:
-        sx, sy, sh = _path_heading(path, float(obs["stop_s"]) + STOP_BOX[0] / 2)
-        blocked[STOP_LINE_ID] = [(sx, sy)] * (HORIZON_STEPS + 1)
-        sizes[STOP_LINE_ID] = STOP_BOX
-        headings[STOP_LINE_ID] = sh
-    s, v, a = planner.plan_trajectory(
-        ego_init_v=ego_v,
-        ego_path_xy=path,
-        predicted_obstacles=blocked,
-        obstacle_boxes={tid: sizes.get(tid, (4.5, 1.9)) for tid in blocked},
-        obstacle_headings=headings,
+        stops.append(StopConstraint(float(obs["stop_s"]), np.ones(HORIZON_STEPS + 1, bool)))
+
+    path = ReferencePath(path_xy)
+    plan = SpeedPlanner(PLANNER_CONFIG).plan(
+        path, 0.0, ego_v, ego_size, predicted, DT,
+        speed_limit=float(obs.get("max_speed", 12.5)), stops=stops, start_acceleration=start_acc,
     )
-    xy = path_positions(path, s)
+    s, v = plan.stations, plan.speeds
+    a = np.append(plan.accelerations, plan.accelerations[-1] if len(plan.accelerations) else 0.0)
+    xy = path.position(s)
     # Closest predicted approach along the plan (centre to centre), the stop line excluded
     min_dist = float("inf")
     for k, (px, py) in enumerate(xy):
         for tid, traj in obstacles.items():
             ox, oy = traj[min(k, len(traj) - 1)]
             min_dist = min(min_dist, float(np.hypot(px - ox, py - oy)))
-    return s, v, a, xy, min_dist, planner
+    return s, v, a, xy, min_dist, plan
 
 
 def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, Any]:
@@ -259,7 +262,7 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
     source = obs.get("source", "ml")
     trajectories, used, intervals = predict_obstacles(obs, samples, models, source)
     t2 = time.perf_counter()
-    s, v, a, xy, min_dist, planner = plan_route(obs, trajectories)
+    s, v, a, xy, min_dist, plan = plan_route(obs, trajectories)
     t3 = time.perf_counter()
     return {
         "plan": [
@@ -271,7 +274,8 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
         "min_distance": None if not np.isfinite(min_dist) else round(min_dist, 2),
         "clearance_violation": bool(np.isfinite(min_dist) and min_dist < SAFETY_RADIUS),
         "ml_agents": sum(1 for s_ in used.values() if s_ == "ml"),
-        "expansions": planner.last_expansions,
+        "expansions": plan.expanded,
+        "feasible": bool(plan.feasible),
         "timing_ms": {
             "features": round((t1 - t0) * 1000, 2),
             "predict": round((t2 - t1) * 1000, 2),

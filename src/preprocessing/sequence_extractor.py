@@ -44,13 +44,13 @@ class TrajectorySample:
     lead_gap: float
     lead_speed: float
     lead_closing_speed: float
-    # Environment ahead of the agent (100 m / 0 when nothing is there)
-    traffic_light_dist: float
-    is_red_light_ahead: float
-    nearest_pedestrian_dist: float
-    pedestrian_ahead_dist: float
-    pedestrian_crossing: float
-    dist_to_crosswalk: float
+    # Traffic signal of the agent's own lane ahead (the stop point of a controlled lane, Waymo
+    # dynamic_map_states): distance along the lane to its stop point, and its state as flags.
+    # No signal ahead: signal_dist = SIGNAL_NONE_DIST and the three flags are 0 (also for UNKNOWN).
+    signal_dist: float
+    signal_stop: int
+    signal_caution: int
+    signal_go: int
     # Future displacement ground truth (1s = 10 steps, 3s = 30 steps, 5s = 50 steps).
     # The 5s values are NaN when the agent is not observed 5s later (never extrapolated).
     future_dx_1s: float
@@ -79,14 +79,18 @@ class SequenceExtractor:
     LEAD_HALF_WIDTH = 1.8      # metres to each side (about half a lane)
     LEAD_NONE_GAP = 100.0      # gap reported when nobody is ahead
 
-    # Environment corridors ahead of the agent (metres)
-    TRAFFIC_LIGHT_MAX_DISTANCE = 80.0
-    TRAFFIC_LIGHT_HALF_WIDTH = 4.5
-    PEDESTRIAN_MAX_DISTANCE = 40.0
-    PEDESTRIAN_HALF_WIDTH = 3.5
-    CROSSWALK_MAX_DISTANCE = 60.0
-    CROSSWALK_HALF_WIDTH = 5.0
-    RED_STATES = (1, 4, 7)     # ARROW_STOP, STOP, FLASHING_STOP
+    # Traffic signal of the agent's lane ahead. A controlled lane's stop point counts when the agent
+    # heads the way of the lane (within SIGNAL_MAX_HEADING), is on the lane's line (within
+    # SIGNAL_HALF_WIDTH of it, measured across the lane) and the point is ahead (up to
+    # SIGNAL_MAX_DISTANCE; down to -1 m, so a front just over the line still counts).
+    SIGNAL_MAX_DISTANCE = 80.0
+    SIGNAL_HALF_WIDTH = 1.8
+    SIGNAL_MAX_HEADING = np.radians(45.0)
+    SIGNAL_NONE_DIST = 100.0
+    # Waymo map_pb2.TrafficSignalLaneState.State values
+    SIGNAL_STOP_STATES = (1, 4, 7)      # ARROW_STOP, STOP, FLASHING_STOP
+    SIGNAL_CAUTION_STATES = (2, 5, 8)   # ARROW_CAUTION, CAUTION, FLASHING_CAUTION
+    SIGNAL_GO_STATES = (3, 6)           # ARROW_GO, GO
 
     def __init__(
         self,
@@ -116,6 +120,63 @@ class SequenceExtractor:
         self.max_distance_to_ego = max_distance_to_ego
         self.min_agent_speed = min_agent_speed
         self.step_stride = step_stride
+        self._lane_cache: Tuple[Optional[str], Dict[int, np.ndarray]] = (None, {})
+
+    def _lane_polylines(self, scenario) -> Dict[int, np.ndarray]:
+        """Lane centre lines of the scenario's map, by lane id (cached for the last scenario)."""
+        if self._lane_cache[0] != scenario.scenario_id or not self._lane_cache[1]:
+            lanes = {
+                int(f.id): np.array([[p.x, p.y] for p in f.lane.polyline])
+                for f in scenario.map_features
+                if f.HasField("lane") and len(f.lane.polyline) >= 2
+            }
+            self._lane_cache = (scenario.scenario_id, lanes)
+        return self._lane_cache[1]
+
+    def signals_at(self, scenario, t: int) -> np.ndarray:
+        """
+        The traffic signals at step t as rows (stop_x, stop_y, lane_heading, state): one per
+        controlled lane with a stop point, the heading being the lane's direction at that point.
+        """
+        if t >= len(scenario.dynamic_map_states):
+            return np.empty((0, 4))
+        lanes = self._lane_polylines(scenario)
+        rows = []
+        for ls in scenario.dynamic_map_states[t].lane_states:
+            if not ls.HasField("stop_point"):
+                continue
+            pts = lanes.get(int(ls.lane))
+            if pts is None:
+                continue
+            sx, sy = ls.stop_point.x, ls.stop_point.y
+            i = int(np.argmin(np.hypot(pts[:, 0] - sx, pts[:, 1] - sy)))
+            a, b = (pts[i], pts[i + 1]) if i + 1 < len(pts) else (pts[i - 1], pts[i])
+            rows.append((sx, sy, float(np.arctan2(b[1] - a[1], b[0] - a[0])), int(ls.state)))
+        return np.array(rows, dtype=float).reshape(-1, 4)
+
+    def signal_features(self, signals: np.ndarray, x: float, y: float, heading: float) -> Tuple[float, int, int, int]:
+        """(signal_dist, signal_stop, signal_caution, signal_go) of an agent at (x, y, heading)."""
+        none = (self.SIGNAL_NONE_DIST, 0, 0, 0)
+        if not len(signals):
+            return none
+        h = signals[:, 2]
+        dx = signals[:, 0] - x
+        dy = signals[:, 1] - y
+        lon = np.cos(h) * dx + np.sin(h) * dy  # along the lane, to the stop point
+        lat = -np.sin(h) * dx + np.cos(h) * dy  # across the lane
+        dh = np.abs((heading - h + np.pi) % (2 * np.pi) - np.pi)
+        ok = (dh < self.SIGNAL_MAX_HEADING) & (lon > -1.0) & (lon < self.SIGNAL_MAX_DISTANCE) & (np.abs(lat) < self.SIGNAL_HALF_WIDTH)
+        if not ok.any():
+            return none
+        # The nearest stop point ahead; lanes that share it (straight and turning) by the closest line.
+        j = int(np.argmin(np.where(ok, lon + 0.01 * np.abs(lat), np.inf)))
+        state = int(signals[j, 3])
+        return (
+            float(lon[j]),
+            int(state in self.SIGNAL_STOP_STATES),
+            int(state in self.SIGNAL_CAUTION_STATES),
+            int(state in self.SIGNAL_GO_STATES),
+        )
 
     def extract_from_scenario(self, scenario) -> List[TrajectorySample]:
         """
@@ -175,8 +236,7 @@ class SequenceExtractor:
         snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
         snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
         snap_len = np.array([st.length for _, st in snap])
-
-        red_stop_xy, ped_xy, ped_vel, cw_xy = self._environment(scenario, t_curr)
+        signals = self.signals_at(scenario, t_curr)
 
         # Iterate over all non-SDC tracks (focusing on vehicles: object_type == 1)
         for idx, track in enumerate(tracks):
@@ -276,16 +336,16 @@ class SequenceExtractor:
                 lead_speed = float(agent_v_lon)
                 lead_closing_speed = 0.0
 
+            signal_dist, signal_stop, signal_caution, signal_go = self.signal_features(
+                signals, curr_st.center_x, curr_st.center_y, curr_st.heading
+            )
+
             fut_ag_dx_1s = cos_ag * fut_dx_1s + sin_ag * fut_dy_1s
             fut_ag_dy_1s = -sin_ag * fut_dx_1s + cos_ag * fut_dy_1s
             fut_ag_dx_3s = cos_ag * fut_dx_3s + sin_ag * fut_dy_3s
             fut_ag_dy_3s = -sin_ag * fut_dx_3s + cos_ag * fut_dy_3s
             fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
             fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
-
-            env = self._environment_features(
-                curr_st.center_x, curr_st.center_y, cos_ag, sin_ag, red_stop_xy, ped_xy, ped_vel, cw_xy
-            )
 
             sample = TrajectorySample(
                 scenario_id=scenario.scenario_id,
@@ -315,7 +375,10 @@ class SequenceExtractor:
                 lead_gap=lead_gap,
                 lead_speed=lead_speed,
                 lead_closing_speed=lead_closing_speed,
-                **env,
+                signal_dist=signal_dist,
+                signal_stop=signal_stop,
+                signal_caution=signal_caution,
+                signal_go=signal_go,
                 future_dx_1s=fut_dx_1s,
                 future_dy_1s=fut_dy_1s,
                 future_dx_3s=fut_dx_3s,
@@ -331,74 +394,6 @@ class SequenceExtractor:
             )
             samples.append(sample)
         return samples
-
-    def _environment(self, scenario, t_curr: int):
-        """Red stop points, pedestrian positions/velocities and crosswalk centroids at one step."""
-        empty = np.empty((0, 2))
-        red = []
-        states = getattr(scenario, "dynamic_map_states", [])
-        if t_curr < len(states):
-            for ls in states[t_curr].lane_states:
-                if ls.state in self.RED_STATES and (ls.stop_point.x != 0.0 or ls.stop_point.y != 0.0):
-                    red.append([ls.stop_point.x, ls.stop_point.y])
-
-        peds = [
-            tr.states[t_curr] for tr in scenario.tracks
-            if tr.object_type == 2 and t_curr < len(tr.states) and tr.states[t_curr].valid
-        ]
-        ped_xy = np.array([[st.center_x, st.center_y] for st in peds]) if peds else empty
-        ped_vel = np.array([[st.velocity_x, st.velocity_y] for st in peds]) if peds else empty
-
-        centroids = []
-        for mf in getattr(scenario, "map_features", []):
-            if mf.HasField("crosswalk") and mf.crosswalk.polygon:
-                pts = np.array([[p.x, p.y] for p in mf.crosswalk.polygon])
-                centroids.append(pts.mean(axis=0))
-        cw_xy = np.array(centroids) if centroids else empty
-        return (np.array(red) if red else empty), ped_xy, ped_vel, cw_xy
-
-    def _environment_features(self, x, y, cos_ag, sin_ag, red_xy, ped_xy, ped_vel, cw_xy) -> dict:
-        """Traffic light, pedestrian and crosswalk features in the agent's own frame."""
-        none = self.LEAD_NONE_GAP
-
-        def frame(points):
-            d = points - np.array([x, y])
-            return cos_ag * d[:, 0] + sin_ag * d[:, 1], -sin_ag * d[:, 0] + cos_ag * d[:, 1]
-
-        def nearest_ahead(points, min_lon, max_lon, half_width):
-            if len(points) == 0:
-                return None, None, None
-            lon, lat = frame(points)
-            ahead = (lon > min_lon) & (lon < max_lon) & (np.abs(lat) < half_width)
-            if not ahead.any():
-                return None, lon, lat
-            k = int(np.argmin(np.where(ahead, lon, np.inf)))
-            return k, lon, lat
-
-        k, lon, _ = nearest_ahead(red_xy, 1.0, self.TRAFFIC_LIGHT_MAX_DISTANCE, self.TRAFFIC_LIGHT_HALF_WIDTH)
-        light_dist, red_ahead = (float(lon[k]), 1.0) if k is not None else (none, 0.0)
-
-        nearest_ped = none
-        ped_dist, crossing = none, 0.0
-        if len(ped_xy):
-            nearest_ped = float(np.min(np.hypot(*(ped_xy - np.array([x, y])).T)))
-            k, lon, lat = nearest_ahead(ped_xy, 0.5, self.PEDESTRIAN_MAX_DISTANCE, self.PEDESTRIAN_HALF_WIDTH)
-            if k is not None:
-                ped_dist = float(lon[k])
-                v_lat = -sin_ag * ped_vel[k, 0] + cos_ag * ped_vel[k, 1]
-                crossing = 1.0 if abs(v_lat) > 0.2 or abs(lat[k]) < 2.0 else 0.0
-
-        k, lon, _ = nearest_ahead(cw_xy, 1.0, self.CROSSWALK_MAX_DISTANCE, self.CROSSWALK_HALF_WIDTH)
-        crosswalk_dist = float(lon[k]) if k is not None else none
-
-        return {
-            "traffic_light_dist": light_dist,
-            "is_red_light_ahead": red_ahead,
-            "nearest_pedestrian_dist": nearest_ped,
-            "pedestrian_ahead_dist": ped_dist,
-            "pedestrian_crossing": crossing,
-            "dist_to_crosswalk": crosswalk_dist,
-        }
 
     @staticmethod
     def _future_displacement(states, curr_st, t: int, num_steps: int):

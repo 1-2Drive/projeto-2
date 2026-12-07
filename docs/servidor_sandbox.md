@@ -55,7 +55,8 @@ Coordenadas em metros, no referencial do mapa (x para leste, y para norte). Dire
   "max_speed": 13.9,
   "stop_s": 24.0,
   "stop_reason": "red",
-  "source": "ml"
+  "source": "ml",
+  "signals": [{"x": 31.8, "y": -8.5, "heading": 1.57, "state": "STOP"}, …]
 }
 ```
 
@@ -70,6 +71,7 @@ Coordenadas em metros, no referencial do mapa (x para leste, y para norte). Dire
 | `stop_s` | Distância ao longo do caminho, a partir do centro do ego, da linha onde a frente do ego tem de parar. `null` se não houver |
 | `stop_reason` | Só informativo, para a UI (o servidor ignora-o) |
 | `source` | `ml`: o modelo para os veículos que aceita. `cv`: velocidade constante para todos |
+| `signals` | Opcional. Os semáforos à volta: a linha de paragem de cada faixa controlada (`x`, `y`), a direção da faixa nesse ponto (`heading`) e o estado (`STOP`, `CAUTION`, `GO` ou `UNKNOWN`). Servem para as variáveis de semáforo dos veículos (ver [modelos_previsao.md](modelos_previsao.md)). A UI manda os que estão a menos de 140 m do ego. Sem este campo, nenhum veículo tem semáforo à frente |
 
 ## Decisão
 
@@ -99,7 +101,7 @@ Coordenadas em metros, no referencial do mapa (x para leste, y para norte). Dire
 
 ## Como decide (`src/sandbox/live_decision.py`)
 
-1. **Observação → cenário Waymo (`observation_to_scenario`).** Monta um `scenario_pb2.Scenario` com 11 passos. O ego é o track 0 e o presente é o passo 10.
+1. **Observação → cenário Waymo (`observation_to_scenario`).** Monta um `scenario_pb2.Scenario` com 11 passos. O ego é o track 0 e o presente é o passo 10. Cada semáforo vira o que a Waymo grava: uma faixa curta no mapa (10 m, em linha reta na direção da faixa, pela linha de paragem) e o seu estado em cada passo (o presente, repetido no segundo de histórico).
 2. **Variáveis (`live_samples`).** Corre o `SequenceExtractor.samples_at(..., require_future=False)` e o `add_vectorized_kinematic_features`, o mesmo código do treino. Com `live_extractor()`, só os veículos a ≥ 1 m/s e a menos de 50 m, com o histórico completo, dão uma linha.
 3. **Previsões (`predict_obstacles`).** Todos os agentes começam com velocidade constante (31 pontos). Com `source: "ml"`, os veículos do passo 2 passam a ter a trajetória do HistGB (dois segmentos retos pelas previsões a 1 e 3 s, `build_obstacle_predictions`) e o intervalo do `QuantileTrajectoryPredictor`.
 4. **Plano (`plan_route`).** O A\* procura o perfil de velocidade ao longo do `path`. Só entram os obstáculos cuja trajetória prevista passa a menos de 6,5 m do caminho (`obstacles_near_path`); os outros nunca podem tocar no ego e o plano é o mesmo. A linha de paragem entra como um obstáculo parado, fino (0,2 m) e mais largo do que a estrada (9 m).
@@ -129,7 +131,7 @@ A UI mostra o tempo de cada decisão no painel "Planning". Um plano deixa de ser
 
 ## Testes (`tests/test_sandbox.py`)
 
-- As variáveis ao vivo são iguais às do extrator no mesmo histórico (incluindo o veículo da frente).
+- As variáveis ao vivo são iguais às do extrator no mesmo histórico, incluindo o veículo da frente e um vermelho à frente de dois veículos (gravado como a Waymo o grava, de um lado, e enviado em `signals`, do outro).
 - Um buraco no histórico, os veículos parados e os peões ficam com velocidade constante.
 - Os veículos em movimento têm a trajetória ML e o intervalo, e o modo `cv` desliga-os.
 - O plano para antes da linha e respeita o limite de velocidade.
@@ -141,7 +143,8 @@ A UI mostra o tempo de cada decisão no painel "Planning". Um plano deixa de ser
 ## Limitações
 
 - O `/docs` não descreve a observação nem a decisão campo a campo: o `/decide` aceita um objeto JSON genérico e a validação é feita no `live_decision.py`. Os formatos estão só neste documento e no topo de `live_decision.py`.
-- O modelo treina a cada arranque. Mudar o CSV muda o modelo sem aviso, para além do `/health`.
+- O modelo treina a cada arranque. Mudar o CSV muda o modelo sem aviso, para além do `/health`. Por exemplo, as variáveis de semáforo só entram no modelo depois de reiniciar o servidor com o CSV que as tem.
+- Os semáforos do sandbox são os da cidade sintética: a linha de paragem é o fim de cada faixa que chega a um cruzamento, e os estados mudam por ciclos fixos.
 - Uma só decisão de cada vez: não serve vários clientes em simultâneo sem esperas.
 - A previsão ML só cobre veículos em movimento. Peões, ciclistas e carros parados usam velocidade constante.
 - O plano é só de velocidade ao longo da rota: o ego não muda de faixa nem se desvia.

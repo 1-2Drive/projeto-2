@@ -11,6 +11,7 @@ python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # 
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
 python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
 python scripts/rank_prediction_sources.py                                     # ordena as fontes de previsão com AHP + TOPSIS, a partir dos resultados
+python scripts/compare_planner_weights.py --workers 4                         # o mesmo teste com vários perfis de pesos (conforto, pressa)
 pytest tests/test_speed_planner.py
 ```
 
@@ -150,24 +151,34 @@ Problemas de planeamento reais, previsão de velocidade constante (`compare_sear
 
 O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
 
-#### Pesquisa em largura e em profundidade
+### Pesos do planeador
 
-O planeador tem também `--search bfs` (em largura: uma fila, camada a camada) e `--search dfs` (em profundidade: uma pilha, desce até ao horizonte e só recua em becos sem saída). As duas ignoram os custos na ordem da pesquisa. Os estados, as ações, as restrições rígidas e os custos são os mesmos das outras estratégias: os planos das cinco respeitam as mesmas regras e só diferem no custo.
+`compare_planner_weights.py` repete a avaliação em ciclo fechado com vários perfis de pesos. Cada perfil multiplica alguns pesos por omissão só nessa corrida: os valores de `PlannerConfig` não mudam. O modelo é treinado uma vez por parte e usado por todos os perfis, e os episódios são os mesmos, por isso as diferenças vêm só dos pesos.
 
-**Medição preliminar.** 40 problemas de 25 cenas de um ficheiro `training` de 9 s (não os `training_20s` da tabela acima), só velocidade, horizonte de 5 s. Portátil com Intel Core i7-8550U (1,8 GHz). O tempo inclui a grelha S-T, igual para todas, e varia cerca de 20% entre corridas.
+| Perfil | Progresso | Aceleração | Jerk |
+|---|---|---|---|
+| Base (atual) | 1,0 | 0,3 | 0,1 |
+| Conforto ×3 | 1,0 | 0,9 | 0,3 |
+| Conforto ×10 | 1,0 | 3,0 | 1,0 |
+| Pressa ×3 | 3,0 | 0,3 | 0,1 |
+| Sem conforto | 1,0 | 0 | 0 |
 
-| Estratégia | Encontra plano | Custo face ao ótimo (média) | Custo face ao ótimo (mediana) | Planos ótimos | Estados expandidos (mediana) | Tempo (mediana) | Tempo (percentil 95) |
-|---|---|---|---|---|---|---|---|
-| A* | 100% | 1,00 | 1,00 | 100% | 1349 | 380 ms | 1516 ms |
-| Custo uniforme | 100% | 1,00 | 1,00 | 100% | 3326 | 793 ms | 1888 ms |
-| Gulosa | 100% | 33,2 | 1,38 | 0% | 183 | 123 ms | 711 ms |
-| Em largura (BFS) | 100% | 305 | 2,98 | 0% | 16153 | 4671 ms | 7159 ms |
-| Em profundidade (DFS) | 100% | 1,38 | 1,23 | 7,5% | 31 | 83 ms | 198 ms |
+**Medição preliminar.** 80 cenas de um ficheiro `training` de 9 s (não os `training_20s`), 46 episódios por perfil, previsão por floresta aleatória com validação cruzada por local. O tempo foi medido com `--workers 4` no mesmo portátil das secções anteriores, por isso só serve para comparar os perfis entre si.
 
-- **A pesquisa em largura é inviável aqui.** Todos os planos têm o mesmo número de passos, por isso visita quase todo o espaço antes de chegar ao horizonte: 12 vezes mais estados do que o A*, cerca de 4,7 s por plano. E como ignora os custos, o primeiro plano que encontra é em mediana 3 vezes mais caro do que o ótimo, e em alguns casos centenas de vezes.
-- **A pesquisa em profundidade é a mais rápida:** desce logo até ao horizonte (cerca de 31 estados, quase só os 10 passos de decisão). Quase todo o seu tempo é a grelha S-T. O plano custa em mediana 23% mais do que o ótimo. Corre bem nestas cenas porque a primeira ação que experimenta é acelerar, e o custo principal é o progresso; não há garantia de que assim seja noutras cenas.
-- **A gulosa** é boa em metade dos casos (38% acima do ótimo, em mediana), mas em alguns problemas devolve planos dezenas de vezes mais caros, o que puxa a média para 33.
-- **O A* continua a ser a escolha certa** quando o plano tem de ser o melhor: dá sempre o ótimo, com 2,5 vezes menos estados do que o custo uniforme. Se o tempo for o mais importante, a pesquisa em profundidade é a alternativa mais barata, mas abdica do ótimo.
+| Perfil | Colisões | Embates de um seguidor | Travagens fortes por episódio | Aceleração média (m/s²) | Jerk médio (m/s³) | Progresso face ao real | Estados expandidos | Tempo por ciclo (mediana) |
+|---|---|---|---|---|---|---|---|---|
+| Base | 0% | 2,2% | 0,80 | 1,01 | 0,81 | 1,15 | 1940 | 697 ms |
+| Conforto ×3 | 0% | 6,5% | 0,57 | 0,83 | 0,76 | 1,08 | 1265 | 489 ms |
+| Conforto ×10 | 0% | 15,2% | 0,41 | 0,35 | 0,35 | 1,00 | 511 | 239 ms |
+| Pressa ×3 | 0% | 2,2% | 2,11 | 1,21 | 1,02 | 1,21 | 2060 | 853 ms |
+| Sem conforto | 0% | 2,2% | 7,93 | 1,59 | 2,05 | 1,19 | 1899 | 814 ms |
+
+- **Os pesos de conforto fazem muita diferença.** Sem eles o veículo trava forte quase 8 vezes por episódio, 10 vezes mais do que com os pesos atuais, e o jerk sobe para mais do dobro.
+- **Mais conforto é mais suave, mas mais lento.** Com conforto ×10 a aceleração média e o jerk caem para cerca de um terço e o veículo anda o mesmo que o condutor real (1,00). Mas os seguidores batem-lhe por trás em 15% dos episódios contra 2% na base: na simulação os outros não reagem, mas na estrada um veículo tão lento seria um obstáculo para quem vem atrás.
+- **Mais pressa é mais brusco:** o veículo anda 21% mais do que o real, mas as travagens fortes passam de 0,80 para 2,11 por episódio.
+- **Nenhum perfil colide por culpa do planeador** nestes 46 episódios. A amostra é pequena; com as 149 cenas pode haver diferenças.
+- **Com mais conforto, o planeamento é mais rápido:** conforto ×10 expande 4 vezes menos estados. As ações bruscas ficam tão caras que o A* as põe de parte cedo e a pesquisa segue quase só os planos suaves.
+- **Os pesos atuais são um compromisso razoável** entre suavidade, progresso e não incomodar quem vem atrás. Escolher outros valores é uma decisão do grupo; falta repetir com as 149 cenas.
 
 ### O teste antigo e o novo aplicados ao condutor real
 

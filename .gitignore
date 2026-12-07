@@ -40,13 +40,6 @@ data/processed/test_scenes.pkl
 data/processed/test_samples.csv
 data/processed/final_test_results.csv
 data/processed/final_test_results.json
+data/processed/final_test_results_latencia.csv
 data/processed/planner_cv_results.csv
-
-# 3D web UI
-# Waymo-derived exports cannot be redistributed (Waymo Open Dataset terms)
-web/public/data/
-# Sketchfab Free Standard license forbids distributing the model as a stand-alone file
-web/public/models/renault_clio_moschino.glb
-web/node_modules/
-web/dist/
-web/.angular/
+data/processed/planner_weights_results*.csv

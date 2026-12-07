@@ -149,50 +149,6 @@ def scene_features(scene: SceneLog, step: int, agents: np.ndarray, ego, settings
     lead_forward = cos_a * user_v[nearest, 0] + sin_a * user_v[nearest, 1]
     gap = np.maximum(ahead[rows, nearest] - 0.5 * (scene.sizes[agents, 0] + scene.sizes[road_users[nearest], 0]), 0.0)
 
-    # Traffic stop lines from scene.stop_lines showing stop at step
-    red_stops = [sl.position for sl in scene.stop_lines if step < len(sl.must_stop) and sl.must_stop[step]]
-    if red_stops:
-        stop_xy = np.asarray(red_stops)
-        d_stop = stop_xy[None, :, :] - position[:, None, :]
-        lon_stop = cos_a[:, None] * d_stop[..., 0] + sin_a[:, None] * d_stop[..., 1]
-        lat_stop = -sin_a[:, None] * d_stop[..., 0] + cos_a[:, None] * d_stop[..., 1]
-        in_stop = (
-            (lon_stop > 1.0)
-            & (lon_stop < SequenceExtractor.TRAFFIC_LIGHT_MAX_DISTANCE)
-            & (np.abs(lat_stop) < SequenceExtractor.TRAFFIC_LIGHT_HALF_WIDTH)
-        )
-        has_stop = in_stop.any(axis=1)
-        min_stop = np.min(np.where(in_stop, lon_stop, np.inf), axis=1)
-        tl_dist = np.where(has_stop, min_stop, SequenceExtractor.LEAD_NONE_GAP)
-        is_red = np.where(has_stop, 1.0, 0.0)
-    else:
-        tl_dist = np.full(len(agents), SequenceExtractor.LEAD_NONE_GAP)
-        is_red = np.zeros(len(agents))
-
-    # Pedestrians in scene
-    peds = np.flatnonzero((np.asarray(scene.object_types) == 2) & scene.valid[:, step])
-    if len(peds):
-        ped_xy = scene.positions[peds, step]
-        d_ped = ped_xy[None, :, :] - position[:, None, :]
-        dist_ped = np.hypot(d_ped[..., 0], d_ped[..., 1])
-        nearest_p_dist = np.min(dist_ped, axis=1)
-
-        lon_p = cos_a[:, None] * d_ped[..., 0] + sin_a[:, None] * d_ped[..., 1]
-        lat_p = -sin_a[:, None] * d_ped[..., 0] + cos_a[:, None] * d_ped[..., 1]
-        in_p = (
-            (lon_p > 0.5)
-            & (lon_p < SequenceExtractor.PEDESTRIAN_MAX_DISTANCE)
-            & (np.abs(lat_p) < SequenceExtractor.PEDESTRIAN_HALF_WIDTH)
-        )
-        has_p = in_p.any(axis=1)
-        min_p = np.min(np.where(in_p, lon_p, np.inf), axis=1)
-        ped_a_dist = np.where(has_p, min_p, SequenceExtractor.LEAD_NONE_GAP)
-        ped_cross = np.where(has_p, 1.0, 0.0)
-    else:
-        nearest_p_dist = np.full(len(agents), SequenceExtractor.LEAD_NONE_GAP)
-        ped_a_dist = np.full(len(agents), SequenceExtractor.LEAD_NONE_GAP)
-        ped_cross = np.zeros(len(agents))
-
     table = pd.DataFrame({
         "scenario_id": scene.scenario_id,
         "track_id": np.asarray(scene.track_ids)[agents],
@@ -213,12 +169,6 @@ def scene_features(scene: SceneLog, step: int, agents: np.ndarray, ego, settings
         "lead_gap": np.where(has_lead, gap, SequenceExtractor.LEAD_NONE_GAP),
         "lead_speed": np.where(has_lead, lead_forward, own_forward),
         "lead_closing_speed": np.where(has_lead, own_forward - lead_forward, 0.0),
-        "traffic_light_dist": tl_dist,
-        "is_red_light_ahead": is_red,
-        "nearest_pedestrian_dist": nearest_p_dist,
-        "pedestrian_ahead_dist": ped_a_dist,
-        "pedestrian_crossing": ped_cross,
-        "dist_to_crosswalk": np.full(len(agents), SequenceExtractor.LEAD_NONE_GAP),
     })
     return agents, PandasFeaturePipeline.add_vectorized_kinematic_features(table)
 

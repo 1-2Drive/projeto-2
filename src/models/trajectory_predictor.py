@@ -231,6 +231,11 @@ class MLTrajectoryPredictor(BasePredictor):
         )
         return MultiOutputRegressor(base_gb, n_jobs=-1)
 
+    def _select_features(self, df_train: pd.DataFrame) -> None:
+        """Inputs for a training table: the signal features only if it has them (see the pipeline)."""
+        if self.frame == "agent":
+            self.feature_cols = PandasFeaturePipeline.agent_frame_feature_cols(df_train, self.AGENT_FRAME_FEATURE_COLS)
+
     def _features(self, df: pd.DataFrame) -> np.ndarray:
         if self.frame == "agent":
             df = PandasFeaturePipeline.add_agent_frame_features(df)
@@ -266,6 +271,7 @@ class MLTrajectoryPredictor(BasePredictor):
         return y
 
     def fit(self, df_train: pd.DataFrame):
+        self._select_features(df_train)
         X = self._features(df_train)
         for horizon in self.HORIZONS:
             y = self._targets(df_train, horizon)
@@ -361,6 +367,7 @@ class QuantileTrajectoryPredictor:
         )
 
     def fit(self, df_train: pd.DataFrame):
+        self._frame._select_features(df_train)
         X = self._frame._features(df_train)
         for horizon in self.HORIZONS:
             y = self._frame._targets(df_train, horizon)
@@ -543,6 +550,7 @@ def tune_trajectory_predictor(
     Returns: (tuned_predictor, best_parameters_dict)
     """
     sample_predictor = MLTrajectoryPredictor(model_type=model_type, random_state=random_state)
+    sample_predictor._select_features(df_train)
     X = sample_predictor._features(df_train)
     y = sample_predictor._targets(df_train, horizon=3)
     valid = ~np.isnan(y).any(axis=1)
@@ -675,6 +683,8 @@ class ManeuverClassifier:
         return X
 
     def fit(self, df_train: pd.DataFrame):
+        if self.frame == "agent":  # the signal features only if the table has them, as MLTrajectoryPredictor
+            self.feature_cols = PandasFeaturePipeline.agent_frame_feature_cols(df_train, self.AGENT_FRAME_FEATURE_COLS)
         X = self._features(df_train)
         y = df_train[self.TARGET_COL].to_numpy()
         self.model.fit(X, y)

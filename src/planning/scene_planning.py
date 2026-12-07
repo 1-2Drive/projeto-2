@@ -27,6 +27,7 @@ the road it would take is not known.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
@@ -96,6 +97,10 @@ class EpisodeResult:
     mean_abs_acceleration: float  # m/s^2, a simple measure of how smooth the ride was
     max_lateral_offset: float = 0.0  # metres: furthest the vehicle moved sideways from the logged path
     mean_abs_jerk: float = 0.0  # m/s^3: change of acceleration per second driven, a measure of how jerky the ride was
+    # Latency per replanning cycle, in milliseconds of wall-clock time on this computer.
+    mean_prediction_ms: float = 0.0  # asking the prediction source where the objects will be
+    mean_planning_ms: float = 0.0  # building the S-T grid and running the search
+    max_cycle_ms: float = 0.0  # slowest cycle of the episode (prediction + planning)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -323,6 +328,7 @@ def run_episode(
     at_fault = other_collision = red_crossed = left_path = False
     hard_brakes = infeasible = limits = steps_done = 0
     expanded, followers, executed_acc = [], [], []
+    prediction_ms, planning_ms = [], []
     speed_limit = None
 
     def slowed_at_line() -> None:
@@ -338,7 +344,9 @@ def run_episode(
         position, heading = path.position(station, lateral), float(path.heading(station))
         near = scene.valid[others, step] & (np.hypot(*(scene.positions[others, step] - position).T) < config.perception_radius)
         velocity = speed * np.array([np.cos(heading), np.sin(heading)])
+        t0 = time.perf_counter()
         obstacles = source.predict(scene, step, others[near], horizon_steps, ego=(position, heading, velocity))
+        prediction_ms.append((time.perf_counter() - t0) * 1000.0)
         slowed_at_line()
         stops = []
         for stop_station, stop_line in stop_lines:
@@ -350,11 +358,13 @@ def run_episode(
         # Where no lane matches (inside a junction, say) the last known limit keeps applying.
         matched_limit = speed_limit_at(scene, position, heading, config)
         speed_limit = matched_limit if matched_limit is not None else speed_limit
+        t0 = time.perf_counter()
         plan = planner.plan(
             path, station, speed, ego_size, obstacles, scene.dt,
             speed_limit=speed_limit, stops=stops, start_acceleration=acceleration,
             start_offset=lateral, corridor=corridor,
         )
+        planning_ms.append((time.perf_counter() - t0) * 1000.0)
         infeasible += not plan.feasible
         limits += plan.limit_reached
         expanded.append(plan.expanded)
@@ -417,4 +427,7 @@ def run_episode(
         mean_abs_acceleration=float(np.mean(np.abs(executed))),
         max_lateral_offset=float(widest),
         mean_abs_jerk=jerk,
+        mean_prediction_ms=float(np.mean(prediction_ms)),
+        mean_planning_ms=float(np.mean(planning_ms)),
+        max_cycle_ms=float(np.max(np.add(prediction_ms, planning_ms))),
     )
