@@ -50,6 +50,18 @@ def test_data_quality_detects_flaws():
     assert res_objects["negative_speeds"] == 1
 
 
+def test_audit_fails_nonfinite_states_and_excessive_speed():
+    objects = pd.DataFrame({
+        "scenario_id": ["sc", "sc"], "object_id": [1, 2], "valid": [True, True],
+        "speed": [200.0, np.nan], "x": [np.inf, 0.0], "y": [0.0, 0.0], "z": [0.0, 0.0],
+        "velocity_x": [200.0, np.nan], "velocity_y": [0.0, 0.0],
+    })
+    result = DataQualityChecker.check_objects_quality(objects)
+    assert not result["passed"]
+    assert result["excessive_speeds_gt_80ms"] == result["nan_speeds"] == 1
+    assert result["valid_records_with_nonfinite_coords"] == result["valid_records_with_nonfinite_velocities"] == 1
+
+
 def test_ego_frame_transformation():
     # Ego at (0, 0) facing North (pi/2)
     # Target at (0, 10) in global coords is directly in front of ego (x_ego = 10, y_ego = 0)

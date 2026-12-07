@@ -1,0 +1,239 @@
+// Autopilot of the closed-loop sandbox.
+//
+// Records the last second of every road user at 10 Hz, builds the observation for the decision
+// server (scripts/serve_sandbox.py), and drives the ego with the speed profile of the A* plan it
+// answers with. The ego keeps following the lanes of its route; only its acceleration changes.
+// Without a recent plan (server down or slow) the ego falls back to the demo's IDM.
+//
+// Plain JavaScript so that the Node closed-loop check (web/scripts/sandbox-loop.mjs) and the
+// Angular app use the same code.
+
+export const STEP = 0.1; // 10 Hz, as the Waymo data
+export const HISTORY = 11; // 1 s of history + the present
+export const PED_ID_OFFSET = 10000; // pedestrians get ids after the vehicles
+export const OBSERVATION_RADIUS = 60; // m around the ego
+export const PATH_LENGTH = 60; // m of route sent as the A* reference path
+/**
+ * Clearance the planner keeps between the ego's front and a stop line: twice its box margin
+ * (src/sandbox/live_decision.py, BOX_MARGIN = 0.5), plus 5 cm so that standing still is clear.
+ */
+export const STOP_CLEARANCE = 1.05;
+const MAX_DECEL = 3.0; // the planner's hardest braking (m/s2)
+
+/** Separating-axis test between two oriented boxes (no margin). */
+export function boxesOverlap(a, b) {
+  const axes = [a.heading, a.heading + Math.PI / 2, b.heading, b.heading + Math.PI / 2].map((h) => [Math.cos(h), Math.sin(h)]);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const radius = (box, ux, uy) => {
+    const c = Math.cos(box.heading);
+    const s = Math.sin(box.heading);
+    return (box.length / 2) * Math.abs(c * ux + s * uy) + (box.width / 2) * Math.abs(-s * ux + c * uy);
+  };
+  for (const [ux, uy] of axes) {
+    if (Math.abs(dx * ux + dy * uy) > radius(a, ux, uy) + radius(b, ux, uy)) return false;
+  }
+  return true;
+}
+
+/** Linear interpolation in an array at a fractional index (clamped). */
+function sampleAt(values, k) {
+  if (!values.length) return 0;
+  const kk = Math.min(values.length - 1, Math.max(0, k));
+  const i = Math.floor(kk);
+  const f = kk - i;
+  return i + 1 < values.length ? values[i] + (values[i + 1] - values[i]) * f : values[i];
+}
+
+export class Autopilot {
+  /**
+   * @param world a World of sim.js
+   * @param options.decide async (observation) => decision (the server's answer)
+   * @param options.replanEvery seconds of simulated time between decisions
+   * @param options.source 'ml' or 'cv': which prediction the planner uses
+   * @param options.staleAfter seconds after which a plan is no longer followed
+   */
+  constructor(world, { decide, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
+    this.world = world;
+    this.decide = decide;
+    this.replanEvery = replanEvery;
+    this.source = source;
+    this.staleAfter = staleAfter;
+    this.history = new Map(); // id -> last HISTORY entries [x, y, vx, vy, heading] (or null)
+    this.clock = 0;
+    this.lastRequest = -Infinity;
+    this.inFlight = false;
+    /** The plan being followed: { t0, v: speeds at 10 Hz, decision }. */
+    this.plan = null;
+    /** The observation the last decision was made from. */
+    this.lastObservation = null;
+    /** Round trip of the last decision (ms, wall clock): the request, the server's queue and work. */
+    this.lastDecideMs = null;
+    /** Called after each 10 Hz snapshot (the app records the live scenario there). */
+    this.onRecord = null;
+    this.overlapping = new Set();
+    this.stats = {
+      decisions: 0,
+      failures: 0,
+      fallbackTime: 0,
+      collisions: 0,
+      minGap: Infinity,
+      distance: 0,
+      time: 0,
+      mlAgents: 0,
+      decideMs: 0,
+    };
+    world.egoControl = (V) => this.control(V);
+    this.record();
+  }
+
+  /** To call after every world.step(dt). */
+  tick(dt) {
+    this.stats.time += dt;
+    this.stats.distance += this.world.ego.v * dt;
+    if (!this.following()) this.stats.fallbackTime += dt;
+    this.clock += dt;
+    while (this.clock >= STEP - 1e-9) {
+      this.clock -= STEP;
+      this.record();
+    }
+  }
+
+  /** Whether the ego is following a recent plan (and not the IDM). */
+  following() {
+    return this.plan !== null && this.world.t - this.plan.t0 <= this.staleAfter;
+  }
+
+  needsDecision() {
+    return !this.inFlight && this.world.t - this.lastRequest >= this.replanEvery - 1e-9;
+  }
+
+  /** Asks the server for a decision and starts following it. Resolves when it has arrived. */
+  async replan() {
+    if (this.inFlight) return;
+    this.inFlight = true;
+    const t0 = this.world.t;
+    this.lastRequest = t0;
+    const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const obs = this.observation();
+      const decision = await this.decide(obs);
+      this.lastObservation = obs;
+      this.plan = { t0, v: decision.plan.map((p) => p.v), decision };
+      this.stats.decisions++;
+      this.stats.mlAgents += decision.ml_agents ?? 0;
+      this.lastDecideMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
+      this.stats.decideMs += this.lastDecideMs;
+    } catch (err) {
+      this.stats.failures++;
+      this.lastError = err;
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  /** Acceleration of the ego: track the plan's speed 0.1 s ahead; null (IDM) without a plan. */
+  control(V) {
+    if (!this.following()) return null;
+    const k = (this.world.t - this.plan.t0) / STEP;
+    const target = sampleAt(this.plan.v, k + 1);
+    return Math.max(-6, Math.min(3, (target - V.v) / STEP));
+  }
+
+  /** One 10 Hz snapshot of everyone, and the collision bookkeeping. */
+  record() {
+    const w = this.world;
+    const seen = new Set();
+    const push = (id, entry) => {
+      let h = this.history.get(id);
+      if (!h) this.history.set(id, (h = Array(HISTORY).fill(null)));
+      h.push(entry);
+      if (h.length > HISTORY) h.shift();
+      seen.add(id);
+    };
+    for (const V of w.vehicles) push(V.id, [V.x, V.y, V.v * Math.cos(V.heading), V.v * Math.sin(V.heading), V.heading]);
+    for (const p of w.peds) {
+      push(PED_ID_OFFSET + p.id, [p.x, p.y, p.speed * Math.cos(p.heading), p.speed * Math.sin(p.heading), p.heading]);
+    }
+    for (const [id, h] of this.history) {
+      if (!seen.has(id)) {
+        h.push(null);
+        if (h.length > HISTORY) h.shift();
+      }
+    }
+
+    // Collisions of the ego with other vehicles (counted once per contact) and the closest gap.
+    const ego = w.ego;
+    for (const V of w.vehicles) {
+      if (V === ego) continue;
+      const d = Math.hypot(V.x - ego.x, V.y - ego.y);
+      this.stats.minGap = Math.min(this.stats.minGap, d);
+      if (d > 8) {
+        this.overlapping.delete(V.id);
+        continue;
+      }
+      const hit = boxesOverlap(ego, V);
+      if (hit && !this.overlapping.has(V.id)) this.stats.collisions++;
+      if (hit) this.overlapping.add(V.id);
+      else this.overlapping.delete(V.id);
+    }
+    if (this.onRecord) this.onRecord();
+  }
+
+  /** The observation for the server (see src/sandbox/live_decision.py). */
+  observation() {
+    const w = this.world;
+    const ego = w.ego;
+    const agents = [];
+    const vehicleById = new Map(w.vehicles.map((V) => [V.id, V]));
+    for (const [id, h] of this.history) {
+      if (id === ego.id) continue;
+      const cur = h[h.length - 1];
+      if (!cur || Math.hypot(cur[0] - ego.x, cur[1] - ego.y) > OBSERVATION_RADIUS) continue;
+      const V = vehicleById.get(id);
+      agents.push(
+        V
+          ? { id, type: 'VEHICLE', length: V.length, width: V.width, history: h.slice() }
+          : { id, type: 'PEDESTRIAN', length: 0.6, width: 0.6, history: h.slice() },
+      );
+    }
+    const path = [];
+    for (let s = 0; s <= PATH_LENGTH; s += 1) {
+      const p = w.pathPoint(ego, s);
+      path.push([p.x, p.y]);
+    }
+    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget).
+    // Never closer than the ego can still stop clear of it: otherwise every plan would count as a
+    // collision and the cheapest one would drive on (and the line would move with the ego).
+    const stop = w.egoStopTarget(ego);
+    const reachable = ego.length / 2 + STOP_CLEARANCE + (ego.v * ego.v) / (2 * MAX_DECEL);
+    const stopS = stop ? Math.max(stop.dist, reachable) : null;
+    return {
+      ego: { length: ego.length, width: ego.width, history: this.history.get(ego.id).slice() },
+      agents,
+      path,
+      max_speed: w.desiredSpeed(ego),
+      stop_s: stopS,
+      stop_reason: stop ? stop.reason : null,
+      source: this.source,
+    };
+  }
+
+  /** Summary of the run so far. */
+  summary() {
+    const s = this.stats;
+    return {
+      simulatedSeconds: +s.time.toFixed(1),
+      distanceM: +s.distance.toFixed(0),
+      meanSpeedKmh: +((s.distance / Math.max(s.time, 1e-9)) * 3.6).toFixed(1),
+      decisions: s.decisions,
+      failures: s.failures,
+      fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
+      collisions: s.collisions,
+      egoRedLightViolations: this.world.stats.egoRedLightViolations,
+      minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
+      meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,
+      meanDecisionMs: s.decisions ? Math.round(s.decideMs / s.decisions) : 0,
+    };
+  }
+}

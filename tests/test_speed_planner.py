@@ -208,6 +208,25 @@ def test_stopped_at_a_line_that_turns_green_the_vehicle_waits_and_then_goes():
     assert front[-1] > line  # and past it once it says go
 
 
+def test_green_crossing_remains_valid_when_signal_later_turns_red():
+    planner = SpeedPlanner()
+    _, steps = planner.config.time_grid(DT)
+    line = 5.0
+    red = np.arange(steps + 1) >= 5
+    plan = planner.plan(straight_path(), 0.0, 10.0, CAR, PredictedObstacles.empty(steps), DT,
+                        stops=[StopConstraint(line, red)])
+    assert plan.feasible
+    first_crossing = np.flatnonzero(plan.stations + CAR[0] / 2 > line)[0]
+    assert not red[first_crossing]
+    assert red[-1]
+
+
+def test_horizon_must_fit_the_decision_grid():
+    planner = SpeedPlanner(PlannerConfig(horizon=4.9))
+    with pytest.raises(ValueError, match="whole number of decision steps"):
+        planner.config.time_grid(DT)
+
+
 def test_plan_ends_slow_enough_to_stop_before_a_red_line():
     """The plan does not reach the line, but holding its speed the vehicle could no longer stop before it."""
     planner = SpeedPlanner()
@@ -435,6 +454,48 @@ def test_search_strategies_compare_as_expected():
     assert expanded["greedy"] <= expanded["astar"] <= expanded["uniform"]
 
 
+def test_breadth_and_depth_first_search_find_valid_plans():
+    """bfs and dfs ignore the costs: their plans are valid but never cheaper than A*'s; bfs expands the most."""
+    rng = np.random.default_rng(4)
+    planners = {name: SpeedPlanner(PlannerConfig(search=name)) for name in ("astar", "bfs", "dfs")}
+    steps = int(PlannerConfig().horizon / DT)
+    path = straight_path()
+    expanded = {name: 0 for name in planners}
+    for _ in range(8):
+        obstacles = obstacle_at(rng.uniform(15, 60), rng.uniform(-1, 1), steps, speed=rng.uniform(0, 6))
+        args = (path, 0.0, float(rng.uniform(2, 12)), CAR, obstacles, DT)
+        plans = {name: planner.plan(*args, speed_limit=12.0) for name, planner in planners.items()}
+        if not plans["astar"].feasible:
+            continue
+        for name in ("bfs", "dfs"):
+            plan = plans[name]
+            if not plan.feasible:
+                continue  # bfs may run out of its expansion budget
+            assert plan.cost >= plans["astar"].cost - 1e-9
+            hit = boxes_overlap(path.position(plan.stations), path.heading(plan.stations), CAR,
+                                obstacles.positions[0], obstacles.headings[0], CAR)
+            assert not hit.any()
+            assert plan.speeds.max() <= 12.0 + 1e-6
+        for name in planners:
+            expanded[name] += plans[name].expanded
+    assert expanded["astar"] <= expanded["bfs"]
+    assert expanded["dfs"] <= expanded["bfs"]
+
+
+def test_depth_first_search_reaches_the_horizon_quickly_on_a_free_road():
+    """With nothing in the way no state is a dead end: dfs goes straight down, one state per decision step."""
+    planner = SpeedPlanner(PlannerConfig(search="dfs"))
+    steps = int(planner.config.horizon / DT)
+    plan = planner.plan(straight_path(), 0.0, 5.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=10.0)
+    assert plan.feasible
+    assert plan.expanded == round(planner.config.horizon / planner.config.step)
+
+
+def test_unknown_search_strategy_is_refused():
+    with pytest.raises(ValueError):
+        PlannerConfig(search="random")
+
+
 # ----------------------------------------------------------------------------- evaluation rules
 def curve_scene(num_steps=120, radius=10.0, speed=4.0, follower_gap=7.0, red=False, crossing=False):
     """Ego driving round a right-hand bend with a vehicle following it at `follower_gap` metres along the bend."""
@@ -545,6 +606,7 @@ def test_location_groups_link_scenes_of_the_same_place_whatever_the_origin():
 
     here = scene_with("a", np.zeros(2), range(6))
     same_place = scene_with("b", np.array([1000.0, -250.0]), range(1, 7))  # another origin, five lanes in common
+    same_place.lanes = [Lane(lane.lane_id, lane.polyline[1:-1], lane.speed_limit) for lane in same_place.lanes]
     elsewhere = scene_with("c", np.zeros(2), [6, 7])
     groups = location_groups([here, same_place, elsewhere])
     assert groups["a"] == groups["b"] != groups["c"]

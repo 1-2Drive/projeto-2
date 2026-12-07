@@ -23,11 +23,17 @@ Soft constraints (costs, all non-negative):
   * being away from the reference path;
   * exceeding the desired speed (only possible when the limit drops ahead).
 
-Three search strategies share the same states, actions and costs, so they can be compared:
+Five search strategies share the same states, actions and costs, so they can be compared:
   "astar"    f = g + h. Every cost is non-negative and h is a lower bound of the progress
              cost still to pay, so the plan found is the cheapest of the discretised problem.
   "uniform"  f = g (uniform-cost search, i.e. Dijkstra). Same plan, more states expanded.
   "greedy"   f = h (greedy best-first). Fast, but the plan is not the cheapest in general.
+  "bfs"      breadth-first: states in the order they were generated (a queue), ignoring the
+             costs. Every plan has the same number of decision steps, so it expands the whole
+             reachable space layer by layer before reaching the horizon.
+  "dfs"      depth-first: the most recently generated state first (a stack), ignoring the
+             costs. It dives straight to the horizon and backtracks only at dead ends.
+The last three keep a closed set: a state is expanded at most once.
 """
 
 from __future__ import annotations
@@ -41,7 +47,9 @@ import numpy as np
 
 from src.planning.geometry import ReferencePath, boxes_overlap
 
-SEARCH_STRATEGIES = ("astar", "uniform", "greedy")
+SEARCH_STRATEGIES = ("astar", "uniform", "greedy", "bfs", "dfs")
+UNINFORMED = ("uniform", "bfs", "dfs")  # strategies that do not use the heuristic
+CLOSED_SET = ("greedy", "bfs", "dfs")  # strategies that expand each state at most once
 
 
 @dataclass
@@ -74,6 +82,16 @@ class PlannerConfig:
     def __post_init__(self):
         if self.search not in SEARCH_STRATEGIES:
             raise ValueError(f"search must be one of {SEARCH_STRATEGIES}")
+
+    def time_grid(self, dt: float) -> tuple[int, int]:
+        """Return observation steps per action and per planning horizon."""
+        if not np.isfinite([dt, self.step, self.horizon]).all() or min(dt, self.step, self.horizon) <= 0:
+            raise ValueError("dt, step and horizon must be positive and finite")
+        substeps = max(1, round(self.step / dt))
+        num_steps = round(self.horizon / dt)
+        if num_steps < substeps or num_steps % substeps:
+            raise ValueError("horizon must contain a whole number of decision steps at the scene's time resolution")
+        return substeps, num_steps
 
     def lateral_offsets(self) -> np.ndarray:
         """Lateral offsets of the grid, symmetric around the path (just [0] for a pure speed planner)."""
@@ -241,9 +259,8 @@ class SpeedPlanner:
         `corridor` limits the lateral offset to the road (None: only `max_lateral_offset` applies).
         """
         cfg = self.config
-        substeps = max(1, int(round(cfg.step / dt)))
-        num_layers = max(1, int(round(cfg.horizon / (substeps * dt))))
-        num_steps = num_layers * substeps
+        substeps, num_steps = cfg.time_grid(dt)
+        num_layers = num_steps // substeps
         step = substeps * dt
         if obstacles.active.shape[1] < num_steps + 1:
             raise ValueError("the obstacle prediction is shorter than the planning horizon")
@@ -297,12 +314,17 @@ class SpeedPlanner:
         def heuristic(layer: int, station_cells, speeds_now) -> np.ndarray:
             """Lower bound of the progress cost still to pay from each of the given states."""
             station_cells, speeds_now = np.atleast_1d(station_cells), np.atleast_1d(speeds_now).astype(float)
-            if cfg.search == "uniform":
+            if cfg.search in UNINFORMED:
                 return np.zeros(len(speeds_now))
             best_speed = speeds_now[:, None] + max_acceleration * mid_times[layer][None, :]
             return cfg.weight_progress * np.maximum(desired_ahead[station_cells][:, None] - best_speed, 0.0).sum(axis=1) * step
 
-        def priority(cost: float, estimate: float) -> float:
+        def priority(cost: float, estimate: float, order: int) -> float:
+            """Key of the priority queue. `order` counts the states generated so far."""
+            if cfg.search == "bfs":
+                return order  # first in, first out: a queue
+            if cfg.search == "dfs":
+                return -order  # last in, first out: a stack
             return estimate if cfg.search == "greedy" else cost + estimate
 
         def key(layer, station, speed, lane, action):
@@ -320,16 +342,21 @@ class SpeedPlanner:
             parents = {}
             closed = set()
             first_estimate = float(heuristic(0, 0, start_speed)[0])
-            queue = [(priority(0.0, first_estimate), next(counter), 0.0, 0, start_station, start_speed, start_acceleration, start_lane, start_key)]
+            order = next(counter)
+            queue = [(priority(0.0, first_estimate, order), order, 0.0, 0, start_station, start_speed, start_acceleration, start_lane, start_key)]
             expanded = 0
             goal = None
 
             while queue and expanded < cfg.max_expansions:
                 _, _, cost, layer, station, speed, previous_acc, lane, node = heapq.heappop(queue)
-                if cfg.search == "greedy":
+                if cfg.search in CLOSED_SET:
                     if node in closed:
                         continue
                     closed.add(node)
+                    if cfg.search != "greedy":
+                        # bfs and dfs ignore costs when ordering, but the plan they return must carry
+                        # the cost of the path stored in `parents`, which is the cheapest one seen.
+                        cost = best_cost[node]
                 elif cost > best_cost.get(node, np.inf):
                     continue  # a cheaper way to this state was found after it was queued
                 if layer == num_layers:
@@ -364,10 +391,11 @@ class SpeedPlanner:
                 allowed &= in_range[None, :]
                 # a vehicle cannot move sideways while standing still
                 allowed &= (lateral_moves[None, :] == 0) | (travelled[:, -1:] > 0.0)
+                front = station + travelled + half_length
+                previous_front = np.column_stack([np.full(len(accelerations), station + half_length), front[:, :-1]])
                 for stop in lines_ahead:
-                    # hard: the front bumper may not be past a stop line at a sub-step where its signal says stop
-                    past_line = station + travelled + half_length > stop.station  # (A, S)
-                    allowed &= ~(past_line & stop.must_stop[step_rows][None, :]).any(axis=1)[:, None]
+                    crossing = (previous_front <= stop.station) & (front > stop.station)
+                    allowed &= ~(crossing & stop.must_stop[step_rows]).any(axis=1)[:, None]
                 if layer + 1 == num_layers:
                     # hard: the plan may not end in a state from which a collision is unavoidable.
                     # Braking as hard as the actions allow, the vehicle must stop before anything
@@ -379,7 +407,8 @@ class SpeedPlanner:
                     for stop in lines_ahead:
                         # ...and with its front bumper not past a stop line that still says stop at that step.
                         if stop.must_stop[num_steps]:
-                            allowed &= (stopping_point + half_length <= stop.station)[:, None]
+                            passed = next_stations + half_length > stop.station
+                            allowed &= (passed | (stopping_point + half_length <= stop.station))[:, None]
                 lateral_rate = (offsets[safe_lanes] - offsets[lane]) / step
                 lateral_cost = (
                     cfg.weight_lateral_speed * lateral_rate**2 + cfg.weight_lateral_offset * ((offsets[safe_lanes] + offsets[lane]) / 2.0) ** 2
@@ -394,8 +423,9 @@ class SpeedPlanner:
                         best_cost[child] = new_cost
                         piece_offsets = offsets[lane] + (offsets[next_lane] - offsets[lane]) * fraction
                         parents[child] = (node, station + travelled[action], speeds[action], piece_offsets)
+                        order = next(counter)
                         heapq.heappush(queue, (
-                            priority(new_cost, float(estimates[action])), next(counter), new_cost, layer + 1,
+                            priority(new_cost, float(estimates[action]), order), order, new_cost, layer + 1,
                             next_station, next_speed, float(effective[action]), next_lane, child,
                         ))
 

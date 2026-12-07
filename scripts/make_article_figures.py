@@ -11,13 +11,13 @@ Figuras (PDF) escritas em --out:
   exemplo.pdf          um caso real: trajetória verdadeira, velocidade constante e floresta aleatória
 
 Uso:
-    python scripts/make_article_figures.py
-    python scripts/make_article_figures.py --csv data/processed/predict_to_plan_samples.csv --out artigo_final/figuras
+    python scripts/make_article_figures.py --csv CAMINHO_DAS_AMOSTRAS --out CAMINHO_DAS_FIGURAS
 """
 
 import argparse
+import hashlib
+import json
 import sys
-import warnings
 from pathlib import Path
 
 import matplotlib
@@ -212,7 +212,8 @@ def fig_example(df, oof, path):
     true5 = df[["future_dx_5s", "future_dy_5s"]].to_numpy()
     err_cv = np.hypot(*(oof["Velocidade constante"]["5s"] - true5).T)
     turning = df.maneuver_class.isin(["TURN_LEFT", "TURN_RIGHT"]).to_numpy() & np.isfinite(err_cv)
-    candidates = np.where(turning & (err_cv >= np.nanpercentile(err_cv[turning], 90)))[0]
+    eligible = turning if turning.any() else np.isfinite(err_cv)
+    candidates = np.where(eligible & (err_cv >= np.nanpercentile(err_cv[eligible], 90)))[0]
     i = candidates[np.argsort(err_cv[candidates])[len(candidates) // 2]]
     row = df.iloc[i]
     cos_h, sin_h = np.cos(row.agent_heading), np.sin(row.agent_heading)
@@ -250,14 +251,18 @@ def fig_example(df, oof, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--csv", default="data/processed/predict_to_plan_samples.csv")
-    parser.add_argument("--out", default="artigo_final/figuras")
+    parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--splits", type=int, default=5)
     args = parser.parse_args()
-    warnings.filterwarnings("ignore", message="Lead-vehicle columns are missing")
-
-    df = pd.read_csv(args.csv).reset_index(drop=True)
-    out = Path(args.out)
+    with args.csv.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        source.seek(0)
+        df = pd.read_csv(source, dtype={"scenario_id": "string"})
+    valid_5s = np.isfinite(df[["future_dx_5s", "future_dy_5s"]]).all(axis=1)
+    if not valid_5s.any():
+        parser.error("o CSV precisa de alvos válidos a 5 s para gerar a figura de exemplo")
+    out = args.out
     out.mkdir(parents=True, exist_ok=True)
     print(f"Amostras: {len(df)} | cenas: {df.scenario_id.nunique()} | com alvo a 5 s: {df.future_dx_5s.notna().sum()}")
 
@@ -285,6 +290,17 @@ def main():
     scenario, step, maneuver, errors = fig_example(df, oof, out / "exemplo.pdf")
     print(f"\nExemplo: cena {scenario}, instante {step}, manobra {maneuver}; erro a 5 s: "
           + ", ".join(f"{k} {v:.1f} m" for k, v in errors.items()))
+    manifest = {
+        "csv": str(args.csv.resolve()),
+        "sha256": digest,
+        "amostras": len(df),
+        "cenarios": int(df.scenario_id.nunique()),
+        "alvos_5s_finitos": int(valid_5s.sum()),
+        "particoes_por_cenario": args.splits,
+        "modelos": {label: factory().name for label, factory, *_ in MODELS},
+        "variaveis_veiculo_da_frente": all(c in df for c in ("lead_gap", "lead_speed", "lead_closing_speed")),
+    }
+    (out / "manifesto.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"\nFiguras em {out}/")
 
 

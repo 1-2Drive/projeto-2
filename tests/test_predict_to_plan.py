@@ -9,8 +9,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.model_selection import GroupKFold, RandomizedSearchCV
+from waymo_open_dataset.protos.scenario_pb2 import Scenario
 
 from scripts.run_predict_to_plan import load_benchmark_splits
+from scripts.refresh_5s_targets import observed_targets
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.trajectory_predictor import (
     ConstantAccelerationPredictor,
@@ -93,6 +95,26 @@ def mock_trajectory_df():
     )
 
     return pd.DataFrame(data)
+
+
+def test_extractor_keeps_required_horizons_when_future_window_is_shorter():
+    scenario = Scenario(scenario_id="test", sdc_track_index=0)
+    scenario.timestamps_seconds.extend(np.arange(32) * 0.2)
+    for track_id, offset in enumerate((0.0, 10.0)):
+        track = scenario.tracks.add(id=track_id, object_type=1)
+        for step in range(32):
+            track.states.add(valid=True, center_x=offset + step * 0.4, velocity_x=2.0, length=4.0)
+    extractor = SequenceExtractor(history_steps=5, future_steps=10, sample_period=0.2)
+    samples = extractor.extract_from_scenario(scenario)
+    assert samples
+    assert samples[0].future_dx_1s == pytest.approx(2.0)
+    assert samples[0].future_dx_3s == pytest.approx(6.0)
+    assert samples[0].future_dx_5s == pytest.approx(10.0)
+
+    requests = {(1, 5): (12.0, 0.0), (1, 10): (14.0, 0.0)}
+    labels = dict(observed_targets(scenario, requests))
+    assert labels[(1, 5)] == pytest.approx((10.0, 0.0, 10.0, 0.0))
+    assert np.isnan(labels[(1, 10)]).all()
 
 
 def test_constant_velocity_predictor(mock_trajectory_df):
@@ -487,3 +509,198 @@ def test_traffic_light_and_pedestrian_features(mock_trajectory_df):
 
 
 
+
+
+# --- Per-scene planning (src/planning/benchmark_planning.py) -----------------------------
+
+from src.planning.benchmark_planning import (  # noqa: E402
+    PLAN_MODES,
+    PREDICTION_SOURCES,
+    UI_PLAN_MODES,
+    build_ego_path,
+    build_obstacle_predictions,
+    make_planners,
+    plan_scene,
+    select_critical_scenes,
+)
+
+
+@pytest.fixture
+def one_scene(mock_trajectory_df):
+    """All obstacles of one (scenario_id, current_time_step) group, ego in front of them."""
+    scene = mock_trajectory_df[mock_trajectory_df["scenario_id"] == "scen_0"].copy()
+    scene["ego_x"], scene["ego_y"], scene["ego_heading"], scene["ego_speed"] = 0.0, 0.0, 0.0, 8.0
+    return scene
+
+
+def test_build_ego_path_is_a_straight_line_along_the_heading():
+    row = pd.Series({"ego_x": 10.0, "ego_y": -5.0, "ego_heading": np.pi / 2})
+    path = build_ego_path(row, length=60.0, n=61)
+    assert path.shape == (61, 2)
+    np.testing.assert_allclose(path[0], [10.0, -5.0])
+    np.testing.assert_allclose(path[-1], [10.0, 55.0], atol=1e-9)
+
+
+def test_build_obstacle_predictions_sources(one_scene):
+    predictions, headings = build_obstacle_predictions(one_scene)
+    assert set(predictions) == set(PREDICTION_SOURCES)
+    assert set(headings) == set(one_scene["track_id"].astype(int))
+
+    for _, row in one_scene.iterrows():
+        tid = int(row["track_id"])
+        x0, y0 = row["agent_x"], row["agent_y"]
+        for source in PREDICTION_SOURCES:
+            assert len(predictions[source][tid]) == 31
+
+        # reactive: the obstacle does not move
+        assert all(p == (x0, y0) for p in predictions["reactive"][tid])
+        # cv: straight line at the current velocity
+        cv = np.array(predictions["cv"][tid])
+        k = np.arange(31)
+        np.testing.assert_allclose(cv[:, 0], x0 + row["agent_vx"] * 0.1 * k)
+        np.testing.assert_allclose(cv[:, 1], y0 + row["agent_vy"] * 0.1 * k)
+        # oracle: passes through the recorded positions at +1 s and +3 s
+        oracle = predictions["oracle"][tid]
+        np.testing.assert_allclose(oracle[10], (x0 + row["future_dx_1s"], y0 + row["future_dy_1s"]))
+        np.testing.assert_allclose(oracle[30], (x0 + row["future_dx_3s"], y0 + row["future_dy_3s"]))
+        # without a model, ml falls back to constant velocity
+        assert predictions["ml"][tid] == predictions["cv"][tid]
+
+
+def test_ml_prediction_of_a_scene_matches_one_row_at_a_time(mock_trajectory_df, one_scene):
+    model = MLTrajectoryPredictor(model_type="gradient_boosting", max_iter=20, max_depth=3)
+    model.fit(mock_trajectory_df)
+    predictions, _ = build_obstacle_predictions(one_scene, model)
+    for _, row in one_scene.iterrows():
+        single = model.predict_displacements(pd.DataFrame([row]))
+        ml = predictions["ml"][int(row["track_id"])]
+        np.testing.assert_allclose(ml[10], (row["agent_x"] + single["1s"][0, 0], row["agent_y"] + single["1s"][0, 1]))
+        np.testing.assert_allclose(ml[30], (row["agent_x"] + single["3s"][0, 0], row["agent_y"] + single["3s"][0, 1]))
+
+
+def test_select_critical_scenes_keeps_scenes_with_an_obstacle_ahead(mock_trajectory_df):
+    df = mock_trajectory_df.copy()
+    df["distance_to_ego"], df["rel_y"], df["rel_x"] = 40.0, 0.0, 10.0  # nothing close
+    df.loc[df["scenario_id"] == "scen_3", "distance_to_ego"] = 10.0  # one scene with an obstacle ahead
+    scenes = select_critical_scenes(df)
+    assert [s["scenario_id"].iloc[0] for s in scenes] == ["scen_3"]
+
+
+def test_plan_scene_runs_every_mode(one_scene):
+    results = plan_scene(make_planners(), one_scene)
+    assert list(results) == [m.name for m in PLAN_MODES]
+    for mode in PLAN_MODES:
+        res = results[mode.name]
+        assert len(res.trajectory_s) == 31
+        if mode.mode_id == "ml_2d":
+            assert len(res.trajectory_d) == len(res.trajectory_s)  # one lateral offset per step
+        else:
+            assert all(d == 0.0 for d in res.trajectory_d)  # 1D modes never leave the path
+            assert res.max_lateral_displacement == 0.0
+
+
+def test_plan_scene_with_a_subset_of_modes(one_scene):
+    results = plan_scene(make_planners(), one_scene, modes=UI_PLAN_MODES)
+    assert [m.mode_id for m in UI_PLAN_MODES] == ["reactive", "cv", "ml", "ml_2d", "oracle"]
+    assert list(results) == [m.name for m in UI_PLAN_MODES]
+
+
+# --- Uncertainty cone (QuantileTrajectoryPredictor) -------------------------------------
+
+from src.models.trajectory_predictor import QuantileTrajectoryPredictor, interval_coverage  # noqa: E402
+
+
+def _noisy_samples(n, seed):
+    """Synthetic obstacles whose future is constant velocity plus Gaussian noise (sd 0.6 m at 1 s, 1.5 m at 3 s)."""
+    rng = np.random.default_rng(seed)
+    heading = rng.uniform(-np.pi, np.pi, n)
+    speed = rng.uniform(2, 15, n)
+    vx, vy = speed * np.cos(heading), speed * np.sin(heading)
+    df = pd.DataFrame({
+        "scenario_id": [f"s{i // 20}" for i in range(n)],
+        "agent_heading": heading, "agent_vx": vx, "agent_vy": vy, "agent_speed": speed,
+        "agent_accel_est": rng.normal(0, 1, n), "yaw_rate_1s": rng.normal(0, 0.05, n),
+        "past_dx_1s": vx + rng.normal(0, 0.2, n), "past_dy_1s": vy + rng.normal(0, 0.2, n),
+        "past_speed_mean": speed, "lead_gap": rng.uniform(5, 100, n), "lead_speed": rng.uniform(0, 15, n),
+        "lead_closing_speed": rng.normal(0, 2, n), "rel_x": rng.uniform(-30, 30, n), "rel_y": rng.uniform(-10, 10, n),
+        "rel_vx": rng.normal(0, 2, n), "rel_vy": rng.normal(0, 1, n), "rel_heading": rng.normal(0, 0.3, n),
+        "distance_to_ego": rng.uniform(2, 50, n), "closing_speed": rng.normal(0, 2, n), "ttc": rng.uniform(1, 50, n),
+        "azimuth_angle": rng.uniform(-np.pi, np.pi, n), "ego_speed": rng.uniform(0, 15, n),
+    })
+    for horizon, sd in ((1, 0.6), (3, 1.5), (5, 2.5)):
+        df[f"future_dx_{horizon}s"] = vx * horizon + rng.normal(0, sd, n)
+        df[f"future_dy_{horizon}s"] = vy * horizon + rng.normal(0, sd, n)
+    return df
+
+
+def test_quantile_predictor_bounds_are_ordered():
+    train = _noisy_samples(600, seed=1)
+    model = QuantileTrajectoryPredictor(max_iter=30, max_depth=3).fit(train)
+    intervals = model.predict_intervals(_noisy_samples(200, seed=2))
+    assert set(intervals) == {"1s", "3s"}
+    for horizon in intervals.values():
+        for lo, hi in horizon.values():
+            assert lo.shape == (200,)
+            assert np.all(lo <= hi)
+
+
+def test_quantile_predictor_covers_about_80_percent():
+    model = QuantileTrajectoryPredictor(max_iter=60, max_depth=3, learning_rate=0.1).fit(_noisy_samples(3000, seed=3))
+    coverage = interval_coverage(model, _noisy_samples(1500, seed=4))
+    assert list(coverage["horizon_s"]) == [1, 3]
+    for col in ("coverage_fwd", "coverage_lat"):
+        assert coverage[col].between(0.72, 0.88).all(), coverage
+    # both axes at once: about 0.8 * 0.8 when the two errors are independent
+    assert coverage["coverage_both"].between(0.55, 0.75).all(), coverage
+    # the 3 s interval is wider than the 1 s one
+    iv = model.predict_intervals(_noisy_samples(100, seed=5))
+    width_1 = np.mean(iv["1s"]["fwd"][1] - iv["1s"]["fwd"][0])
+    width_3 = np.mean(iv["3s"]["fwd"][1] - iv["3s"]["fwd"][0])
+    assert width_3 > width_1
+
+
+def test_quantile_predictor_rejects_bad_quantiles():
+    with pytest.raises(ValueError):
+        QuantileTrajectoryPredictor(quantiles=(0.9, 0.1))
+
+
+def test_conformal_calibration_restores_coverage_of_an_overfitted_model():
+    # Deep trees with small leaves on few samples: the raw intervals are too narrow.
+    model = QuantileTrajectoryPredictor(max_iter=150, max_depth=8, min_samples_leaf=3, learning_rate=0.2)
+    model.fit(_noisy_samples(600, seed=6))
+    test = _noisy_samples(2000, seed=8)
+    raw = interval_coverage(model, test, calibrated=False)
+    model.calibrate(_noisy_samples(1500, seed=7))
+    calibrated = interval_coverage(model, test)
+    assert (raw["coverage_fwd"] < 0.75).all(), raw
+    for col in ("coverage_fwd", "coverage_lat"):
+        assert calibrated[col].between(0.76, 0.86).all(), calibrated
+    assert set(model.margins) == {(1, 0), (1, 1), (3, 0), (3, 1)}
+    # predict_intervals(calibrated=False) ignores the margins
+    raw_again = interval_coverage(model, test, calibrated=False)
+    pd.testing.assert_frame_equal(raw, raw_again)
+
+
+def test_coarse_state_grid_hides_braking_and_a_finer_one_stops_in_time():
+    """The benchmark's 0.5 m/s grid cannot accumulate braking; 0.1 m/s can (sandbox setting)."""
+    path = np.column_stack([np.arange(61, dtype=float), np.zeros(61)])
+    stop = {1: [(30.0, 0.0)] * 31}  # stopped obstacle 30 m ahead, ego at 10 m/s
+    coarse = AStarTrajectoryPlanner(horizon_steps=30, dt=0.1, max_speed=12.5)
+    s, v, _ = coarse.plan_trajectory(10.0, path, stop)
+    assert min(v) >= 9.7 - 1e-9  # it never slows below 9.7 m/s, and runs into the obstacle
+    fine = AStarTrajectoryPlanner(horizon_steps=30, dt=0.1, max_speed=12.5, max_expansions=20000, state_resolution=(0.5, 0.1))
+    s, v, _ = fine.plan_trajectory(10.0, path, stop)
+    assert max(s) < 30 - 3.5  # keeps the 3.5 m clearance
+    assert v[-1] < 8.0
+
+
+def test_benchmark_planner_keeps_the_initial_speed_and_the_sandbox_settings_drive():
+    """Without a speed term the cheapest plan never accelerates; w_speed + terminal_braking drive and stop."""
+    path = np.column_stack([np.arange(61, dtype=float), np.zeros(61)])
+    bench = AStarTrajectoryPlanner(horizon_steps=30, dt=0.1, max_speed=12.0)
+    assert bench.plan_trajectory(0.0, path, {})[1][-1] == 0.0  # a stopped ego never starts
+    sandbox = dict(horizon_steps=30, dt=0.1, max_speed=12.0, max_expansions=20000, state_resolution=(0.5, 0.1), w_speed=0.3, terminal_braking=True)
+    s, v, _ = AStarTrajectoryPlanner(**sandbox).plan_trajectory(0.0, path, {})
+    assert v[-1] > 4.0  # starts from rest
+    s, v, _ = AStarTrajectoryPlanner(**sandbox).plan_trajectory(10.0, path, {1: [(30.0, 0.0)] * 31})
+    assert s[-1] + v[-1] ** 2 / (2 * 3.0) <= 30 - 3.5 + 1e-6  # can still stop before the red light

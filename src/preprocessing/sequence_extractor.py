@@ -44,7 +44,7 @@ class TrajectorySample:
     lead_gap: float
     lead_speed: float
     lead_closing_speed: float
-    # Environmental interaction context (Traffic lights, Pedestrians, Crosswalks)
+    # Environment ahead of the agent (100 m / 0 when nothing is there)
     traffic_light_dist: float
     is_red_light_ahead: float
     nearest_pedestrian_dist: float
@@ -79,17 +79,14 @@ class SequenceExtractor:
     LEAD_HALF_WIDTH = 1.8      # metres to each side (about half a lane)
     LEAD_NONE_GAP = 100.0      # gap reported when nobody is ahead
 
-    # Traffic light search corridor ahead
+    # Environment corridors ahead of the agent (metres)
     TRAFFIC_LIGHT_MAX_DISTANCE = 80.0
     TRAFFIC_LIGHT_HALF_WIDTH = 4.5
-
-    # Pedestrian corridor ahead
     PEDESTRIAN_MAX_DISTANCE = 40.0
     PEDESTRIAN_HALF_WIDTH = 3.5
-
-    # Crosswalk search corridor ahead
     CROSSWALK_MAX_DISTANCE = 60.0
     CROSSWALK_HALF_WIDTH = 5.0
+    RED_STATES = (1, 4, 7)     # ARROW_STOP, STOP, FLASHING_STOP
 
     def __init__(
         self,
@@ -98,7 +95,7 @@ class SequenceExtractor:
         max_distance_to_ego: float = 60.0,
         min_agent_speed: float = 0.5,
         step_stride: int = 5,
-        target_object_types: Tuple[int, ...] = (1,),
+        sample_period: float = 0.1,
     ):
         """
         Args:
@@ -107,14 +104,18 @@ class SequenceExtractor:
             max_distance_to_ego: Radius in meters around SDC to consider obstacles.
             min_agent_speed: Threshold in m/s to filter out stationary/parked vehicles.
             step_stride: Stride between sampled time steps to avoid excessive temporal redundancy.
-            target_object_types: Tuple of Waymo object types to extract (1=Vehicle, 2=Pedestrian).
+            sample_period: Seconds per observation step.
         """
+        if history_steps < 1 or step_stride < 1 or future_steps < 1:
+            raise ValueError("history_steps, future_steps and step_stride must be positive")
+        if not np.isfinite(sample_period) or not 0 < sample_period <= 1:
+            raise ValueError("sample_period must be positive and at most one second")
+        self.horizon_offsets = tuple(round(horizon / sample_period) for horizon in (1, 3, 5))
         self.history_steps = history_steps
-        self.future_steps = future_steps
+        self.future_steps = max(future_steps, self.horizon_offsets[1])
         self.max_distance_to_ego = max_distance_to_ego
         self.min_agent_speed = min_agent_speed
         self.step_stride = step_stride
-        self.target_object_types = target_object_types
 
     def extract_from_scenario(self, scenario) -> List[TrajectorySample]:
         """
@@ -135,282 +136,276 @@ class SequenceExtractor:
         if num_steps < min_required_steps:
             return samples
 
-        # Pre-extract crosswalk polygon centroids from map features
-        crosswalk_centroids = []
-        for mf in getattr(scenario, "map_features", []):
-            if mf.HasField("crosswalk") and mf.crosswalk.polygon:
-                pts = [[p.x, p.y] for p in mf.crosswalk.polygon]
-                if pts:
-                    cx = sum(p[0] for p in pts) / len(pts)
-                    cy = sum(p[1] for p in pts) / len(pts)
-                    crosswalk_centroids.append([cx, cy])
-        cw_xy = np.array(crosswalk_centroids) if crosswalk_centroids else np.empty((0, 2))
-
         # Loop through valid observation timestamps
         for t_curr in range(self.history_steps, num_steps - self.future_steps, self.step_stride):
-            sdc_state = sdc_states[t_curr]
-            if not sdc_state.valid:
-                continue
-
-            ego_x = sdc_state.center_x
-            ego_y = sdc_state.center_y
-            ego_heading = sdc_state.heading
-            ego_vx = sdc_state.velocity_x
-            ego_vy = sdc_state.velocity_y
-            ego_speed = float(np.hypot(ego_vx, ego_vy))
-
-            # Snapshot of every vehicle and cyclist observed at this instant (ego included).
-            # Used to find who is driving directly ahead of each agent.
-            snap = [
-                (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
-                if tr.object_type in (1, 3) and tr.states[t_curr].valid
-            ]
-            snap_idx = np.array([i for i, _ in snap])
-            snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
-            snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
-            snap_len = np.array([st.length for _, st in snap])
-
-            # Extract traffic light stop points (states: 1=ARROW_STOP, 4=STOP, 7=FLASHING_STOP)
-            red_stop_pts = []
-            if hasattr(scenario, "dynamic_map_states") and t_curr < len(scenario.dynamic_map_states):
-                dms = scenario.dynamic_map_states[t_curr]
-                for ls in dms.lane_states:
-                    if ls.state in (1, 4, 7) and (ls.stop_point.x != 0.0 or ls.stop_point.y != 0.0):
-                        red_stop_pts.append([ls.stop_point.x, ls.stop_point.y])
-            red_stop_xy = np.array(red_stop_pts) if red_stop_pts else np.empty((0, 2))
-
-            # Snapshot of pedestrians observed at this instant (object_type == 2)
-            ped_snap = [
-                (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
-                if tr.object_type == 2 and t_curr < len(tr.states) and tr.states[t_curr].valid
-            ]
-            ped_xy = np.array([[st.center_x, st.center_y] for _, st in ped_snap]) if ped_snap else np.empty((0, 2))
-            ped_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in ped_snap]) if ped_snap else np.empty((0, 2))
-
-            # Iterate over all non-SDC tracks (vehicles or configured target object types)
-            for idx, track in enumerate(tracks):
-                if idx == sdc_index:
-                    continue
-                if track.object_type not in self.target_object_types:
-                    continue
-
-                states = list(track.states)
-                curr_st = states[t_curr]
-                if not curr_st.valid:
-                    continue
-
-                # Distance check to SDC
-                dx = curr_st.center_x - ego_x
-                dy = curr_st.center_y - ego_y
-                dist = float(np.hypot(dx, dy))
-                if dist > self.max_distance_to_ego or dist < 1.0:
-                    continue
-
-                agent_vx = curr_st.velocity_x
-                agent_vy = curr_st.velocity_y
-                agent_speed = float(np.hypot(agent_vx, agent_vy))
-                speed_thresh = 0.2 if track.object_type == 2 else self.min_agent_speed
-                if agent_speed < speed_thresh:
-                    continue
-
-                # Check if history is valid
-                past_valid = all(states[t_curr - k].valid for k in range(1, self.history_steps + 1))
-                if not past_valid:
-                    continue
-
-                # Check future validity (at least at 1s, 3s)
-                t_1s = t_curr + 10
-                t_3s = t_curr + 30
-                t_5s = t_curr + 50
-
-                if not (states[t_1s].valid and states[t_3s].valid):
-                    continue
-
-                # Compute past motion features
-                past_st = states[t_curr - self.history_steps]
-                past_dx = curr_st.center_x - past_st.center_x
-                past_dy = curr_st.center_y - past_st.center_y
-                past_speeds = [
-                    np.hypot(states[t_curr - k].velocity_x, states[t_curr - k].velocity_y)
-                    for k in range(self.history_steps)
-                ]
-                past_speed_mean = float(np.mean(past_speeds))
-                past_heading_change = float(curr_st.heading - past_st.heading)
-                # Normalize angle to [-pi, pi]
-                past_heading_change = (past_heading_change + np.pi) % (2 * np.pi) - np.pi
-
-                # Ego-relative transforms
-                cos_ego = np.cos(ego_heading)
-                sin_ego = np.sin(ego_heading)
-                rel_x = cos_ego * dx + sin_ego * dy
-                rel_y = -sin_ego * dx + cos_ego * dy
-
-                dvx = agent_vx - ego_vx
-                dvy = agent_vy - ego_vy
-                rel_vx = cos_ego * dvx + sin_ego * dvy
-                rel_vy = -sin_ego * dvx + cos_ego * dvy
-
-                rel_heading = (curr_st.heading - ego_heading + np.pi) % (2 * np.pi) - np.pi
-
-                # Global future displacements
-                fut_dx_1s = states[t_1s].center_x - curr_st.center_x
-                fut_dy_1s = states[t_1s].center_y - curr_st.center_y
-                fut_dx_3s = states[t_3s].center_x - curr_st.center_x
-                fut_dy_3s = states[t_3s].center_y - curr_st.center_y
-
-                # The 5s target only exists when the agent is really observed 5s later.
-                # Otherwise it is left empty (NaN): no extrapolation and no shorter horizon.
-                if t_5s < num_steps and states[t_5s].valid:
-                    fut_dx_5s = states[t_5s].center_x - curr_st.center_x
-                    fut_dy_5s = states[t_5s].center_y - curr_st.center_y
-                else:
-                    fut_dx_5s = float("nan")
-                    fut_dy_5s = float("nan")
-
-                # Agent-relative future displacements (rotated into agent's heading)
-                cos_ag = np.cos(curr_st.heading)
-                sin_ag = np.sin(curr_st.heading)
-
-                # Road user directly ahead of this agent (in the agent's own frame)
-                d_xy = snap_xy - np.array([curr_st.center_x, curr_st.center_y])
-                lon = cos_ag * d_xy[:, 0] + sin_ag * d_xy[:, 1]
-                lat = -sin_ag * d_xy[:, 0] + cos_ag * d_xy[:, 1]
-                ahead = (
-                    (snap_idx != idx)
-                    & (lon > 1.0)
-                    & (lon < self.LEAD_MAX_DISTANCE)
-                    & (np.abs(lat) < self.LEAD_HALF_WIDTH)
-                )
-                agent_v_lon = cos_ag * agent_vx + sin_ag * agent_vy
-                if ahead.any():
-                    j = int(np.argmin(np.where(ahead, lon, np.inf)))
-                    lead_gap = float(max(lon[j] - 0.5 * (curr_st.length + snap_len[j]), 0.0))
-                    lead_speed = float(cos_ag * snap_vel[j, 0] + sin_ag * snap_vel[j, 1])
-                    lead_closing_speed = float(agent_v_lon - lead_speed)
-                else:
-                    lead_gap = self.LEAD_NONE_GAP
-                    lead_speed = float(agent_v_lon)
-                    lead_closing_speed = 0.0
-
-                fut_ag_dx_1s = cos_ag * fut_dx_1s + sin_ag * fut_dy_1s
-                fut_ag_dy_1s = -sin_ag * fut_dx_1s + cos_ag * fut_dy_1s
-                fut_ag_dx_3s = cos_ag * fut_dx_3s + sin_ag * fut_dy_3s
-                fut_ag_dy_3s = -sin_ag * fut_dx_3s + cos_ag * fut_dy_3s
-                fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
-                fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
-
-                # 1. Traffic light stop line ahead in vehicle corridor
-                if len(red_stop_xy) > 0:
-                    d_stop = red_stop_xy - np.array([curr_st.center_x, curr_st.center_y])
-                    lon_stop = cos_ag * d_stop[:, 0] + sin_ag * d_stop[:, 1]
-                    lat_stop = -sin_ag * d_stop[:, 0] + cos_ag * d_stop[:, 1]
-                    ahead_stop = (
-                        (lon_stop > 1.0)
-                        & (lon_stop < self.TRAFFIC_LIGHT_MAX_DISTANCE)
-                        & (np.abs(lat_stop) < self.TRAFFIC_LIGHT_HALF_WIDTH)
-                    )
-                    if ahead_stop.any():
-                        traffic_light_dist = float(np.min(lon_stop[ahead_stop]))
-                        is_red_light_ahead = 1.0
-                    else:
-                        traffic_light_dist = self.LEAD_NONE_GAP
-                        is_red_light_ahead = 0.0
-                else:
-                    traffic_light_dist = self.LEAD_NONE_GAP
-                    is_red_light_ahead = 0.0
-
-                # 2. Pedestrian proximity and crossing ahead in vehicle corridor
-                if len(ped_xy) > 0:
-                    d_peds = ped_xy - np.array([curr_st.center_x, curr_st.center_y])
-                    nearest_pedestrian_dist = float(np.min(np.hypot(d_peds[:, 0], d_peds[:, 1])))
-
-                    lon_ped = cos_ag * d_peds[:, 0] + sin_ag * d_peds[:, 1]
-                    lat_ped = -sin_ag * d_peds[:, 0] + cos_ag * d_peds[:, 1]
-                    ahead_ped = (
-                        (lon_ped > 0.5)
-                        & (lon_ped < self.PEDESTRIAN_MAX_DISTANCE)
-                        & (np.abs(lat_ped) < self.PEDESTRIAN_HALF_WIDTH)
-                    )
-                    if ahead_ped.any():
-                        pedestrian_ahead_dist = float(np.min(lon_ped[ahead_ped]))
-                        k = int(np.argmin(np.where(ahead_ped, lon_ped, np.inf)))
-                        v_lat_ped = -sin_ag * ped_vel[k, 0] + cos_ag * ped_vel[k, 1]
-                        pedestrian_crossing = 1.0 if abs(v_lat_ped) > 0.2 or abs(lat_ped[k]) < 2.0 else 0.0
-                    else:
-                        pedestrian_ahead_dist = self.LEAD_NONE_GAP
-                        pedestrian_crossing = 0.0
-                else:
-                    nearest_pedestrian_dist = self.LEAD_NONE_GAP
-                    pedestrian_ahead_dist = self.LEAD_NONE_GAP
-                    pedestrian_crossing = 0.0
-
-                # 3. Crosswalk distance ahead in corridor
-                if len(cw_xy) > 0:
-                    d_cw = cw_xy - np.array([curr_st.center_x, curr_st.center_y])
-                    lon_cw = cos_ag * d_cw[:, 0] + sin_ag * d_cw[:, 1]
-                    lat_cw = -sin_ag * d_cw[:, 0] + cos_ag * d_cw[:, 1]
-                    ahead_cw = (
-                        (lon_cw > 1.0)
-                        & (lon_cw < self.CROSSWALK_MAX_DISTANCE)
-                        & (np.abs(lat_cw) < self.CROSSWALK_HALF_WIDTH)
-                    )
-                    if ahead_cw.any():
-                        dist_to_crosswalk = float(np.min(lon_cw[ahead_cw]))
-                    else:
-                        dist_to_crosswalk = self.LEAD_NONE_GAP
-                else:
-                    dist_to_crosswalk = self.LEAD_NONE_GAP
-
-                sample = TrajectorySample(
-                    scenario_id=scenario.scenario_id,
-                    track_id=track.id,
-                    object_type=track.object_type,
-                    current_time_step=t_curr,
-                    ego_x=ego_x,
-                    ego_y=ego_y,
-                    ego_speed=ego_speed,
-                    ego_heading=ego_heading,
-                    agent_x=curr_st.center_x,
-                    agent_y=curr_st.center_y,
-                    agent_vx=agent_vx,
-                    agent_vy=agent_vy,
-                    agent_speed=agent_speed,
-                    agent_heading=curr_st.heading,
-                    rel_x=rel_x,
-                    rel_y=rel_y,
-                    rel_vx=rel_vx,
-                    rel_vy=rel_vy,
-                    rel_heading=rel_heading,
-                    distance_to_ego=dist,
-                    past_dx_1s=past_dx,
-                    past_dy_1s=past_dy,
-                    past_speed_mean=past_speed_mean,
-                    past_heading_change=past_heading_change,
-                    lead_gap=lead_gap,
-                    lead_speed=lead_speed,
-                    lead_closing_speed=lead_closing_speed,
-                    traffic_light_dist=traffic_light_dist,
-                    is_red_light_ahead=is_red_light_ahead,
-                    nearest_pedestrian_dist=nearest_pedestrian_dist,
-                    pedestrian_ahead_dist=pedestrian_ahead_dist,
-                    pedestrian_crossing=pedestrian_crossing,
-                    dist_to_crosswalk=dist_to_crosswalk,
-                    future_dx_1s=fut_dx_1s,
-                    future_dy_1s=fut_dy_1s,
-                    future_dx_3s=fut_dx_3s,
-                    future_dy_3s=fut_dy_3s,
-                    future_dx_5s=fut_dx_5s,
-                    future_dy_5s=fut_dy_5s,
-                    future_agent_dx_1s=fut_ag_dx_1s,
-                    future_agent_dy_1s=fut_ag_dy_1s,
-                    future_agent_dx_3s=fut_ag_dx_3s,
-                    future_agent_dy_3s=fut_ag_dy_3s,
-                    future_agent_dx_5s=fut_ag_dx_5s,
-                    future_agent_dy_5s=fut_ag_dy_5s,
-                )
-                samples.append(sample)
+            samples.extend(self.samples_at(scenario, t_curr))
 
         return samples
+
+    def samples_at(self, scenario, t_curr: int, require_future: bool = True) -> List[TrajectorySample]:
+        """
+        Samples of every vehicle around the SDC at one time step.
+        With require_future=False (live inference, where the future is unknown) agents without
+        a recorded future are kept and their future targets are NaN; the features are the same.
+        """
+        samples: List[TrajectorySample] = []
+        sdc_index = scenario.sdc_track_index
+        tracks = scenario.tracks
+        sdc_states = list(tracks[sdc_index].states)
+        num_steps = len(sdc_states)
+
+        sdc_state = sdc_states[t_curr]
+        if not sdc_state.valid:
+            return samples
+
+        ego_x = sdc_state.center_x
+        ego_y = sdc_state.center_y
+        ego_heading = sdc_state.heading
+        ego_vx = sdc_state.velocity_x
+        ego_vy = sdc_state.velocity_y
+        ego_speed = float(np.hypot(ego_vx, ego_vy))
+
+        # Snapshot of every vehicle and cyclist observed at this instant (ego included).
+        # Used to find who is driving directly ahead of each agent.
+        snap = [
+            (i, tr.states[t_curr]) for i, tr in enumerate(tracks)
+            if tr.object_type in (1, 3) and t_curr < len(tr.states) and tr.states[t_curr].valid
+        ]
+        snap_idx = np.array([i for i, _ in snap])
+        snap_xy = np.array([[st.center_x, st.center_y] for _, st in snap])
+        snap_vel = np.array([[st.velocity_x, st.velocity_y] for _, st in snap])
+        snap_len = np.array([st.length for _, st in snap])
+
+        red_stop_xy, ped_xy, ped_vel, cw_xy = self._environment(scenario, t_curr)
+
+        # Iterate over all non-SDC tracks (focusing on vehicles: object_type == 1)
+        for idx, track in enumerate(tracks):
+            if idx == sdc_index:
+                continue
+            # object_type 1 = TYPE_VEHICLE
+            if track.object_type != 1:
+                continue
+
+            states = list(track.states)
+            t_1s, t_3s, t_5s = (t_curr + steps for steps in self.horizon_offsets)
+            if require_future and t_3s >= len(states):
+                continue
+            curr_st = states[t_curr]
+            if not curr_st.valid:
+                continue
+
+            # Distance check to SDC
+            dx = curr_st.center_x - ego_x
+            dy = curr_st.center_y - ego_y
+            dist = float(np.hypot(dx, dy))
+            if dist > self.max_distance_to_ego or dist < 1.0:
+                continue
+
+            agent_vx = curr_st.velocity_x
+            agent_vy = curr_st.velocity_y
+            agent_speed = float(np.hypot(agent_vx, agent_vy))
+            if agent_speed < self.min_agent_speed:
+                continue
+
+            # Check if history is valid
+            past_valid = all(states[t_curr - k].valid for k in range(1, self.history_steps + 1))
+            if not past_valid:
+                continue
+
+            # Check future validity (at least at 1s, 3s)
+            if require_future and not (states[t_1s].valid and states[t_3s].valid):
+                continue
+
+            # Compute past motion features
+            past_st = states[t_curr - self.history_steps]
+            past_dx = curr_st.center_x - past_st.center_x
+            past_dy = curr_st.center_y - past_st.center_y
+            past_speeds = [
+                np.hypot(states[t_curr - k].velocity_x, states[t_curr - k].velocity_y)
+                for k in range(self.history_steps)
+            ]
+            past_speed_mean = float(np.mean(past_speeds))
+            past_heading_change = float(curr_st.heading - past_st.heading)
+            # Normalize angle to [-pi, pi]
+            past_heading_change = (past_heading_change + np.pi) % (2 * np.pi) - np.pi
+
+            # Ego-relative transforms
+            cos_ego = np.cos(ego_heading)
+            sin_ego = np.sin(ego_heading)
+            rel_x = cos_ego * dx + sin_ego * dy
+            rel_y = -sin_ego * dx + cos_ego * dy
+
+            dvx = agent_vx - ego_vx
+            dvy = agent_vy - ego_vy
+            rel_vx = cos_ego * dvx + sin_ego * dvy
+            rel_vy = -sin_ego * dvx + cos_ego * dvy
+
+            rel_heading = (curr_st.heading - ego_heading + np.pi) % (2 * np.pi) - np.pi
+
+            # Global future displacements
+            # (NaN when not recorded: only possible with require_future=False for 1 s and 3 s)
+            fut_dx_1s, fut_dy_1s = self._future_displacement(states, curr_st, t_1s, num_steps)
+            fut_dx_3s, fut_dy_3s = self._future_displacement(states, curr_st, t_3s, num_steps)
+
+            # The 5s target only exists when the agent is really observed 5s later.
+            # Otherwise it is left empty (NaN): no extrapolation and no shorter horizon.
+            fut_dx_5s, fut_dy_5s = self._future_displacement(states, curr_st, t_5s, num_steps)
+
+            # Agent-relative future displacements (rotated into agent's heading)
+            cos_ag = np.cos(curr_st.heading)
+            sin_ag = np.sin(curr_st.heading)
+
+            # Road user directly ahead of this agent (in the agent's own frame)
+            d_xy = snap_xy - np.array([curr_st.center_x, curr_st.center_y])
+            lon = cos_ag * d_xy[:, 0] + sin_ag * d_xy[:, 1]
+            lat = -sin_ag * d_xy[:, 0] + cos_ag * d_xy[:, 1]
+            ahead = (
+                (snap_idx != idx)
+                & (lon > 1.0)
+                & (lon < self.LEAD_MAX_DISTANCE)
+                & (np.abs(lat) < self.LEAD_HALF_WIDTH)
+            )
+            agent_v_lon = cos_ag * agent_vx + sin_ag * agent_vy
+            if ahead.any():
+                j = int(np.argmin(np.where(ahead, lon, np.inf)))
+                lead_gap = float(max(lon[j] - 0.5 * (curr_st.length + snap_len[j]), 0.0))
+                lead_speed = float(cos_ag * snap_vel[j, 0] + sin_ag * snap_vel[j, 1])
+                lead_closing_speed = float(agent_v_lon - lead_speed)
+            else:
+                lead_gap = self.LEAD_NONE_GAP
+                lead_speed = float(agent_v_lon)
+                lead_closing_speed = 0.0
+
+            fut_ag_dx_1s = cos_ag * fut_dx_1s + sin_ag * fut_dy_1s
+            fut_ag_dy_1s = -sin_ag * fut_dx_1s + cos_ag * fut_dy_1s
+            fut_ag_dx_3s = cos_ag * fut_dx_3s + sin_ag * fut_dy_3s
+            fut_ag_dy_3s = -sin_ag * fut_dx_3s + cos_ag * fut_dy_3s
+            fut_ag_dx_5s = cos_ag * fut_dx_5s + sin_ag * fut_dy_5s
+            fut_ag_dy_5s = -sin_ag * fut_dx_5s + cos_ag * fut_dy_5s
+
+            env = self._environment_features(
+                curr_st.center_x, curr_st.center_y, cos_ag, sin_ag, red_stop_xy, ped_xy, ped_vel, cw_xy
+            )
+
+            sample = TrajectorySample(
+                scenario_id=scenario.scenario_id,
+                track_id=track.id,
+                object_type=track.object_type,
+                current_time_step=t_curr,
+                ego_x=ego_x,
+                ego_y=ego_y,
+                ego_speed=ego_speed,
+                ego_heading=ego_heading,
+                agent_x=curr_st.center_x,
+                agent_y=curr_st.center_y,
+                agent_vx=agent_vx,
+                agent_vy=agent_vy,
+                agent_speed=agent_speed,
+                agent_heading=curr_st.heading,
+                rel_x=rel_x,
+                rel_y=rel_y,
+                rel_vx=rel_vx,
+                rel_vy=rel_vy,
+                rel_heading=rel_heading,
+                distance_to_ego=dist,
+                past_dx_1s=past_dx,
+                past_dy_1s=past_dy,
+                past_speed_mean=past_speed_mean,
+                past_heading_change=past_heading_change,
+                lead_gap=lead_gap,
+                lead_speed=lead_speed,
+                lead_closing_speed=lead_closing_speed,
+                **env,
+                future_dx_1s=fut_dx_1s,
+                future_dy_1s=fut_dy_1s,
+                future_dx_3s=fut_dx_3s,
+                future_dy_3s=fut_dy_3s,
+                future_dx_5s=fut_dx_5s,
+                future_dy_5s=fut_dy_5s,
+                future_agent_dx_1s=fut_ag_dx_1s,
+                future_agent_dy_1s=fut_ag_dy_1s,
+                future_agent_dx_3s=fut_ag_dx_3s,
+                future_agent_dy_3s=fut_ag_dy_3s,
+                future_agent_dx_5s=fut_ag_dx_5s,
+                future_agent_dy_5s=fut_ag_dy_5s,
+            )
+            samples.append(sample)
+        return samples
+
+    def _environment(self, scenario, t_curr: int):
+        """Red stop points, pedestrian positions/velocities and crosswalk centroids at one step."""
+        empty = np.empty((0, 2))
+        red = []
+        states = getattr(scenario, "dynamic_map_states", [])
+        if t_curr < len(states):
+            for ls in states[t_curr].lane_states:
+                if ls.state in self.RED_STATES and (ls.stop_point.x != 0.0 or ls.stop_point.y != 0.0):
+                    red.append([ls.stop_point.x, ls.stop_point.y])
+
+        peds = [
+            tr.states[t_curr] for tr in scenario.tracks
+            if tr.object_type == 2 and t_curr < len(tr.states) and tr.states[t_curr].valid
+        ]
+        ped_xy = np.array([[st.center_x, st.center_y] for st in peds]) if peds else empty
+        ped_vel = np.array([[st.velocity_x, st.velocity_y] for st in peds]) if peds else empty
+
+        centroids = []
+        for mf in getattr(scenario, "map_features", []):
+            if mf.HasField("crosswalk") and mf.crosswalk.polygon:
+                pts = np.array([[p.x, p.y] for p in mf.crosswalk.polygon])
+                centroids.append(pts.mean(axis=0))
+        cw_xy = np.array(centroids) if centroids else empty
+        return (np.array(red) if red else empty), ped_xy, ped_vel, cw_xy
+
+    def _environment_features(self, x, y, cos_ag, sin_ag, red_xy, ped_xy, ped_vel, cw_xy) -> dict:
+        """Traffic light, pedestrian and crosswalk features in the agent's own frame."""
+        none = self.LEAD_NONE_GAP
+
+        def frame(points):
+            d = points - np.array([x, y])
+            return cos_ag * d[:, 0] + sin_ag * d[:, 1], -sin_ag * d[:, 0] + cos_ag * d[:, 1]
+
+        def nearest_ahead(points, min_lon, max_lon, half_width):
+            if len(points) == 0:
+                return None, None, None
+            lon, lat = frame(points)
+            ahead = (lon > min_lon) & (lon < max_lon) & (np.abs(lat) < half_width)
+            if not ahead.any():
+                return None, lon, lat
+            k = int(np.argmin(np.where(ahead, lon, np.inf)))
+            return k, lon, lat
+
+        k, lon, _ = nearest_ahead(red_xy, 1.0, self.TRAFFIC_LIGHT_MAX_DISTANCE, self.TRAFFIC_LIGHT_HALF_WIDTH)
+        light_dist, red_ahead = (float(lon[k]), 1.0) if k is not None else (none, 0.0)
+
+        nearest_ped = none
+        ped_dist, crossing = none, 0.0
+        if len(ped_xy):
+            nearest_ped = float(np.min(np.hypot(*(ped_xy - np.array([x, y])).T)))
+            k, lon, lat = nearest_ahead(ped_xy, 0.5, self.PEDESTRIAN_MAX_DISTANCE, self.PEDESTRIAN_HALF_WIDTH)
+            if k is not None:
+                ped_dist = float(lon[k])
+                v_lat = -sin_ag * ped_vel[k, 0] + cos_ag * ped_vel[k, 1]
+                crossing = 1.0 if abs(v_lat) > 0.2 or abs(lat[k]) < 2.0 else 0.0
+
+        k, lon, _ = nearest_ahead(cw_xy, 1.0, self.CROSSWALK_MAX_DISTANCE, self.CROSSWALK_HALF_WIDTH)
+        crosswalk_dist = float(lon[k]) if k is not None else none
+
+        return {
+            "traffic_light_dist": light_dist,
+            "is_red_light_ahead": red_ahead,
+            "nearest_pedestrian_dist": nearest_ped,
+            "pedestrian_ahead_dist": ped_dist,
+            "pedestrian_crossing": crossing,
+            "dist_to_crosswalk": crosswalk_dist,
+        }
+
+    @staticmethod
+    def _future_displacement(states, curr_st, t: int, num_steps: int):
+        """Displacement to the state at step t, or (nan, nan) when it is not recorded."""
+        if t < min(num_steps, len(states)) and states[t].valid:
+            return states[t].center_x - curr_st.center_x, states[t].center_y - curr_st.center_y
+        return float("nan"), float("nan")
 
     def samples_to_dataframe(self, samples: List[TrajectorySample]) -> pd.DataFrame:
         """

@@ -5,11 +5,12 @@ Implementa as fases F2 a F7 do antigo `README_BACKEND_PLANEADOR.md`, corrige o a
 ## Como correr
 
 ```bash
-python scripts/extract_planning_scenes.py     # TFRecords -> cenas completas + tabela de amostras
+python scripts/extract_planning_scenes.py --files 'training*'                 # desenvolvimento a partir de TFRecords de treino
 python scripts/evaluate_closed_loop.py --workers 4                            # desenvolvimento: validação cruzada por local
 python scripts/evaluate_closed_loop.py --workers 4 --max-lateral-offset 1.5   # com desvio lateral
 python scripts/compare_search_strategies.py                                   # A*, custo uniforme, gulosa
 python scripts/check_planner_evaluation.py                                    # o teste antigo e o novo aplicados ao condutor real
+python scripts/rank_prediction_sources.py                                     # ordena as fontes de previsão com AHP + TOPSIS, a partir dos resultados
 pytest tests/test_speed_planner.py
 ```
 
@@ -21,6 +22,8 @@ python scripts/evaluate_closed_loop.py --test-scenes data/processed/test_scenes.
 ```
 
 Todos os parâmetros do planeador e da simulação podem ser mudados na linha de comandos (`--horizon`, `--duration`, `--longitudinal-margin`, `--search uniform`, ...). `--help` lista-os.
+
+O horizonte deve ser um múltiplo do passo de decisão na resolução temporal da cena. O intervalo de replaneamento deve caber no horizonte. No fim do episódio, só se executam os passos restantes.
 
 Os ficheiros gerados em `data/processed/` (`planning_scenes.pkl`, `planning_samples.csv`, `closed_loop_results*.csv`) são dados da Waymo e estão no `.gitignore`.
 
@@ -77,13 +80,15 @@ Os objetos que vêm de trás ao longo do caminho que percorremos não bloqueiam:
 
 ### O que garante que treino e teste não se misturam
 
-- **Divisão por local.** A mesma rua aparece em várias cenas (52 das 149 cenas partilham local com outra, em 21 locais). Os locais detetam-se pela forma das faixas e todas as cenas de um local ficam do mesmo lado. Os intervalos de confiança também se calculam por local.
+- **Divisão por local.** O agrupamento compara sequências de pontos de várias faixas sob a mesma translação. Pode reconhecer faixas parcialmente cortadas. Continua a ser uma estimativa do local, dependente dos pontos disponíveis no mapa. Os grupos separam as partições e são a unidade dos intervalos de confiança.
 - **Guarda.** Antes de treinar, o programa confirma que nenhuma cena (nem local) está dos dois lados e pára com erro se estiver.
 - **Previsão só com o passado.** As variáveis do modelo calculam-se no momento, a partir do que aconteceu até ali e da posição do veículo simulado. Qualquer veículo em movimento com 1 s de passado recebe previsão do modelo; já não é preciso que continue visível depois.
 - **Dois modos.** Desenvolvimento (validação cruzada) e teste final (`--test-scenes`), em que o modelo treina em todo o desenvolvimento e conduz cenas postas de lado.
 - **Configuração guardada.** Cada execução grava ao lado dos resultados um `.json` com todos os parâmetros e o commit.
 
 ### Verificações automáticas
+
+Os contactos já presentes no início ficam excluídos até se observar a separação. Um novo contacto do mesmo agente é contabilizado. A comparação principal usa o estado atual dos sinais em todas as fontes de previsão. O relatório mede à parte o efeito de dar ao oráculo acesso aos sinais futuros, mantendo fixas as trajetórias previstas.
 
 No fim de cada execução, o programa aplica o próprio teste a dois casos de resposta conhecida e termina com erro se falharem:
 
@@ -98,7 +103,7 @@ O condutor real passa uma linha com vermelho segundo o teste (2 episódios da me
 
 Dois ficheiros `training_20s`: 149 cenas em 118 locais, 291 episódios em 116 cenas (33 cenas não dão episódio: veículo parado ou cena curta). Floresta aleatória treinada por validação cruzada em 5 partes agrupada por local. Intervalos de confiança a 95% por reamostragem dos locais.
 
-**São resultados de desenvolvimento.** O planeador e as regras de avaliação foram corrigidos a olhar para estas mesmas cenas, por isso os números são otimistas. O valor a reportar é o do teste final em cenas postas de lado, que ainda não foi corrido.
+**São resultados históricos de desenvolvimento.** As tabelas antecedem as correções aos contactos, aos semáforos e ao agrupamento de locais. É preciso repetir a avaliação com as regras atuais. O teste final em cenas postas de lado também ficou por correr.
 
 ### Só velocidade
 
@@ -144,6 +149,25 @@ Problemas de planeamento reais, previsão de velocidade constante (`compare_sear
 | Gulosa, com desvio lateral | 100% | 2,98 | 0% | 459 |
 
 O A* e o custo uniforme devolvem sempre o mesmo custo (ambos são ótimos); o A* expande 3 a 7 vezes menos estados. A gulosa é a mais rápida, mas o plano custa 3 a 6 vezes mais. Só velocidade: 200 problemas, 198 com solução; com desvio: 100 problemas, 99 com solução.
+
+#### Pesquisa em largura e em profundidade
+
+O planeador tem também `--search bfs` (em largura: uma fila, camada a camada) e `--search dfs` (em profundidade: uma pilha, desce até ao horizonte e só recua em becos sem saída). As duas ignoram os custos na ordem da pesquisa. Os estados, as ações, as restrições rígidas e os custos são os mesmos das outras estratégias: os planos das cinco respeitam as mesmas regras e só diferem no custo.
+
+**Medição preliminar.** 40 problemas de 25 cenas de um ficheiro `training` de 9 s (não os `training_20s` da tabela acima), só velocidade, horizonte de 5 s. Portátil com Intel Core i7-8550U (1,8 GHz). O tempo inclui a grelha S-T, igual para todas, e varia cerca de 20% entre corridas.
+
+| Estratégia | Encontra plano | Custo face ao ótimo (média) | Custo face ao ótimo (mediana) | Planos ótimos | Estados expandidos (mediana) | Tempo (mediana) | Tempo (percentil 95) |
+|---|---|---|---|---|---|---|---|
+| A* | 100% | 1,00 | 1,00 | 100% | 1349 | 380 ms | 1516 ms |
+| Custo uniforme | 100% | 1,00 | 1,00 | 100% | 3326 | 793 ms | 1888 ms |
+| Gulosa | 100% | 33,2 | 1,38 | 0% | 183 | 123 ms | 711 ms |
+| Em largura (BFS) | 100% | 305 | 2,98 | 0% | 16153 | 4671 ms | 7159 ms |
+| Em profundidade (DFS) | 100% | 1,38 | 1,23 | 7,5% | 31 | 83 ms | 198 ms |
+
+- **A pesquisa em largura é inviável aqui.** Todos os planos têm o mesmo número de passos, por isso visita quase todo o espaço antes de chegar ao horizonte: 12 vezes mais estados do que o A*, cerca de 4,7 s por plano. E como ignora os custos, o primeiro plano que encontra é em mediana 3 vezes mais caro do que o ótimo, e em alguns casos centenas de vezes.
+- **A pesquisa em profundidade é a mais rápida:** desce logo até ao horizonte (cerca de 31 estados, quase só os 10 passos de decisão). Quase todo o seu tempo é a grelha S-T. O plano custa em mediana 23% mais do que o ótimo. Corre bem nestas cenas porque a primeira ação que experimenta é acelerar, e o custo principal é o progresso; não há garantia de que assim seja noutras cenas.
+- **A gulosa** é boa em metade dos casos (38% acima do ótimo, em mediana), mas em alguns problemas devolve planos dezenas de vezes mais caros, o que puxa a média para 33.
+- **O A* continua a ser a escolha certa** quando o plano tem de ser o melhor: dá sempre o ótimo, com 2,5 vezes menos estados do que o custo uniforme. Se o tempo for o mais importante, a pesquisa em profundidade é a alternativa mais barata, mas abdica do ótimo.
 
 ### O teste antigo e o novo aplicados ao condutor real
 

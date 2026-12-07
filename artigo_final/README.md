@@ -7,7 +7,7 @@ comparação e a justificação das escolhas de `docs/paper/`, refeitas com o
 modelo atual. É a versão a manter; `docs/paper/` fica como histórico.
 
 Fontes LaTeX do artigo, no formato **Springer LNCS** (o mesmo do template
-«Springer Conference Proceedings Template» do Overleaf, versão de
+"Springer Conference Proceedings Template" do Overleaf, versão de
 2022-01-12). A organização da pasta segue a do relatório de ENGCIA
 (`Relatorio_Previo_ENGCIA/` no repo projeto-1).
 
@@ -65,15 +65,16 @@ build/               PDF e auxiliares (gerado; pode ser apagado)
 
 | O quê | Script |
 |---|---|
-| Tabela de previsão, figuras, classificação de manobras | `python scripts/make_article_figures.py --out artigo_final/figuras` |
+| Tabela de previsão, figuras, classificação de manobras | `python scripts/make_article_figures.py --csv CAMINHO_DAS_AMOSTRAS_DO_ARTIGO --out CAMINHO_DAS_FIGURAS` |
 | Regressão linear, vizinhos mais próximos, SVM, curva de aprendizagem | `python scripts/compare_alternative_models.py` |
 | Tabela do planeador | `python scripts/evaluate_planner_cv.py` |
 
 Os números do artigo foram obtidos com 149 cenas de dois ficheiros
 `training_20s` (extraídas com as variáveis do veículo da frente). O
-«segundo conjunto» é o `data/processed/predict_to_plan_samples.csv` do
+"segundo conjunto" é o `data/processed/predict_to_plan_samples.csv` do
 repositório (178 cenas, sem essas variáveis). Correr os scripts sobre
 outra tabela muda os números: atualizar o texto em conformidade.
+O gerador grava um `manifesto.json` com o caminho e a assinatura SHA-256 do CSV, o número de partições e os modelos usados.
 
 ## Secções e páginas
 
@@ -96,8 +97,9 @@ O PDF tem 12 páginas e a última está quase cheia: para acrescentar texto
 | `\preencher{texto}` | informação em falta (realçada a laranja); não pode sobrar nenhuma na entrega |
 | `\un{2,5}{m}` | número com unidade, sem quebra de linha |
 | `\var{lead_gap}` | nome de uma variável do código |
-| `\cref{...}` | referências cruzadas («Figura 1», «Secção 2.2», «Tabela 3») |
+| `\cref{...}` | referências cruzadas ("Figura 1", "Secção 2.2", "Tabela 3") |
 | `$1,5$` | vírgula decimal em modo matemático (pacote `icomma`) |
+| `\aspas{texto}` | aspas duplas ("texto"); usar sempre em vez de escrever aspas diretamente no texto |
 
 ## Regras do formato
 
@@ -108,3 +110,26 @@ O PDF tem 12 páginas e a última está quase cheia: para acrescentar texto
 - Qualquer figura ou resultado feito com os dados da Waymo precisa da
   atribuição pedida pela licença (está em `seccoes/agradecimentos.tex`).
 - Os ficheiros de dados da Waymo não entram no repositório.
+
+## Convenções de escrita
+
+- **Aspas.** O artigo usa aspas duplas ("prever para planear"), não as
+  angulares (« »). Escrever sempre `\aspas{prever para planear}`; o tipo de
+  aspas define-se num só sítio, em `preambulo.tex`. Não escrever aspas
+  diretamente nos ficheiros `.tex`: as angulares só saem bem com pdfLaTeX
+  (com XeLaTeX ou Tectonic, por exemplo num projeto do Overleaf com o
+  compilador mudado, aparecem como "ń" e "ż") e as retas (`"`) dependem do
+  motor e do babel.
+- **Motor.** Compilar com pdfLaTeX. No Overleaf, confirmar em *Menu →
+  Compiler* que está escolhido "pdfLaTeX".
+- **Random forest.** O nome do modelo escreve-se em inglês e em itálico:
+  `\emph{random forest}` (plural `\emph{random forests}`; `\emph{Random
+  forest}` em início de frase ou numa célula de tabela). Não usar "floresta
+  aleatória". Trata-se no masculino, como "o \emph{gradient boosting}":
+  "o \emph{random forest} é treinado", "um \emph{random forest}".
+- **Outros termos em inglês** sem tradução corrente (por exemplo
+  `\emph{gradient boosting}`) seguem a mesma regra: itálico com `\emph`.
+- As figuras `erro_horizonte.pdf` e `exemplo.pdf` ainda têm a legenda
+  "Floresta aleatória". Os rótulos vêm de `scripts/make_article_figures.py`
+  (lista `MODELS`); só mudam voltando a gerar as figuras com a tabela de
+  amostras original.
