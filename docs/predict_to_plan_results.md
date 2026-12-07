@@ -2,47 +2,60 @@
 
 ## 1. Benchmark de Modelos de Predição de Trajetória (Regressão Contínua)
 
-| model_name                           |   ade_1s |   fde_1s |   ade_3s |   fde_3s |   ade_5s |   fde_5s |   mean_inference_time_ms |   mae |   rmse |    r2 |   mae_3s |   rmse_3s |   r2_3s |
-|:-------------------------------------|---------:|---------:|---------:|---------:|---------:|---------:|-------------------------:|------:|-------:|------:|---------:|----------:|--------:|
-| Constant Velocity (CV)               |    0.588 |    0.588 |    2.444 |    4.301 |    5.379 |   11.248 |                   0.0002 | 3.263 |  6.197 | 0.943 |    2.636 |     3.813 |   0.958 |
-| Constant Acceleration (CA)           |    0.401 |    0.401 |    1.754 |    3.107 |    4.892 |   11.17  |                   0.0001 | 3.024 |  6.298 | 0.947 |    1.935 |     2.982 |   0.975 |
-| Decision Tree (depth=6)              |    1.717 |    1.717 |    3.947 |    6.177 |    6.79  |   12.476 |                   0.0002 | 4.142 |  7.053 | 0.905 |    3.81  |     5.386 |   0.917 |
-| Random Forest (trees=60)             |    0.821 |    0.821 |    2.304 |    3.786 |    4.697 |    9.485 |                   0.0083 | 2.819 |  5.198 | 0.957 |    2.307 |     3.316 |   0.968 |
-| Gradient Boosting (HistGB, iter=80)  |    0.48  |    0.48  |    1.766 |    3.052 |    4.112 |    8.806 |                   0.017  | 2.506 |  4.793 | 0.966 |    1.878 |     2.782 |   0.977 |
-| Gradient Boosting (HistGB, iter=100) |    0.493 |    0.493 |    1.779 |    3.065 |    4.159 |    8.917 |                   0.0297 | 2.512 |  4.84  | 0.965 |    1.878 |     2.809 |   0.977 |
+| model_name                                 |   ade_1s |   fde_1s |   ade_3s |   fde_3s |   ade_5s |   fde_5s |   mean_inference_time_ms |   mae |   rmse |    r2 |   mae_3s |   rmse_3s |   r2_3s |
+|:-------------------------------------------|---------:|---------:|---------:|---------:|---------:|---------:|-------------------------:|------:|-------:|------:|---------:|----------:|--------:|
+| Constant Velocity (CV)                     |    0.625 |    0.625 |    2.618 |    4.611 |    5.408 |   11.205 |                   0      | 3.284 |  6.153 | 0.945 |    2.818 |     4.075 |   0.954 |
+| Constant Acceleration (CA)                 |    0.42  |    0.42  |    1.875 |    3.33  |    4.314 |    9.374 |                   0      | 2.702 |  5.532 | 0.958 |    2.089 |     3.339 |   0.969 |
+| Random Forest [global frame] (trees=60)    |    0.799 |    0.799 |    2.416 |    4.033 |    4.67  |    9.316 |                   0.011  | 2.887 |  5.024 | 0.961 |    2.499 |     3.496 |   0.966 |
+| Decision Tree (depth=6)                    |    0.428 |    0.428 |    1.646 |    2.863 |    3.55  |    7.534 |                   0.0003 | 2.207 |  4.34  | 0.974 |    1.778 |     2.665 |   0.98  |
+| Random Forest (trees=60)                   |    0.375 |    0.375 |    1.486 |    2.596 |    3.199 |    6.764 |                   0.0113 | 1.99  |  3.858 | 0.979 |    1.612 |     2.417 |   0.984 |
+| Gradient Boosting (HistGB, iter=80)        |    0.358 |    0.358 |    1.421 |    2.485 |    3.108 |    6.617 |                   0.021  | 1.94  |  3.726 | 0.98  |    1.547 |     2.324 |   0.985 |
+| Tuned Gradient Boosting (HistGB, iter=100) |    0.347 |    0.347 |    1.394 |    2.441 |    3.055 |    6.508 |                   0.0203 | 1.905 |  3.681 | 0.981 |    1.52  |     2.285 |   0.986 |
+
+### Validação cruzada por cenário (5 partes; erro final em metros, média ± desvio-padrão)
+
+| model                        | fde_1s      | fde_3s      | fde_5s       |
+|:-----------------------------|:------------|:------------|:-------------|
+| Constant Velocity (CV)       | 0.66 ± 0.03 | 4.86 ± 0.28 | 11.92 ± 0.77 |
+| Constant Acceleration (CA)   | 0.43 ± 0.01 | 3.32 ± 0.11 | 9.47 ± 0.28  |
+| Random Forest [global frame] | 0.80 ± 0.04 | 4.01 ± 0.15 | 9.49 ± 0.49  |
+| Decision Tree                | 0.43 ± 0.01 | 2.82 ± 0.06 | 7.39 ± 0.27  |
+| Random Forest                | 0.37 ± 0.01 | 2.53 ± 0.07 | 6.62 ± 0.24  |
+| Gradient Boosting            | 0.35 ± 0.01 | 2.39 ± 0.07 | 6.43 ± 0.20  |
 
 ## 2. Benchmark de Classificação de Intenção / Manobra (Classificação Multiclasse)
 
-| Classifier                                |   Accuracy |   F1-Macro |   F1-Weighted |
-|:------------------------------------------|-----------:|-----------:|--------------:|
-| Random Forest Classifier (trees=60)       |     0.6984 |     0.6712 |        0.7137 |
-| HistGradientBoosting Classifier (iter=80) |     0.7763 |     0.732  |        0.7843 |
+| Classifier                                         |   Accuracy |   F1-Macro |   F1-Weighted |
+|:---------------------------------------------------|-----------:|-----------:|--------------:|
+| Random Forest Classifier [global frame] (trees=60) |     0.7211 |     0.6625 |        0.7419 |
+| Random Forest Classifier (trees=60)                |     0.7609 |     0.7038 |        0.7764 |
+| HistGradientBoosting Classifier (iter=80)          |     0.8089 |     0.746  |        0.8153 |
 
 ## 3. Importância das Features (Random Forest)
 
-|                     |          0 |
-|:--------------------|-----------:|
-| agent_vy            | 0.465645   |
-| agent_vx            | 0.41237    |
-| agent_speed         | 0.053008   |
-| agent_accel_est     | 0.0218307  |
-| past_dy_1s          | 0.00960891 |
-| past_dx_1s          | 0.00614921 |
-| past_heading_change | 0.00590285 |
-| yaw_rate_1s         | 0.00550793 |
-| past_speed_mean     | 0.00515636 |
-| ego_speed           | 0.00369828 |
+|                    |         0 |
+|:-------------------|----------:|
+| agent_accel_est    | 0.495061  |
+| yaw_rate_1s        | 0.193101  |
+| lead_closing_speed | 0.061791  |
+| past_lat_1s        | 0.0567848 |
+| rel_vx             | 0.0247583 |
+| rel_vy             | 0.0245052 |
+| lead_speed         | 0.0230864 |
+| v_lat              | 0.0184686 |
+| agent_speed        | 0.0169277 |
+| past_lon_1s        | 0.015877  |
 
 ## 4. Avaliação em Malha Fechada do Planeador A* com Evasão de Múltiplos Obstáculos
 
 | Planning Modality           |   Scenarios Tested | OBB Collision Rate (%)   | Clearance < 3.5m (%)   |   Emergency Decels / Run |   Avg Speed (m/s) |   Max Lateral (m) |   Expansions |   Latency (ms) |
 |:----------------------------|-------------------:|:-------------------------|:-----------------------|-------------------------:|------------------:|------------------:|-------------:|---------------:|
-| Uninformed (1D Reactive)    |                 99 | 4.0% [1.6, 9.9]          | 26.3% [18.6, 35.7]     |                     0.21 |              6.83 |              0    |        806.9 |          26.15 |
-| Constant Velocity (1D)      |                 99 | 5.1% [2.2, 11.3]         | 24.2% [16.9, 33.5]     |                     0.01 |              6.76 |              0    |        790   |          26.82 |
-| ML Predicted (1D A*)        |                 99 | 5.1% [2.2, 11.3]         | 24.2% [16.9, 33.5]     |                     0.03 |              6.71 |              0    |        784.8 |          26.76 |
-| ML Predicted (2D Frenet A*) |                 99 | 5.1% [2.2, 11.3]         | 26.3% [18.6, 35.7]     |                     0    |              6.59 |              0.02 |       1154.6 |         229.11 |
-| Dijkstra Baseline (1D, h=0) |                 99 | 5.1% [2.2, 11.3]         | 27.3% [19.5, 36.8]     |                     0.04 |              6.56 |              0    |         81.9 |           2.78 |
-| Greedy Baseline (1D, f=h)   |                 99 | 15.2% [9.4, 23.5]        | 35.4% [26.6, 45.2]     |                     0    |              8.52 |              0    |         31   |           1.03 |
-| Oracle (1D Ground Truth)    |                 99 | 5.1% [2.2, 11.3]         | 18.2% [11.8, 26.9]     |                     0.03 |              6.68 |              0    |        784.9 |          26.21 |
+| Uninformed (1D Reactive)    |                269 | 4.1% [2.3, 7.2]          | 27.5% [22.5, 33.1]     |                     0.11 |              6.28 |              0    |        935.6 |          22.93 |
+| Constant Velocity (1D)      |                269 | 1.1% [0.4, 3.2]          | 24.5% [19.8, 30.0]     |                     0.03 |              5.94 |              0    |        901.3 |          23.12 |
+| ML Predicted (1D A*)        |                269 | 1.5% [0.6, 3.8]          | 24.5% [19.8, 30.0]     |                     0.05 |              5.92 |              0    |        907.4 |          23.21 |
+| ML Predicted (2D Frenet A*) |                269 | 0.7% [0.2, 2.7]          | 24.2% [19.4, 29.6]     |                     0    |              5.82 |              0.02 |       1255.3 |         186.42 |
+| Dijkstra Baseline (1D, h=0) |                269 | 1.1% [0.4, 3.2]          | 24.9% [20.1, 30.4]     |                     0.07 |              5.78 |              0    |         90.1 |           2.36 |
+| Greedy Baseline (1D, f=h)   |                269 | 7.8% [5.2, 11.6]         | 31.2% [26.0, 37.0]     |                     0    |              8.02 |              0    |         31   |           0.8  |
+| Oracle (1D Ground Truth)    |                269 | 1.1% [0.4, 3.2]          | 20.4% [16.1, 25.7]     |                     0.02 |              5.99 |              0    |        909.3 |          23.14 |
 
 ![Resultados do Benchmark](../reports/figures/predict_to_plan_benchmark.png)

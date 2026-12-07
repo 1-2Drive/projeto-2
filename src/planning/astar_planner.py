@@ -123,6 +123,11 @@ class AStarTrajectoryPlanner:
         w_comfort: float = 0.5,
         w_collision: float = 1000.0,
         max_expansions: int = 3000,
+        state_resolution: Tuple[float, float] = (0.5, 0.5),
+        w_speed: float = 0.0,
+        terminal_braking: bool = False,
+        ego_box: Optional[Tuple[float, float]] = None,
+        box_margin: float = 0.1,
     ):
         self.horizon_steps = horizon_steps
         self.dt = dt
@@ -133,17 +138,79 @@ class AStarTrajectoryPlanner:
         self.w_comfort = w_comfort
         self.w_collision = w_collision
         self.max_expansions = max_expansions
+        # Grid (s in m, v in m/s) on which the 1D search merges states that are the same. With
+        # 0.5 m/s a braking step (-1.5 or -3 m/s2 over 0.1 s = -0.15 or -0.3 m/s) usually lands in
+        # the same cell as not braking, the cheaper state is kept, and the speed can hardly drop
+        # over the horizon. A step below 0.15 m/s lets braking accumulate. The default keeps the
+        # benchmark as published; the closed-loop sandbox uses (0.5, 0.1).
+        self.state_resolution = state_resolution
+        # Cost of driving below max_speed, (max_speed - v)^2 per second, in the 1D plan. The search
+        # only rewards progress through its heuristic, and the plan it returns is the cheapest one
+        # that reaches the horizon: with comfort as the only cost, that is always the plan that
+        # keeps the initial speed (a stopped ego never starts). 0 keeps the benchmark as
+        # published; the closed-loop sandbox, where the ego has to drive, uses a positive weight.
+        self.w_speed = w_speed
+        # With w_speed > 0 the cheapest plan ends the horizon as fast as it can, possibly too close
+        # to an obstacle to stop at the next decision. terminal_braking=True adds the collision cost
+        # to a 1D plan whose last state, braking as hard as it can, would reach an obstacle (at its
+        # last predicted position). Off by default, as in the benchmark.
+        self.terminal_braking = terminal_braking
+        # ego_box=(length, width) and plan_trajectory(obstacle_boxes=...) make the 1D search check
+        # oriented boxes (as plan_trajectory_2d and the evaluation do) instead of the 3.5 m circle
+        # between centres, which lets two cars in the same lane overlap (4.6 m between the centres of
+        # a 5.1 m and a 4.1 m car) and counts a car in the next lane (3.6 m) as clear by 0.1 m.
+        # The ego box follows the path's direction; each obstacle box the direction of its
+        # predicted motion. Off by default, as in the benchmark.
+        self.ego_box = ego_box
+        self.box_margin = box_margin
         self.last_expansions = 0
         self.last_planning_time_ms = 0.0
+
+    def _braking_collision_cost(self, s: float, v: float, collides_at_end) -> float:
+        """w_collision if braking at the hardest deceleration from (s, v) reaches an obstacle.
+        `collides_at_end(s)` checks the ego at arc length s against the obstacles' last positions."""
+        decel = min(self.accel_options)
+        if decel >= 0:
+            return 0.0
+        while v > 0:
+            v_next = max(0.0, v + decel * self.dt)
+            s += 0.5 * (v + v_next) * self.dt
+            v = v_next
+            if collides_at_end(s):
+                return self.w_collision
+        return 0.0
+
+    @staticmethod
+    def _obstacle_poses(trajectories, headings):
+        """(x, y, heading) per step: the heading of the predicted motion, or the given one when still."""
+        poses = {}
+        for tid, traj in trajectories.items():
+            h0 = headings.get(tid, 0.0)
+            out = []
+            for k, (x, y) in enumerate(traj):
+                a = traj[max(0, k - 1)] if k == len(traj) - 1 else traj[k]
+                b = traj[k] if k == len(traj) - 1 else traj[k + 1]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                h = float(np.arctan2(dy, dx)) if dx * dx + dy * dy > 1e-4 else (out[-1][2] if out else h0)
+                out.append((x, y, h))
+            poses[tid] = out
+        return poses
+
+    def _state_key(self, step: int, s: float, v: float) -> Tuple[int, float, float]:
+        ds, dv = self.state_resolution
+        return (step, round(s / ds) * ds, round(v / dv) * dv)
 
     def plan_trajectory(
         self,
         ego_init_v: float,
         ego_path_xy: np.ndarray,  # shape (M, 2)
         predicted_obstacles: Dict[int, List[Tuple[float, float]]],  # track_id -> [(x, y) for step 0..T]
+        obstacle_boxes: Optional[Dict[int, Tuple[float, float]]] = None,  # track_id -> (length, width)
+        obstacle_headings: Optional[Dict[int, float]] = None,  # heading when an obstacle stands still
     ) -> Tuple[List[float], List[float], List[float]]:
         """
         Plans ego (s, v) profile along ego_path_xy to avoid predicted obstacle footprints.
+        With ego_box set and obstacle_boxes given, footprints are oriented boxes; otherwise circles.
         Returns: (s_profile, v_profile, a_profile)
         """
         t0 = time.perf_counter()
@@ -163,6 +230,35 @@ class AStarTrajectoryPlanner:
             pt = ego_path_xy[idx - 1] + ratio * (ego_path_xy[idx] - ego_path_xy[idx - 1])
             return float(pt[0]), float(pt[1])
 
+        use_boxes = self.ego_box is not None and obstacle_boxes is not None
+        if use_boxes:
+            ego_l, ego_w = self.ego_box
+            poses = self._obstacle_poses(predicted_obstacles, obstacle_headings or {})
+            sizes = {tid: obstacle_boxes.get(tid, (4.7, 1.9)) for tid in predicted_obstacles}
+            reach = {tid: 0.5 * (np.hypot(ego_l, ego_w) + np.hypot(*sizes[tid])) + 2 * self.box_margin + 0.05 for tid in sizes}
+
+            def s_to_heading(s_val: float) -> float:
+                idx = int(np.clip(np.searchsorted(s_coords, s_val), 1, len(s_coords) - 1))
+                d = ego_path_xy[idx] - ego_path_xy[idx - 1]
+                return float(np.arctan2(d[1], d[0]))
+
+            def box_collision(step_idx: int, s_val: float, ex: float, ey: float) -> bool:
+                eh = s_to_heading(s_val)
+                for tid, pose in poses.items():
+                    ox, oy, oh = pose[min(step_idx, len(pose) - 1)]
+                    if abs(ex - ox) > reach[tid] or abs(ey - oy) > reach[tid]:
+                        continue
+                    ol, ow = sizes[tid]
+                    if check_obb_collision(ex, ey, eh, ego_l, ego_w, ox, oy, oh, ol, ow, safety_margin=self.box_margin):
+                        return True
+                return False
+
+        def collides_at_end(s_val: float) -> bool:
+            ex, ey = s_to_xy(s_val)
+            if use_boxes:
+                return box_collision(self.horizon_steps, s_val, ex, ey)
+            return any(np.hypot(ex - traj[-1][0], ey - traj[-1][1]) < self.safety_radius for traj in predicted_obstacles.values())
+
         # Priority queue for A*: (f_score, step, s, v, cost_so_far, parent_idx, accel)
         start_state = (0.0, 0, 0.0, ego_init_v, 0.0, -1, 0.0)
         open_set = [start_state]
@@ -176,7 +272,7 @@ class AStarTrajectoryPlanner:
             f, step, s, v, g, parent, a = heapq.heappop(open_set)
 
             # Discretize state key to 0.5m and 0.5m/s resolution
-            state_key = (step, round(s * 2) / 2, round(v * 2) / 2)
+            state_key = self._state_key(step, s, v)
             if state_key in visited and visited[state_key] <= g:
                 continue
             visited[state_key] = g
@@ -185,6 +281,8 @@ class AStarTrajectoryPlanner:
             nodes_history.append((step, s, v, g, parent, a))
 
             if step == self.horizon_steps:
+                if self.terminal_braking:
+                    g = g + self._braking_collision_cost(s, v, collides_at_end)
                 if g < best_cost:
                     best_cost = g
                     best_terminal = node_idx
@@ -197,17 +295,22 @@ class AStarTrajectoryPlanner:
                 # Check collision with predicted obstacles at step + 1
                 ego_x, ego_y = s_to_xy(s_next)
                 collision = False
-                for track_id, obs_traj in predicted_obstacles.items():
-                    step_idx = min(step + 1, len(obs_traj) - 1)
-                    ox, oy = obs_traj[step_idx]
-                    dist_to_obs = float(np.hypot(ego_x - ox, ego_y - oy))
-                    if dist_to_obs < self.safety_radius:
-                        collision = True
-                        break
+                if use_boxes:
+                    collision = box_collision(step + 1, s_next, ego_x, ego_y)
+                else:
+                    for track_id, obs_traj in predicted_obstacles.items():
+                        step_idx = min(step + 1, len(obs_traj) - 1)
+                        ox, oy = obs_traj[step_idx]
+                        dist_to_obs = float(np.hypot(ego_x - ox, ego_y - oy))
+                        if dist_to_obs < self.safety_radius:
+                            collision = True
+                            break
 
                 step_cost = self.w_comfort * (accel**2) * self.dt
                 if collision:
                     step_cost += self.w_collision
+                if self.w_speed:
+                    step_cost += self.w_speed * (self.max_speed - v_next) ** 2 * self.dt
 
                 g_next = g + step_cost
                 remaining_steps = self.horizon_steps - (step + 1)
@@ -534,7 +637,7 @@ class GreedyTrajectoryPlanner(AStarTrajectoryPlanner):
         while open_set and len(nodes_history) < self.max_expansions:
             h_score, step, s, v, g, parent, a = heapq.heappop(open_set)
 
-            state_key = (step, round(s * 2) / 2, round(v * 2) / 2)
+            state_key = self._state_key(step, s, v)
             if state_key in visited and visited[state_key] <= g:
                 continue
             visited[state_key] = g

@@ -1,0 +1,227 @@
+"""Tests for the closed-loop sandbox decisions (src/sandbox, scripts/serve_sandbox.py)."""
+
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from waymo_open_dataset.protos import scenario_pb2
+
+from src.features.pandas_feature_pipeline import PandasFeaturePipeline
+from src.models.benchmark_models import BenchmarkModels
+from src.models.trajectory_predictor import MLTrajectoryPredictor, QuantileTrajectoryPredictor
+from src.sandbox.live_decision import (
+    STOP_LINE_ID,
+    obstacles_near_path,
+    decide,
+    live_extractor,
+    live_samples,
+    observation_to_scenario,
+    plan_route,
+    predict_obstacles,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _motion(n, x0, y0, speed, heading, turn=0.0):
+    """States of a vehicle driving with a constant speed and yaw rate, at 10 Hz."""
+    out = []
+    x, y, h = x0, y0, heading
+    for _ in range(n):
+        out.append((x, y, speed * np.cos(h), speed * np.sin(h), h))
+        x += speed * np.cos(h) * 0.1
+        y += speed * np.sin(h) * 0.1
+        h += turn * 0.1
+    return out
+
+
+AGENTS = {  # id: (type, length, width, states over 41 steps)
+    0: ("VEHICLE", 5.1, 2.0, _motion(41, 0, 0, 10, 0)),  # the ego
+    5: ("VEHICLE", 4.5, 1.9, _motion(41, 20, 0, 8, 0)),  # ahead, same lane
+    6: ("VEHICLE", 4.6, 1.8, _motion(41, 35, 3.6, 9, np.pi, turn=0.05)),  # oncoming, turning
+    7: ("VEHICLE", 4.4, 1.8, _motion(41, 45, 0.2, 7, 0)),  # ahead of 5: its lead vehicle
+    8: ("VEHICLE", 4.5, 1.9, _motion(41, 15, -5, 0, np.pi / 2)),  # parked
+    9: ("PEDESTRIAN", 0.6, 0.6, _motion(41, 10, 6, 1.4, -np.pi / 2)),
+}
+
+
+def _recorded_scenario():
+    sc = scenario_pb2.Scenario()
+    sc.scenario_id, sc.sdc_track_index, sc.current_time_index = "recorded", 0, 10
+    for tid, (kind, length, width, states) in AGENTS.items():
+        tr = sc.tracks.add()
+        tr.id, tr.object_type = tid, {"VEHICLE": 1, "PEDESTRIAN": 2}[kind]
+        for x, y, vx, vy, h in states:
+            st = tr.states.add()
+            st.center_x, st.center_y, st.velocity_x, st.velocity_y, st.heading = x, y, vx, vy, h
+            st.length, st.width, st.height, st.valid = length, width, 1.6, True
+    return sc
+
+
+def _observation(t_curr=10, **extra):
+    """What the browser would send at step t_curr: the last 11 states of everyone."""
+    window = slice(t_curr - 10, t_curr + 1)
+    agents = [
+        {"id": tid, "type": kind, "length": length, "width": width, "history": [list(s) for s in states[window]]}
+        for tid, (kind, length, width, states) in AGENTS.items() if tid != 0
+    ]
+    ego_kind, ego_len, ego_wid, ego_states = AGENTS[0]
+    obs = {
+        "ego": {"length": ego_len, "width": ego_wid, "history": [list(s) for s in ego_states[window]]},
+        "agents": agents,
+        "path": [[float(x), 0.0] for x in range(0, 61)],
+        "max_speed": 12.5,
+        "stop_s": None,
+        "source": "ml",
+    }
+    obs.update(extra)
+    return obs
+
+
+def test_live_features_equal_the_extractor_on_the_same_history():
+    reference = live_extractor().samples_at(_recorded_scenario(), 10)  # with the recorded future
+    ref = PandasFeaturePipeline.add_vectorized_kinematic_features(live_extractor().samples_to_dataframe(reference))
+    live = live_samples(observation_to_scenario(_observation()))
+    assert sorted(live["track_id"]) == sorted(ref["track_id"]) == [5, 6, 7]  # moving vehicles only
+    ref, live = ref.sort_values("track_id").reset_index(drop=True), live.sort_values("track_id").reset_index(drop=True)
+    features = [c for c in ref.columns if not c.startswith("future_") and c != "scenario_id"]
+    pd.testing.assert_frame_equal(live[features], ref[features], check_exact=False, rtol=1e-12, atol=1e-9)
+    # the lead vehicle of 5 is 7, as the extractor finds it
+    assert live.loc[live["track_id"] == 5, "lead_gap"].iloc[0] < 100
+    assert live["future_dx_1s"].isna().all()  # no future in live mode
+
+
+def test_observation_with_a_gap_in_the_history_is_left_to_constant_velocity():
+    obs = _observation()
+    obs["agents"][0]["history"][3] = None  # track 5 not seen 0.7 s ago
+    samples = live_samples(observation_to_scenario(obs))
+    assert 5 not in set(samples["track_id"])
+    traj, used, _ = predict_obstacles(obs, samples, None)
+    assert used[5] == "cv" and len(traj[5]) == 31
+
+
+def test_stopped_vehicles_and_pedestrians_get_constant_velocity():
+    obs = _observation()
+    traj, used, _ = predict_obstacles(obs, live_samples(observation_to_scenario(obs)), None)
+    assert used[8] == "cv" and traj[8][0] == traj[8][30]  # parked: stays put
+    assert used[9] == "cv"
+    np.testing.assert_allclose(np.subtract(traj[9][30], traj[9][0]), [0, -1.4 * 3], atol=1e-9)
+
+
+def _small_models():
+    df = pd.read_csv(ROOT / "data" / "processed" / "predict_to_plan_samples.csv", dtype={"scenario_id": str}).iloc[:3000]
+    ml = MLTrajectoryPredictor(model_type="gradient_boosting", max_iter=30, max_depth=4).fit(df)
+    quantile = QuantileTrajectoryPredictor(max_iter=30, max_depth=4).fit(df)
+    return BenchmarkModels(ml=ml, quantile=quantile, best_params={}, train_ids=set(), df_test=df.iloc[:0])
+
+
+def test_moving_vehicles_get_the_ml_trajectory_and_its_interval():
+    obs = _observation()
+    models = _small_models()
+    traj, used, intervals = predict_obstacles(obs, live_samples(observation_to_scenario(obs)), models)
+    assert {tid for tid, s in used.items() if s == "ml"} == {5, 6, 7}
+    assert set(intervals) == {5, 6, 7} and set(intervals[5]) == {"heading", "1s", "3s"}
+    assert intervals[5]["3s"]["fwd"][0] <= intervals[5]["3s"]["fwd"][1]
+    _, used_cv, _ = predict_obstacles(obs, live_samples(observation_to_scenario(obs)), models, source="cv")
+    assert set(used_cv.values()) == {"cv"}
+
+
+def test_the_plan_stops_before_the_stop_line():
+    obs = _observation(stop_s=30.0)  # the line is 30 m ahead of the ego's centre
+    obs["agents"] = []  # nothing else on the road
+    s, v, a, xy, _, _ = plan_route(obs, {})
+    assert len(s) == 31
+    front = 5.1 / 2
+    assert s[-1] + v[-1] ** 2 / (2 * 3.0) + front <= 30.0  # it can still stop with its front before the line
+    assert v[-1] < v[0]  # it brakes
+    free = plan_route({**obs, "stop_s": None}, {})[0]
+    assert max(free) > max(s)  # without the red light it keeps going
+
+
+def test_the_plan_respects_the_speed_limit():
+    obs = _observation(max_speed=5.0)
+    obs["agents"] = []
+    v = plan_route(obs, {})[1]
+    assert max(v) <= 10.0 + 1e-9  # it starts at 10 m/s and does not accelerate above the limit
+    assert v[-1] <= 5.0 + 1e-9
+
+
+def test_decide_returns_a_json_decision():
+    out = decide(_observation(stop_s=40.0), None)
+    json.dumps(out)
+    assert len(out["plan"]) == 31 and out["plan"][0]["k"] == 0
+    assert set(out["predictions"]) == {"5", "6", "7", "8", "9"}  # the stop line is not a prediction
+    assert str(STOP_LINE_ID) not in out["predictions"]
+    assert out["ml_agents"] == 0  # no model: constant velocity for everyone
+    assert set(out["timing_ms"]) == {"features", "predict", "plan"}
+
+
+def test_the_ego_is_track_zero_and_histories_have_eleven_steps():
+    obs = _observation()
+    obs["agents"][0]["id"] = 0
+    with pytest.raises(ValueError):
+        observation_to_scenario(obs)
+    obs = _observation()
+    obs["ego"]["history"] = obs["ego"]["history"][1:]
+    with pytest.raises(ValueError):
+        observation_to_scenario(obs)
+
+
+def test_http_server_answers_decisions_with_cors():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location("serve_sandbox", ROOT / "scripts" / "serve_sandbox.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    client = TestClient(module.create_app(None, {"ok": True}))
+    origin = {"Origin": "http://localhost:4200"}  # the Angular dev server
+
+    assert client.get("/health").json() == {"ok": True}
+    res = client.post("/decide", json=_observation(), headers=origin)
+    assert res.status_code == 200
+    assert res.headers["access-control-allow-origin"] == "*"
+    assert len(res.json()["plan"]) == 31
+    pre = client.options("/decide", headers={**origin, "Access-Control-Request-Method": "POST",
+                                             "Access-Control-Request-Headers": "Content-Type"})
+    assert pre.status_code == 200 and "POST" in pre.headers["access-control-allow-methods"]
+    bad = client.post("/decide", json={"ego": {}})
+    assert bad.status_code == 400 and "error" in bad.json()
+    not_json = client.post("/decide", content=b"not json", headers={"Content-Type": "application/json"})
+    assert not_json.status_code == 400 and "error" in not_json.json()
+
+
+def test_only_obstacles_that_reach_the_path_go_to_the_planner_and_the_plan_is_the_same():
+    obs = _observation()
+    path = np.asarray(obs["path"], dtype=float)
+    traj, _, _ = predict_obstacles(obs, live_samples(observation_to_scenario(obs)), None)
+    far = {**traj, 99: [(30.0, 40.0)] * 31}  # a car in another street
+    near = obstacles_near_path(path, far)
+    assert 99 not in near and 5 in near  # 5 drives on the path
+
+    from src.planning.astar_planner import AStarTrajectoryPlanner
+    from src.sandbox.live_decision import MAX_EXPANSIONS, STATE_RESOLUTION
+    from src.sandbox.live_decision import BOX_MARGIN
+
+    def plan(o):
+        p = AStarTrajectoryPlanner(horizon_steps=30, dt=0.1, max_speed=12.5, max_expansions=MAX_EXPANSIONS,
+                                   state_resolution=STATE_RESOLUTION, ego_box=(5.1, 2.0), box_margin=BOX_MARGIN)
+        return p.plan_trajectory(10.0, path, o, obstacle_boxes={tid: (4.5, 1.9) for tid in o})
+    assert plan(far) == plan(near)
+
+
+def test_a_car_in_the_next_lane_is_clear_and_one_ahead_is_followed_with_a_gap():
+    path = [[float(x), 0.0] for x in range(61)]
+    obs = {"ego": {"length": 5.1, "width": 2.0, "history": [[0, 0, 8, 0, 0]] * 11}, "agents": [], "path": path, "max_speed": 12.0}
+    beside = {1: [(5.0 + 8 * 0.1 * k, 3.6) for k in range(31)]}  # same speed, next lane
+    s_free = plan_route(obs, {})[0]
+    s_beside = plan_route({**obs, "agents": [{"id": 1, "length": 4.5, "width": 1.9, "history": [[5, 3.6, 8, 0, 0]] * 11}]}, beside)[0]
+    assert s_beside == s_free  # not an obstacle
+    ahead = {2: [(14.0 + 4 * 0.1 * k, 0.0) for k in range(31)]}  # slower car 14 m ahead, same lane
+    s, v, *_ = plan_route({**obs, "agents": [{"id": 2, "length": 4.5, "width": 1.9, "history": [[14, 0, 4, 0, 0]] * 11}]}, ahead)
+    gap = [ahead[2][k][0] - s[k] - (5.1 + 4.5) / 2 for k in range(31)]
+    assert min(gap) >= 2 * 0.5 - 1e-6  # bumpers never closer than twice the box margin
+
