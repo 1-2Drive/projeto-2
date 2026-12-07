@@ -5,8 +5,10 @@
 // - world.egoControl: when set, it gives the ego's acceleration (the autopilot following the A*
 //   plan); when it returns null, the ego falls back to the demo's IDM;
 // - desiredSpeed(V) and stopLineAhead(V): the speed limit and the stop line the IDM uses;
-// - egoStopTarget(V): where the autopilot must stop (a red light counts until the ego's centre has
-//   crossed the line, because that is when a violation is counted);
+// - egoStopTarget(V, { lights }): where the ego must stop (a red light counts until the ego's centre
+//   has crossed the line, because that is when a violation is counted). The autopilot asks with
+//   lights: false: the planner gets the lights as stop lines that hold while they are red
+//   (src/sandbox/live_decision.py, signal_constraints);
 // - stats.egoRedLightViolations.
 // Coordinates follow the Waymo convention: x = east, y = north, metres, heading in radians.
 
@@ -418,7 +420,7 @@ export class World {
    * A full exit lane and the destination also ask to stop. Returns { dist, reason }: dist from V's
    * centre to the line (or to where V's front must be for its centre to stop on the destination).
    */
-  egoStopTarget(V) {
+  egoStopTarget(V, { lights = true } = {}) {
     const L = this.city.lanes;
     const path = this.#pathAhead(V, 110);
     const brake = (V.v * V.v) / (2 * 3.0);
@@ -431,7 +433,7 @@ export class World {
       const toLine = seg.start + lane.length; // from V's centre
       if (toLine <= 0) continue; // the centre has crossed it
       const frontToLine = toLine - front;
-      const st = lightState(this.city, lane.approachKey, this.t);
+      const st = lights ? lightState(this.city, lane.approachKey, this.t) : null;
       let reason = null;
       if (st === 'red') reason = brake <= (frontToLine >= 0 ? frontToLine + 1.0 : toLine - 0.5) ? 'red' : null;
       else if (st === 'yellow') reason = brake <= frontToLine ? 'yellow' : null;

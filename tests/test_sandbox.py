@@ -24,7 +24,10 @@ from src.sandbox.live_decision import (
     observation_to_scenario,
     plan_route,
     predict_obstacles,
+    signal_constraints,
+    signals_on_route,
 )
+from src.planning.geometry import ReferencePath
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -154,7 +157,7 @@ def test_moving_vehicles_get_the_ml_trajectory_and_its_interval():
 def test_the_plan_stops_before_the_stop_line():
     obs = _observation(stop_s=30.0)  # the line is 30 m ahead of the ego's centre
     obs["agents"] = []  # nothing else on the road
-    s, v, a, xy, _, _ = plan_route(obs, {})
+    s, v, a, xy, _, _, _ = plan_route(obs, {})
     assert len(s) == 31
     front = 5.1 / 2
     brake = -min(PLANNER_CONFIG.accelerations)
@@ -179,13 +182,64 @@ def test_stopped_just_behind_a_car_the_plan_stays_put_and_does_not_drive_into_it
         "source": "cv",
     }
     trajectories = {5: [(car_x, 0.0)] * 31}
-    s, v, _, _, _, plan = plan_route(obs, trajectories)
+    s, v, _, _, _, plan, _ = plan_route(obs, trajectories)
     # Inside the margin the car is checked with its real size: the ego may close up a little, but its
     # front never reaches the car's rear bumper.
     assert plan.feasible and max(s) < 0.9
     # Once the car has driven away, the ego goes up to the red light and stops before it.
-    s, v, _, _, _, _ = plan_route(obs, {5: [(car_x + 30.0, 0.0)] * 31})
+    s, v, _, _, _, _, _ = plan_route(obs, {5: [(car_x + 30.0, 0.0)] * 31})
     assert 1.0 < s[-1] and s[-1] + v[-1] ** 2 / (2 * -min(PLANNER_CONFIG.accelerations)) + 5.1 / 2 <= 12.0 + 1e-9
+
+
+def _light(x, state, heading=0.0, y=0.0, red_from=None):
+    """A light at x on the route; red_from: the step it turns red (None: holds its present state)."""
+    light = {"x": x, "y": y, "heading": heading, "state": state}
+    if red_from is not None:
+        light["must_stop"] = [k >= red_from for k in range(HORIZON_STEPS + 1)]
+    return light
+
+
+def _driving(v=10.0, **extra):
+    obs = _observation(**extra)
+    obs["agents"] = []
+    obs["ego"]["history"] = [[0.0, 0.0, v, 0.0, 0.0]] * 11
+    return obs
+
+
+BRAKE = -min(PLANNER_CONFIG.accelerations)
+
+
+def test_the_planner_stops_for_a_red_light_on_its_route():
+    # No stop_s from the browser: the red light 30 m ahead is a stop line of the planner.
+    s, v, _, _, _, plan, stop = plan_route(_driving(signals=[_light(30.0, "STOP", red_from=0)]), {})
+    assert plan.feasible and stop == (29.5, "red")
+    assert s[-1] + v[-1] ** 2 / (2 * BRAKE) + 5.1 / 2 <= 29.5 + 1e-9  # it can still stop before the line
+    # without must_stop the present state is held: the same
+    assert plan_route(_driving(signals=[_light(30.0, "STOP")]), {})[6] == (29.5, "red")
+    green = plan_route(_driving(signals=[_light(30.0, "GO", red_from=99)]), {})
+    assert green[6] is None and max(green[0]) > max(s)  # on green it drives through
+
+
+def test_on_yellow_the_planner_chooses_to_go_or_stop():
+    # 10 m to the line, red in 2 s: the whole car is over it in time, so it goes on.
+    s, _, _, _, _, plan, stop = plan_route(_driving(signals=[_light(10.0, "CAUTION", red_from=20)]), {})
+    assert plan.feasible and stop is None
+    assert s[19] > 10.0  # its centre is over the line before step 20, when it turns red
+    # 40 m to the line, red in 2 s: it cannot clear it, so it stops before it.
+    s, v, _, _, _, plan, stop = plan_route(_driving(signals=[_light(40.0, "CAUTION", red_from=20)]), {})
+    assert plan.feasible and stop == (39.5, "red")
+    assert s[-1] + v[-1] ** 2 / (2 * BRAKE) + 5.1 / 2 <= 39.5 + 1e-9
+
+
+def test_only_the_lights_of_the_ego_lane_count():
+    path = ReferencePath(np.array([[float(x), 0.0] for x in range(61)]))
+    others = [_light(30.0, "STOP", heading=np.pi), _light(30.0, "STOP", y=3.6), _light(30.0, "STOP", heading=np.pi / 2, y=-8.0), _light(-1.0, "STOP")]
+    assert signals_on_route(path, others) == []  # oncoming, next lane, cross street, behind
+    lights = signals_on_route(path, [_light(50.0, "GO", red_from=10), _light(30.0, "STOP")])
+    assert [(st, state) for st, _, state in lights] == [(30.0, "STOP"), (50.0, "GO")]
+    assert lights[1][1].tolist() == [k >= 10 for k in range(HORIZON_STEPS + 1)]
+    # two lines per light: the front waits 0.5 m before it, the centre may not cross it while red
+    assert [c.station for c in signal_constraints(lights[:1], 5.1)] == [29.5, 30.0 + 5.1 / 2]
 
 
 def test_the_plan_respects_the_speed_limit():
@@ -204,6 +258,7 @@ def test_decide_returns_a_json_decision():
     assert out["feasible"] is True
     assert out["ml_agents"] == 0  # no model: constant velocity for everyone
     assert set(out["timing_ms"]) == {"features", "predict", "plan"}
+    assert out["stop_s"] == 40.0 and out["stop_reason"] == "stop"
 
 
 def test_the_ego_is_track_zero_and_histories_have_eleven_steps():
