@@ -45,7 +45,7 @@ def main():
     t0 = time.time()
     all_samples = []
     scenarios_count = 0
-    max_scenarios = 180  # Scale across shards
+    max_scenarios = 500  # Scale across shards
 
     for scenario in iter_scenarios(train_shards, max_scenarios=max_scenarios):
         samples = extractor.extract_from_scenario(scenario)
