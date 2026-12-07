@@ -22,11 +22,19 @@ export const PATH_LENGTH = 60; // m of route sent as the A* reference path
  */
 export const SIGNAL_RADIUS = 140;
 /**
- * Clearance the planner keeps between the ego's front and a stop line: twice its box margin
- * (src/sandbox/live_decision.py, BOX_MARGIN = 0.5), plus 5 cm so that standing still is clear.
+ * Room left between the ego's front and a stop line: the planner (src/sandbox/live_decision.py)
+ * stops the front bumper at the line it is given, so the line is sent this much earlier.
  */
-export const STOP_CLEARANCE = 1.05;
-const MAX_DECEL = 3.0; // the planner's hardest braking (m/s2)
+export const STOP_CLEARANCE = 0.5;
+/** The planner's hardest braking (m/s2): -min(PlannerConfig.accelerations). */
+export const MAX_DECEL = 4.0;
+/**
+ * Speed taken off the plan's target for each metre the ego is ahead of where the plan expected it
+ * (1/s). A plan is made for the ego's position when it was asked for; while the answer was on its
+ * way the ego kept moving, and following only the plan's speeds it would stop that much further on
+ * (past a red light). Behind the plan nothing is added: it never speeds up to catch up.
+ */
+export const POSITION_GAIN = 1.0;
 
 /** Separating-axis test between two oriented boxes (no margin). */
 export function boxesOverlap(a, b) {
@@ -69,9 +77,11 @@ export class Autopilot {
     this.staleAfter = staleAfter;
     this.history = new Map(); // id -> last HISTORY entries [x, y, vx, vy, heading] (or null)
     this.clock = 0;
+    /** Distance driven by the ego (m), to know where it is along a plan. */
+    this.odometer = 0;
     this.lastRequest = -Infinity;
     this.inFlight = false;
-    /** The plan being followed: { t0, v: speeds at 10 Hz, decision }. */
+    /** The plan being followed: { t0, v: speeds and s: positions at 10 Hz, odo0: odometer at t0, decision }. */
     this.plan = null;
     /** The observation the last decision was made from. */
     this.lastObservation = null;
@@ -105,6 +115,7 @@ export class Autopilot {
   tick(dt) {
     this.stats.time += dt;
     this.stats.distance += this.world.ego.v * dt;
+    this.odometer += this.world.ego.v * dt;
     if (!this.following()) this.stats.fallbackTime += dt;
     this.clock += dt;
     while (this.clock >= STEP - 1e-9) {
@@ -127,13 +138,14 @@ export class Autopilot {
     if (this.inFlight) return;
     this.inFlight = true;
     const t0 = this.world.t;
+    const odo0 = this.odometer;
     this.lastRequest = t0;
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const obs = this.observation();
       const decision = await this.decide(obs);
       this.lastObservation = obs;
-      this.plan = { t0, v: decision.plan.map((p) => p.v), decision };
+      this.plan = { t0, v: decision.plan.map((p) => p.v), s: decision.plan.map((p) => p.s), odo0, decision };
       this.stats.decisions++;
       this.stats.mlAgents += decision.ml_agents ?? 0;
       this.lastDecideMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
@@ -146,11 +158,18 @@ export class Autopilot {
     }
   }
 
-  /** Acceleration of the ego: track the plan's speed 0.1 s ahead; null (IDM) without a plan. */
+  /**
+   * Acceleration of the ego: track the plan's speed 0.1 s ahead, less POSITION_GAIN per metre the
+   * ego is ahead of the plan's position then; null (IDM) without a plan.
+   */
   control(V) {
     if (!this.following()) return null;
     const k = (this.world.t - this.plan.t0) / STEP;
-    const target = sampleAt(this.plan.v, k + 1);
+    let target = sampleAt(this.plan.v, k + 1);
+    if (this.plan.s) {
+      const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
+      if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);
+    }
     return Math.max(-6, Math.min(3, (target - V.v) / STEP));
   }
 
@@ -216,12 +235,14 @@ export class Autopilot {
       const p = w.pathPoint(ego, s);
       path.push([p.x, p.y]);
     }
-    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget).
-    // Never closer than the ego can still stop clear of it: otherwise every plan would count as a
-    // collision and the cheapest one would drive on (and the line would move with the ego).
+    // Where the ego's front must stop, along the path from its centre (see sim.js egoStopTarget):
+    // STOP_CLEARANCE before the line. When the ego can no longer stop there, the nearest point it can
+    // still stop at, braking as hard as the planner does (no plan would be feasible otherwise); for a
+    // stopped ego that is where its front is, so it stays put. No extra room is added there: a line
+    // placed ahead of a stopped ego made it creep after the line, decision after decision, over it.
     const stop = w.egoStopTarget(ego);
-    const reachable = ego.length / 2 + STOP_CLEARANCE + (ego.v * ego.v) / (2 * MAX_DECEL);
-    const stopS = stop ? Math.max(stop.dist, reachable) : null;
+    const reachable = ego.length / 2 + (ego.v * ego.v) / (2 * MAX_DECEL) + 0.01;
+    const stopS = stop ? Math.max(stop.dist - STOP_CLEARANCE, reachable) : null;
     return {
       ego: { length: ego.length, width: ego.width, history: this.history.get(ego.id).slice() },
       agents,
