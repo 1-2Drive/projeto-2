@@ -1,7 +1,7 @@
 // Synthetic city + traffic simulation for the Predict-to-Plan 3D demo.
 // Pure logic (no DOM, no three.js) so it can be unit-tested in Node.
 //
-// SANDBOX COPY of public/demo/sim.js (README_UI_3D.md, part D). The demo keeps the original. Added:
+// SANDBOX COPY of public/demo/sim.js. The demo keeps the original. Added:
 // - world.egoControl: when set, it gives the ego's acceleration (the autopilot following the A*
 //   plan); when it returns null, the ego falls back to the demo's IDM;
 // - desiredSpeed(V) and stopLineAhead(V): the speed limit and the stop line the IDM uses;

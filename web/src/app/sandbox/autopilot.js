@@ -1,4 +1,4 @@
-// Autopilot of the closed-loop sandbox (README_UI_3D.md, part D).
+// Autopilot of the closed-loop sandbox.
 //
 // Records the last second of every road user at 10 Hz, builds the observation for the decision
 // server (scripts/serve_sandbox.py), and drives the ego with the speed profile of the A* plan it

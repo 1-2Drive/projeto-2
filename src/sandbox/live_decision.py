@@ -1,5 +1,5 @@
 """
-Live decisions for the closed-loop sandbox (README_UI_3D.md, part D).
+Live decisions for the closed-loop sandbox.
 
 The browser simulates a city and sends, every half second, an observation: the last second of every
 road user around the ego at 10 Hz, the ego's route ahead, its speed limit and the stop line it must

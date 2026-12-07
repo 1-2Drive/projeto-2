@@ -1,4 +1,4 @@
-// SANDBOX COPY of public/demo/architecture.js (README_UI_3D.md, part D): the live sandbox draws the
+// SANDBOX COPY of public/demo/architecture.js: the live sandbox draws the
 // prototype's city with it. The demo keeps the original.
 // Building geometry for the 3D demo, from the specs of buildings.js. Pure logic (no DOM, no
 // three.js): it returns flat vertex arrays per material, already in three.js axes (x east, y up,

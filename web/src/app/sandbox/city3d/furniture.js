@@ -1,4 +1,4 @@
-// SANDBOX COPY of public/demo/furniture.js (README_UI_3D.md, part D): the live sandbox draws the
+// SANDBOX COPY of public/demo/furniture.js: the live sandbox draws the
 // prototype's city with it. The demo keeps the original.
 // Street furniture layout for the 3D demo: lamps, street trees, benches, litter bins and hydrants
 // along every sidewalk that faces a road, plus benches around the parks. Pure logic (no DOM, no

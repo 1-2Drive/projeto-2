@@ -44,8 +44,8 @@ const UP = new THREE.Vector3(0, 1, 0);
 const ONE = new THREE.Vector3(1, 1, 1);
 
 /**
- * Every track of the scenario in the scene, at its interpolated pose (agents-layer of README_UI_3D.md,
- * B3): the ego (the Urus, in the renderer's focus group the cameras follow), vehicles (Clio clones),
+ * Every track of the scenario in the scene, at its interpolated pose:
+ * the ego (the Urus, in the renderer's focus group the cameras follow), vehicles (Clio clones),
  * cyclists, other objects and the pedestrian crowd. Agents disappear while their state is invalid.
  */
 export class AgentsLayer {

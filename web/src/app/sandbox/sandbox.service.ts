@@ -61,7 +61,7 @@ function serverUrl(): string {
 }
 
 /**
- * Live sandbox (README_UI_3D.md, part D): the synthetic city of the prototype runs in the browser
+ * Live sandbox: the synthetic city of the prototype runs in the browser
  * and the ego drives itself with the decisions of the Python server (the benchmark's ML model and
  * A* planner). The run is recorded at 10 Hz as a Scenario that grows in place, which the layers
  * (map, agents, plan, predictions, cone) and the charts draw.

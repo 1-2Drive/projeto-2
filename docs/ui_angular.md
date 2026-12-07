@@ -2,7 +2,7 @@
 
 Aplicação web em `web/` que mostra em 3D um carro autónomo (o ego) a conduzir sozinho numa cidade sintética, com trânsito e peões que reagem. A cidade é simulada no browser. As decisões do ego vêm do servidor Python ([servidor_sandbox.md](servidor_sandbox.md)), com o modelo de previsão ([modelos_previsao.md](modelos_previsao.md)) e o A\* do benchmark. Por cima da cena, a UI mostra o que o planeador calculou: o plano, as trajetórias previstas e o cone de incerteza.
 
-O histórico das decisões e dos passos de construção está no [README_UI_3D.md](../README_UI_3D.md). A UI começou como um *replay* de cenários Waymo, removido a 7 de dezembro de 2026. Hoje só mostra o sandbox.
+A UI começou como um *replay* de cenários Waymo, removido a 7 de dezembro de 2026. Hoje só mostra o sandbox.
 
 ## Como correr
 
@@ -147,7 +147,7 @@ As atribuições estão em `web/public/models/CREDITS.md`. Na mesma pasta há mo
 
 ## Limitações e trabalho em aberto
 
-- **Corridas longas:** em 600 s simulados ainda há colisões e vermelhos passados pelo ego, a partir dos ~6 minutos. O servidor não falhou nenhuma decisão, por isso a causa está no plano ou na forma como o ego o segue. Os números estão no [README_UI_3D.md](../README_UI_3D.md), secção S2.
+- **Corridas longas:** em 600 s simulados ainda há colisões e vermelhos passados pelo ego, a partir dos ~6 minutos. O servidor não falhou nenhuma decisão, por isso a causa está no plano ou na forma como o ego o segue.
 - **Só o ego é planeado:** os outros carros conduzem com o IDM da demo. Reagem ao ego, mas não usam previsões.
 - **Só local:** o servidor está em `127.0.0.1`. Não há configuração para publicar a app noutro sítio.
 - **Cidade sintética:** o modelo foi treinado com dados da Waymo, mas aqui conduz numa grelha regular com trânsito simulado.

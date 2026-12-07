@@ -145,4 +145,4 @@ A UI mostra o tempo de cada decisão no painel "Planning". Um plano deixa de ser
 - Uma só decisão de cada vez: não serve vários clientes em simultâneo sem esperas.
 - A previsão ML só cobre veículos em movimento. Peões, ciclistas e carros parados usam velocidade constante.
 - O plano é só de velocidade ao longo da rota: o ego não muda de faixa nem se desvia.
-- O defeito da grelha de estados (a travagem perde-se) continua no benchmark do artigo. O sandbox evita-o com a grelha mais fina, mas aplicar a correção ao benchmark muda a tabela 4 e o artigo (ver [README_UI_3D.md](../README_UI_3D.md), secção S1).
+- O defeito da grelha de estados (a travagem perde-se) continua no benchmark do artigo. O sandbox evita-o com a grelha mais fina, mas aplicar a correção ao benchmark muda a tabela 4 e o artigo.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Exports Waymo scenarios for the 3D web UI (README_UI_3D.md, sections 3 and 4).
+Exports Waymo scenarios for the 3D web UI.
 
 For every exported scenario it writes a folder with the replay (tracks, map, traffic
 lights) and the Predict-to-Plan overlay of each planning scene (reference path, the four

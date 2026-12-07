@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Decision server of the closed-loop sandbox (README_UI_3D.md, part D), with FastAPI and uvicorn.
+Decision server of the closed-loop sandbox, with FastAPI and uvicorn.
 
 Trains the models of the benchmark once (same split and tuning as scripts/run_predict_to_plan.py),
 then answers on http://127.0.0.1:8770:

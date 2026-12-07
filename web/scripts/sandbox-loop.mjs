@@ -1,4 +1,4 @@
-// Closed-loop check of the sandbox without the UI (README_UI_3D.md, part D, step S2).
+// Closed-loop check of the sandbox without the UI.
 // Runs the synthetic city of sim.js with the ego driven by the decision server, waiting for every
 // decision (so the run is reproducible), and reports how it drove.
 //

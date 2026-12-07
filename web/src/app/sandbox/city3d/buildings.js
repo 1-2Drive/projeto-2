@@ -1,4 +1,4 @@
-// SANDBOX COPY of public/demo/buildings.js (README_UI_3D.md, part D): the live sandbox draws the
+// SANDBOX COPY of public/demo/buildings.js: the live sandbox draws the
 // prototype's city with it. The demo keeps the original.
 // Building layout for the 3D demo: which kind of building stands on each lot, how tall, in which
 // facade style, with which setbacks. Pure logic (no DOM, no three.js) so it can be tested in Node.

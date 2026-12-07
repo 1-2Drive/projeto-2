@@ -40,7 +40,7 @@ function horizonEllipse(origin: Point2, heading: number, fwd: [number, number], 
 
 /**
  * The cone of one obstacle as ellipses at every horizon step k = 0..30: from a point at k = 0
- * growing to the 1 s ellipse, then interpolated to the 3 s one (README_UI_3D.md, B3).
+ * growing to the 1 s ellipse, then interpolated to the 3 s one.
  */
 export function coneEllipses(origin: Point2, u: ObstacleUncertainty): ConeEllipse[] {
   const b1 = u.byHorizon.get(1);
@@ -83,7 +83,7 @@ function ellipsePoint(e: ConeEllipse, theta: number): Point2 {
 }
 
 /**
- * Uncertainty cone of the ML model (uncertainty-layer of README_UI_3D.md, B3), for the obstacles the
+ * Uncertainty cone of the ML model, for the obstacles the
  * decision predicted with ML (a CV decision has none):
  * a translucent band swept by the ellipses from 0 to 3 s, with outlines at 1 and 3 s.
  */

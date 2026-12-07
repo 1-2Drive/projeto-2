@@ -10,7 +10,7 @@ import { VehicleFactory } from './vehicle-factory';
 
 /** Accent colour of the UI: the prototype's route ribbon. */
 export const ACCENT = '#22d3ee';
-/** Colours of the prediction sources (README_UI_3D.md, B3). */
+/** Colours of the prediction sources. */
 export const SOURCE_COLORS: Record<PredictionSource, string> = {
   ml: MODE_COLORS.ml,
   cv: MODE_COLORS.cv,
@@ -93,7 +93,7 @@ const groundZ = (track: Track | undefined, step: number, fallback: number) => {
 };
 
 /**
- * Predict-to-Plan overlay of the decision being followed (planning-layer of README_UI_3D.md, B3):
+ * Predict-to-Plan overlay of the decision being followed:
  * the plan as the prototype's cyan route ribbon, the reference path, the predicted trajectories
  * (each obstacle with the source the planner used for it), a translucent ghost ego driving the
  * plan, its OBB footprint and 3.5 m clearance circle, and rings under the obstacles.

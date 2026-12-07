@@ -1,5 +1,5 @@
 """
-Serialization of Waymo scenarios for the 3D web UI (README_UI_3D.md, section 3).
+Serialization of Waymo scenarios for the 3D web UI.
 
 Pure functions: they take a scenario_pb2.Scenario and return DataFrames with the columns
 of the CSV files the UI reads. Positions are relative to the scenario origin, the
@@ -158,8 +158,7 @@ def planning_frames(
     scenes: Sequence[PlannedScene], origin: Origin, modes: Sequence[PlanMode] = UI_PLAN_MODES
 ) -> Dict[str, pd.DataFrame]:
     """
-    ego_paths, predictions, ml_uncertainty, plans and plan_summary (section 3 of
-    README_UI_3D.md) for the planning scenes of one scenario. Modes are written with their
+    ego_paths, predictions, ml_uncertainty, plans and plan_summary for the planning scenes of one scenario. Modes are written with their
     UI identifier (reactive, cv, ml, ml_2d, oracle).
     """
     ego_rows, pred_rows, unc_rows, plan_rows, summary_rows = [], [], [], [], []

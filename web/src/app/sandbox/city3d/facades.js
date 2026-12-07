@@ -1,4 +1,4 @@
-// SANDBOX COPY of public/demo/facades.js (README_UI_3D.md, part D): the live sandbox draws the
+// SANDBOX COPY of public/demo/facades.js: the live sandbox draws the
 // prototype's city with it. The demo keeps the original. Changed: mulberry32 comes from ../sim.js.
 // Facade textures and materials for the procedural buildings (see architecture.js), drawn once on
 // canvases at start-up. Each facade tile is 4 bays x 4 floors, 128 px per bay and per floor, and

@@ -1,5 +1,5 @@
 /**
- * The prediction the live planner uses for the moving vehicles (README_UI_3D.md, part D): the
+ * The prediction the live planner uses for the moving vehicles: the
  * trained ML model, or constant velocity to compare. In the order of the toolbar buttons.
  */
 export const PLAN_MODES = ['ml', 'cv'] as const;

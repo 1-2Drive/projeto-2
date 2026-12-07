@@ -12,7 +12,7 @@ import {
   rigUrus,
 } from './look/vehicle-rig';
 
-/** Models of README_UI_3D.md, B5 (paths relative to the app's base URL). */
+/** glTF models of the vehicles and pedestrians (paths relative to the app's base URL). */
 export const MODEL_URLS = {
   ego: 'models/2019_lamborghini_urus.glb',
   vehicle: 'models/renault_clio_moschino.glb',
