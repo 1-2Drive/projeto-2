@@ -1,4 +1,4 @@
-import { Autopilot, Decision, HISTORY, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
+import { Autopilot, Decision, HISTORY, MAX_DECEL, OBSERVATION_RADIUS, STOP_CLEARANCE, boxesOverlap } from './autopilot';
 import { World } from './sim';
 
 const box = (x: number, y: number, heading = 0, length = 4.5, width = 1.9) => ({ x, y, heading, length, width });
@@ -27,6 +27,24 @@ describe('boxesOverlap', () => {
 });
 
 describe('Autopilot', () => {
+  it('slows below the plan when the ego is ahead of where the plan expected it, and never speeds up to catch up', () => {
+    const world = new World({ seed: 11, agents: 32 });
+    const pilot = new Autopilot(world, { decide: async () => fakeDecision([0]) });
+    // A plan at a steady 5 m/s from where the ego was when it asked (odometer 0).
+    const v = Array.from({ length: 31 }, () => 5);
+    const s = v.map((_, k) => 0.5 * k);
+    pilot.plan = { t0: world.t, v, s, odo0: 0, decision: fakeDecision(v) };
+    const ego = { ...world.ego, v: 5 };
+    pilot.odometer = 0.5; // on the plan (0.1 s later it expects 0.5 m)
+    expect(pilot.control(ego)).toBeCloseTo(0);
+    pilot.odometer = 0.8; // 0.3 m ahead: target 5 - 0.3 = 4.7 m/s
+    expect(pilot.control(ego)).toBeCloseTo((4.7 - 5) / 0.1);
+    pilot.odometer = 5; // far ahead: the hardest braking
+    expect(pilot.control(ego)).toBe(-6);
+    pilot.odometer = 0; // behind: the plan's speed, no more
+    expect(pilot.control(ego)).toBeCloseTo(0);
+  });
+
   it('records the last second of everyone at 10 Hz', () => {
     const world = new World({ seed: 11, agents: 32 });
     const pilot = new Autopilot(world, { decide: async () => fakeDecision([0]) });
@@ -55,7 +73,12 @@ describe('Autopilot', () => {
       expect(a.id).not.toBe(world.ego.id);
     }
     expect(obs.agents.some((a) => a.type === 'PEDESTRIAN')).toBe(true);
-    if (obs.stop_s !== null) expect(obs.stop_s).toBeGreaterThanOrEqual(world.ego.length / 2 + STOP_CLEARANCE);
+    if (obs.stop_s !== null) {
+      // STOP_CLEARANCE before the line, but never closer than the ego can still stop
+      const stop = world.egoStopTarget(world.ego)!;
+      const reachable = world.ego.length / 2 + world.ego.v ** 2 / (2 * MAX_DECEL);
+      expect(obs.stop_s).toBeCloseTo(Math.max(stop.dist - STOP_CLEARANCE, reachable + 0.01), 6);
+    }
   });
 
   it('follows the speed of a recent plan and falls back to the IDM without one', async () => {
