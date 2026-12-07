@@ -58,7 +58,8 @@ A cada 10 Hz: recordStep() acrescenta um passo ao Scenario ─► camadas 3D e p
    - os 60 m da rota à frente do ego (o caminho do A\*);
    - o limite de velocidade;
    - a linha de paragem (vermelho, saída do cruzamento bloqueada ou destino), nunca mais perto do que a distância a que o ego ainda consegue parar;
-   - a fonte de previsão (`ml` ou `cv`).
+   - a fonte de previsão (`ml` ou `cv`);
+   - os semáforos a menos de 140 m: a linha de paragem de cada faixa que chega a um cruzamento, a direção da faixa e o estado. O modelo usa-os para prever os outros veículos.
 
    O formato está em [servidor_sandbox.md](servidor_sandbox.md).
 3. **Seguir o plano.** O ego continua nas faixas da sua rota. Só a aceleração vem do plano: tenta ter, 0,1 s depois, a velocidade que o plano pede, entre −6 e +3 m/s². Um plano com mais de 1,5 s deixa de ser seguido e o IDM da demo toma conta.

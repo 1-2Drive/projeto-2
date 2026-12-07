@@ -8,11 +8,19 @@
 // Plain JavaScript so that the Node closed-loop check (web/scripts/sandbox-loop.mjs) and the
 // Angular app use the same code.
 
+import { SIGNAL_STATE, citySignalLanes } from './city-map.js';
+import { lightState } from './sim.js';
+
 export const STEP = 0.1; // 10 Hz, as the Waymo data
 export const HISTORY = 11; // 1 s of history + the present
 export const PED_ID_OFFSET = 10000; // pedestrians get ids after the vehicles
 export const OBSERVATION_RADIUS = 60; // m around the ego
 export const PATH_LENGTH = 60; // m of route sent as the A* reference path
+/**
+ * Traffic signals sent with the observation: those within this distance of the ego. The server
+ * predicts vehicles up to 50 m from the ego, and each one looks for a signal up to 80 m ahead.
+ */
+export const SIGNAL_RADIUS = 140;
 /**
  * Clearance the planner keeps between the ego's front and a stop line: twice its box margin
  * (src/sandbox/live_decision.py, BOX_MARGIN = 0.5), plus 5 cm so that standing still is clear.
@@ -83,6 +91,12 @@ export class Autopilot {
       mlAgents: 0,
       decideMs: 0,
     };
+    /** The stop line of every signal-controlled lane: its end, and the lane's direction there. */
+    this.signals = citySignalLanes(world.city).map((lane) => {
+      const a = lane.pts[lane.pts.length - 2];
+      const b = lane.pts[lane.pts.length - 1];
+      return { x: b.x, y: b.y, heading: Math.atan2(b.y - a.y, b.x - a.x), approachKey: lane.approachKey };
+    });
     world.egoControl = (V) => this.control(V);
     this.record();
   }
@@ -216,6 +230,10 @@ export class Autopilot {
       stop_s: stopS,
       stop_reason: stop ? stop.reason : null,
       source: this.source,
+      // The traffic lights around, for the traffic-signal features of the vehicles (Waymo names).
+      signals: this.signals
+        .filter((s) => Math.hypot(s.x - ego.x, s.y - ego.y) <= SIGNAL_RADIUS)
+        .map((s) => ({ x: s.x, y: s.y, heading: s.heading, state: SIGNAL_STATE[lightState(w.city, s.approachKey, w.t)] })),
     };
   }
 

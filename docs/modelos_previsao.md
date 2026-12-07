@@ -6,6 +6,8 @@ Os modelos que preveem para onde vão os outros veículos, usados pelo planeador
 
 ```bash
 python scripts/preprocess_at_scale.py          # TFRecords -> data/processed/predict_to_plan_samples.csv
+python scripts/add_signal_features.py          # acrescenta as variáveis de semáforo a uma tabela existente
+python scripts/evaluate_signal_features.py     # o HistGB com e sem semáforos, no mesmo teste
 python scripts/run_predict_to_plan.py          # benchmark completo nas partições fixas train/val/test
 python scripts/compare_alternative_models.py   # ridge, k-vizinhos e SVR com a mesma representação; curva de aprendizagem
 pytest tests/test_predict_to_plan.py tests/test_prediction_threads.py
@@ -56,21 +58,65 @@ As definições usadas não são todas iguais:
 | `data/processed/train.csv`, `val.csv`, `test.csv` | 4 267 / 1 075 / 800 | 124 / 27 / 27 | `run_predict_to_plan.py` (benchmark e artigo) |
 | `data/processed/predict_to_plan_samples.csv` | 14 844 | 487 (do shard `training.tfrecord-00000-of-01000`) | `benchmark_models.py`: servidor do sandbox e exportador da UI |
 
-As três partições fixas **não têm** as colunas do veículo da frente (`lead_gap`, `lead_speed`, `lead_closing_speed`). Quando faltam, `add_agent_frame_features` avisa e preenche-as como se não houvesse ninguém à frente. Nessas partições, o modelo não pode usar o veículo da frente (ver Limitações).
+As três partições fixas **não têm** as colunas do veículo da frente (`lead_gap`, `lead_speed`, `lead_closing_speed`) nem as do semáforo (`signal_*`). O `add_agent_frame_features` avisa e preenche-as: sem ninguém à frente e sem semáforo.
+- **Veículo da frente:** as colunas preenchidas entram no modelo, mas são constantes, por isso o modelo não pode usar o veículo da frente nessas partições.
+- **Semáforo:** os modelos só usam as variáveis de semáforo quando a tabela de treino as tem (`PandasFeaturePipeline.agent_frame_feature_cols`). Nas partições fixas, as variáveis ficam exatamente as de antes e os resultados do benchmark não mudam. Mesmo constantes, quatro colunas a mais mudariam as escolhas aleatórias da floresta aleatória e da árvore de decisão.
+
+O `predict_to_plan_samples.csv` tem as colunas de semáforo, acrescentadas pelo `add_signal_features.py` sem extrair as amostras outra vez. O script procura cada linha no shard por `(scenario_id, track_id, current_time_step)` e confirma a posição. As outras colunas ficaram iguais.
 
 ## Variáveis do modelo
 
 As posições e direções absolutas (`ego_x`, `agent_x`, `agent_heading`, ...) **nunca** entram no modelo. Servem só para mudar de referencial. Assim, o modelo não aprende "onde" no mapa as coisas acontecem.
 
-Os modelos atuais usam as 21 variáveis de `AGENT_FRAME_FEATURE_COLS`:
+Os modelos atuais usam as 25 variáveis de `AGENT_FRAME_FEATURE_COLS` (21 quando a tabela de treino não tem as de semáforo):
 
 | Grupo | Variáveis | Significado |
 |---|---|---|
 | Movimento próprio, no referencial do veículo | `agent_speed`, `v_lon`, `v_lat`, `agent_accel_est`, `yaw_rate_1s`, `past_lon_1s`, `past_lat_1s`, `past_speed_mean` | Velocidade para a frente e para o lado, deslocamento no último segundo, variação da direção, e `agent_accel_est` = velocidade atual − velocidade média do último segundo |
 | Veículo da frente | `lead_gap`, `lead_speed`, `lead_closing_speed` | O utilizador da estrada mais próximo num corredor de 60 m à frente e ±1,8 m para o lado: distância entre para-choques, velocidade e velocidade de aproximação. Sem ninguém: 100 m, a própria velocidade e 0 |
+| Semáforo da faixa | `signal_dist`, `signal_stop`, `signal_caution`, `signal_go` | A linha de paragem do semáforo da própria faixa, à frente: distância ao longo da faixa (m) e o estado (vermelho, amarelo ou verde, incluindo setas e intermitentes). Sem semáforo: 100 m e os três a 0. Com estado desconhecido: a distância e os três a 0 (ver "Semáforos") |
 | Relação com o ego | `rel_x`, `rel_y`, `rel_vx`, `rel_vy`, `rel_heading`, `distance_to_ego`, `closing_speed`, `ttc`, `azimuth_angle`, `ego_speed` | Posição e velocidade relativas no referencial do ego, velocidade de aproximação, tempo até à colisão (limitado a 99 s) e ângulo |
 
 `FEATURE_COLS` é a primeira versão (velocidades e deslocamentos nos eixos do mapa). Fica para comparar, com `frame="global"`.
+
+### Semáforos
+
+**Como se calculam.** Os dados da Waymo guardam, para cada passo, o estado dos semáforos (`dynamic_map_states`). Cada estado está ligado a uma faixa controlada e a uma linha de paragem (`stop_point`). Para cada veículo, o `SequenceExtractor.signal_features`:
+1. mede a direção de cada faixa controlada junto da sua linha de paragem;
+2. fica com as linhas que estão na faixa do veículo e à frente dele: mesmo sentido (até 45°), a menos de 1,8 m da linha da faixa (medido no referencial da faixa, para que um pequeno erro de direção do veículo não a tire da faixa), e entre −1 m e 80 m à frente (−1 m porque a frente pode já ter passado a linha);
+3. escolhe a mais próxima e devolve a distância e o estado.
+
+Os estados Waymo ficam em três indicadores: `signal_stop` (STOP, ARROW_STOP e FLASHING_STOP), `signal_caution` (CAUTION, ARROW_CAUTION e FLASHING_CAUTION) e `signal_go` (GO e ARROW_GO).
+
+**Nos dados.** No `predict_to_plan_samples.csv`, 31 % das amostras têm um semáforo à frente:
+
+| Estado | Amostras |
+| :--- | ---: |
+| Vermelho | 2 121 |
+| Verde | 1 976 |
+| Desconhecido | 308 |
+| Amarelo | 190 |
+
+Os carros comportam-se de forma diferente:
+- com um vermelho a menos de 30 m, percorrem em 3 s só **54 %** do que a velocidade constante prevê;
+- com um verde a menos de 30 m, percorrem **123 %**, porque aceleram;
+- sem semáforo, percorrem 102 %.
+
+**O que ganha o modelo** (`evaluate_signal_features.py`: o HistGB afinado como no servidor, com e sem as variáveis, na mesma divisão por cenário de 75 / 25 %; erro final a 3 s, FDE):
+
+| Situação | Amostras de teste | Sem semáforos | Com semáforos | Diferença |
+| :--- | ---: | ---: | ---: | ---: |
+| Todas | 3 610 | 2,441 m | 2,381 m | −2,5 % |
+| Vermelho a menos de 30 m | 202 | 1,799 m | 1,467 m | −18,5 % |
+| Vermelho a 30–80 m | 251 | 2,095 m | 1,907 m | −9,0 % |
+| Verde a menos de 30 m | 302 | 2,612 m | 2,582 m | −1,1 % |
+| Verde a 30–80 m | 196 | 2,203 m | 2,168 m | −1,6 % |
+| Sem semáforo | 2 487 | 2,470 m | 2,466 m | −0,2 % |
+
+As duas versões escolhem os mesmos hiperparâmetros. Com mais 5 divisões (sementes 1 a 5, com esses hiperparâmetros):
+- perto de vermelhos, o erro desce sempre, entre 10 % e 16 %;
+- no total, varia entre +0,2 % e −1,9 %;
+- sem semáforo, as diferenças ficam entre −0,4 % e +1,0 %, ou seja, ruído.
 
 ## Modelos
 
@@ -158,14 +204,16 @@ As métricas a 5 s usam só as amostras em que o veículo foi observado 5 s depo
 |---|---|
 | `tests/test_predict_to_plan.py` | Extrator, variáveis, preditores, afinação, intervalo e calibração, métricas, partições |
 | `tests/test_prediction_threads.py` | As previsões em lotes pequenos (numa só thread) são iguais às com paralelismo |
-| `tests/test_sandbox.py` | As variáveis calculadas ao vivo são iguais às do extrator no mesmo histórico |
+| `tests/test_signal_features.py` | As regras do semáforo (faixa, sentido, distância, estado), e que os modelos só usam as variáveis de semáforo quando a tabela de treino as tem |
+| `tests/test_sandbox.py` | As variáveis calculadas ao vivo são iguais às do extrator no mesmo histórico, com um semáforo |
 
 ## Limitações
 
 - Só os veículos em movimento, com 1 s de histórico e perto do ego, têm previsão do modelo. Peões, ciclistas e veículos parados usam velocidade constante.
 - Cada veículo é previsto sozinho: o modelo vê o veículo da frente e o ego, mas não prevê as interações entre todos.
 - Prevê um único futuro por veículo (com um intervalo à volta), não várias hipóteses ("vira ou segue em frente").
-- Não usa o mapa: faixas, semáforos e limites de velocidade não entram nas variáveis.
-- As partições fixas não têm as colunas do veículo da frente, por isso o benchmark do `run_predict_to_plan.py` treina sem elas. A tabela de importâncias em [predict_to_plan_results.md](predict_to_plan_results.md) inclui essas colunas, por isso não saiu das partições atuais. Para comparar com o `predict_to_plan_samples.csv`, é preciso extrair as partições outra vez e voltar a correr o benchmark.
+- Do mapa, só usa o semáforo da própria faixa. A geometria das faixas, os limites de velocidade, as passadeiras e os sinais de STOP não entram nas variáveis.
+- O semáforo é procurado em linha reta ao longo da direção da faixa controlada. Um veículo a mais de 80 m da linha, ou numa curva antes dela, pode não o encontrar. Quando várias faixas partilham a mesma linha de paragem (em frente e a virar), conta a mais próxima da linha do veículo, que pode não ser a da manobra que ele vai fazer.
+- As partições fixas não têm as colunas do veículo da frente nem as do semáforo, por isso o benchmark do `run_predict_to_plan.py` treina sem elas. Para usar os semáforos no benchmark, o `add_signal_features.py --files train.csv val.csv test.csv` acrescenta-as, mas isso muda os resultados do artigo. A tabela de importâncias em [predict_to_plan_results.md](predict_to_plan_results.md) inclui essas colunas, por isso não saiu das partições atuais. Para comparar com o `predict_to_plan_samples.csv`, é preciso extrair as partições outra vez e voltar a correr o benchmark.
 - O servidor do sandbox e o benchmark treinam em dados diferentes (`predict_to_plan_samples.csv` contra as partições fixas) e com definições de amostra diferentes (ver a tabela em "Amostras").
 - O sandbox usa o modelo numa cidade sintética, com trânsito simulado, diferente dos dados da Waymo em que foi treinado.

@@ -15,6 +15,9 @@ import pandas as pd
 
 # Gap used when there is no vehicle ahead (same value as SequenceExtractor.LEAD_NONE_GAP)
 LEAD_NONE_GAP = 100.0
+# Distance used when there is no traffic signal ahead (same value as SequenceExtractor.SIGNAL_NONE_DIST)
+SIGNAL_NONE_DIST = 100.0
+SIGNAL_COLS = ["signal_dist", "signal_stop", "signal_caution", "signal_go"]
 
 
 class PandasFeaturePipeline:
@@ -82,6 +85,10 @@ class PandasFeaturePipeline:
         "lead_gap",
         "lead_speed",
         "lead_closing_speed",
+        "signal_dist",
+        "signal_stop",
+        "signal_caution",
+        "signal_go",
         "rel_x",
         "rel_y",
         "rel_vx",
@@ -93,6 +100,17 @@ class PandasFeaturePipeline:
         "azimuth_angle",
         "ego_speed",
     ]
+
+    @staticmethod
+    def agent_frame_feature_cols(df: pd.DataFrame, cols: List[str]) -> List[str]:
+        """
+        The agent-frame inputs of a model trained on df: the traffic-signal features only when df
+        has them. A table without them keeps exactly the inputs it always had, so the models trained
+        on it do not change (constant columns would still change a random forest's random draws).
+        """
+        if all(c in df.columns for c in SIGNAL_COLS):
+            return list(cols)
+        return [c for c in cols if c not in SIGNAL_COLS]
 
     TARGET_REGRESSION_COLS = [
         "future_dx_1s",
@@ -247,6 +265,18 @@ class PandasFeaturePipeline:
                 df_feat["lead_speed"] = df_feat["v_lon"]
             if "lead_closing_speed" not in df_feat.columns:
                 df_feat["lead_closing_speed"] = 0.0
+
+        # The same for the traffic-signal features: older tables read as "no signal ahead"
+        # (scripts/add_signal_features.py adds them to a table without extracting it again).
+        if any(col not in df_feat.columns for col in SIGNAL_COLS):
+            warnings.warn(
+                "Traffic-signal columns are missing: assuming no signal ahead. "
+                "Run scripts/add_signal_features.py to use the traffic-signal features.",
+                stacklevel=2,
+            )
+            for col in SIGNAL_COLS:
+                if col not in df_feat.columns:
+                    df_feat[col] = SIGNAL_NONE_DIST if col == "signal_dist" else 0
         return df_feat
 
     @staticmethod

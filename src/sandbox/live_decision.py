@@ -16,8 +16,12 @@ the Predict-to-Plan pipeline, using the code of the benchmark unchanged:
 Observation (JSON):
     {"ego": {"length", "width", "history": [[x, y, vx, vy, heading] | null] * 11},
      "agents": [{"id", "type": "VEHICLE"|"PEDESTRIAN"|"CYCLIST"|"OTHER", "length", "width", "history": [...] * 11}],
-     "path": [[x, y], ...], "max_speed": m/s, "stop_s": m | null, "source": "ml"|"cv"}
+     "path": [[x, y], ...], "max_speed": m/s, "stop_s": m | null, "source": "ml"|"cv",
+     "signals": [{"x", "y", "heading", "state": "STOP"|"CAUTION"|"GO"|"UNKNOWN"}]}
 stop_s is the distance along the path, from the ego's centre, of the line where its front must stop.
+signals (optional) are the traffic lights around: the stop point of each controlled lane, the lane's
+direction there and its present state. They become a Waymo map lane and its lane state, so that the
+extractor computes the signal features of the vehicles as it does on recorded scenarios.
 History entries are oldest first; the last one is the present. Map coordinates in metres.
 """
 
@@ -27,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from waymo_open_dataset.protos import scenario_pb2
+from waymo_open_dataset.protos import map_pb2, scenario_pb2
 
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.benchmark_models import BenchmarkModels
@@ -57,6 +61,14 @@ STOP_BOX = (0.2, 9.0)  # the stop line: thin along the path, wider than the road
 NEAR_PATH = 6.5  # m: farther than this from the path, no box can touch the ego's
 STOP_LINE_ID = -1  # track id of the virtual obstacle on the stop line
 DEFAULT_HEIGHT = {"VEHICLE": 1.6, "PEDESTRIAN": 1.8, "CYCLIST": 1.7, "OTHER": 1.5}
+SIGNAL_STATES = {
+    "UNKNOWN": map_pb2.TrafficSignalLaneState.LANE_STATE_UNKNOWN,
+    "STOP": map_pb2.TrafficSignalLaneState.LANE_STATE_STOP,
+    "CAUTION": map_pb2.TrafficSignalLaneState.LANE_STATE_CAUTION,
+    "GO": map_pb2.TrafficSignalLaneState.LANE_STATE_GO,
+}
+SIGNAL_LANE_ID0 = 1_000_000  # map ids of the signal lanes (no clash with track ids)
+SIGNAL_LANE_HALF = 5.0  # m of lane drawn on each side of the stop point, for its direction
 
 
 def live_extractor() -> SequenceExtractor:
@@ -96,7 +108,31 @@ def observation_to_scenario(obs: Dict[str, Any]) -> scenario_pb2.Scenario:
         if int(agent["id"]) == 0:
             raise ValueError("track id 0 is reserved for the ego")
         _add_track(sc, agent["id"], agent.get("type", "VEHICLE"), agent.get("length", 4.5), agent.get("width", 1.9), agent["history"])
+    _add_signals(sc, obs.get("signals") or [])
     return sc
+
+
+def _add_signals(scenario: scenario_pb2.Scenario, signals) -> None:
+    """
+    Each signal as Waymo has it: a short straight map lane through the stop point, in the lane's
+    direction, and its state at every step (the present one, held over the second of history).
+    """
+    states = [scenario.dynamic_map_states.add() for _ in range(HISTORY_STEPS + 1)]
+    for i, sig in enumerate(signals):
+        state = str(sig.get("state", "UNKNOWN")).upper()
+        if state not in SIGNAL_STATES:
+            raise ValueError(f"signal {i}: unknown state {sig.get('state')!r}")
+        x, y, h = float(sig["x"]), float(sig["y"]), float(sig["heading"])
+        lane = scenario.map_features.add()
+        lane.id = SIGNAL_LANE_ID0 + i
+        for k in (-1, 1):
+            p = lane.lane.polyline.add()
+            p.x, p.y = x + k * SIGNAL_LANE_HALF * np.cos(h), y + k * SIGNAL_LANE_HALF * np.sin(h)
+        for dms in states:
+            ls = dms.lane_states.add()
+            ls.lane = lane.id
+            ls.state = SIGNAL_STATES[state]
+            ls.stop_point.x, ls.stop_point.y = x, y
 
 
 def live_samples(scenario: scenario_pb2.Scenario) -> pd.DataFrame:
