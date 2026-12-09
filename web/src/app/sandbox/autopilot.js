@@ -64,13 +64,14 @@ function sampleAt(values, k) {
 }
 
 const STANDSTILL = 0.15; // m/s
+const HARD_BRAKE = 3; // m/s^2: a harder brake than this is an event (as hard_brake in the offline benchmark)
 
 export class Autopilot {
   /**
    * @param world a World of sim.js
    * @param options.decide async (observation) => decision (the server's answer)
    * @param options.replanEvery seconds of simulated time between decisions
-   * @param options.source 'ml' or 'cv': which prediction the planner uses
+   * @param options.source 'ml', 'cv' or 'none': which prediction the planner uses
    * @param options.staleAfter seconds after which a plan is no longer followed
    */
   constructor(world, { decide, pedestrians = null, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
@@ -99,6 +100,12 @@ export class Autopilot {
     this.pedOverlap = new Set();
     this.stats = {
       pedContacts: 0,
+      hardBrakes: 0,
+      maxDecel: 0,
+      jerkSq: 0,
+      jerkN: 0,
+      prevAcc: null,
+      braking: false,
       decisions: 0,
       failures: 0,
       fallbackTime: 0,
@@ -124,6 +131,16 @@ export class Autopilot {
     this.stats.time += dt;
     this.stats.distance += this.world.ego.v * dt;
     this.odometer += this.world.ego.v * dt;
+    const acc = this.world.ego.acc ?? 0;
+    this.stats.maxDecel = Math.max(this.stats.maxDecel, -acc);
+    if (acc < -HARD_BRAKE && !this.stats.braking) this.stats.hardBrakes++;
+    this.stats.braking = acc < -HARD_BRAKE;
+    if (this.stats.prevAcc !== null) {
+      const jerk = (acc - this.stats.prevAcc) / dt;
+      this.stats.jerkSq += jerk * jerk;
+      this.stats.jerkN++;
+    }
+    this.stats.prevAcc = acc;
     if (!this.following()) this.stats.fallbackTime += dt;
     this.clock += dt;
     while (this.clock >= STEP - 1e-9) {
@@ -332,6 +349,9 @@ export class Autopilot {
       fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
       collisions: s.collisions,
       pedContacts: s.pedContacts,
+      hardBrakes: s.hardBrakes,
+      maxDecelMs2: +s.maxDecel.toFixed(2),
+      rmsJerk: +Math.sqrt(s.jerkSq / Math.max(s.jerkN, 1)).toFixed(2),
       egoRedLightViolations: this.world.stats.egoRedLightViolations,
       minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
       meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,

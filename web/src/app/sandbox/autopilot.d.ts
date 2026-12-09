@@ -23,7 +23,7 @@ export interface Observation {
   max_speed: number;
   stop_s: number | null;
   stop_reason: string | null;
-  source: 'ml' | 'cv';
+  source: 'ml' | 'cv' | 'none';
   /** Traffic lights within SIGNAL_RADIUS of the ego: stop point, lane direction, state, and red at each of the HORIZON_STEPS + 1 steps. */
   signals: { x: number; y: number; heading: number; state: 'STOP' | 'CAUTION' | 'GO'; must_stop: boolean[] }[];
 }
@@ -39,7 +39,7 @@ export interface DecisionPlanPoint {
 
 export interface Decision {
   plan: DecisionPlanPoint[];
-  predictions: Record<string, { source: 'ml' | 'cv'; points: [number, number][] }>;
+  predictions: Record<string, { source: 'ml' | 'cv' | 'none'; points: [number, number][] }>;
   uncertainty: Record<string, { heading: number; '1s': { fwd: [number, number]; lat: [number, number] }; '3s': { fwd: [number, number]; lat: [number, number] } }>;
   min_distance: number | null;
   clearance_violation: boolean;
@@ -59,6 +59,10 @@ export interface AutopilotSummary {
   failures: number;
   fallbackShare: number;
   collisions: number;
+  pedContacts: number;
+  hardBrakes: number;
+  maxDecelMs2: number;
+  rmsJerk: number;
   egoRedLightViolations: number;
   minGapM: number | null;
   meanMlAgents: number;
@@ -75,10 +79,10 @@ export class Autopilot {
     world: World,
     options?: {
       decide?: (obs: Observation) => Promise<Decision>;
-      pedestrians?: ((obs: object) => Promise<Record<string, { uses_crosswalk: boolean; target: [number, number] }>>) | null; replanEvery?: number; source?: 'ml' | 'cv'; staleAfter?: number },
+      pedestrians?: ((obs: object) => Promise<Record<string, { uses_crosswalk: boolean; target: [number, number] }>>) | null; replanEvery?: number; source?: 'ml' | 'cv' | 'none'; staleAfter?: number },
   );
   world: World;
-  source: 'ml' | 'cv';
+  source: 'ml' | 'cv' | 'none';
   history: Map<number, HistoryEntry[]>;
   plan: { t0: number; v: number[]; s?: number[]; odo0?: number; decision: Decision } | null;
   /** Distance driven by the ego (m). */

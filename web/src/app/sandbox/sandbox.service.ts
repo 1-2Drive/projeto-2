@@ -357,7 +357,7 @@ export class SandboxService {
 
     const predictions = new Map<number, Map<PredictionSource, Point2[]>>();
     for (const [id, p] of Object.entries(decision.predictions)) {
-      predictions.set(Number(id), new Map([[p.source, p.points.map(([x, y]) => ({ x, y }))]]));
+      predictions.set(Number(id), new Map([[p.source === 'none' ? 'cv' : p.source, p.points.map(([x, y]) => ({ x, y }))]]));
     }
     const uncertainty = new Map<number, ObstacleUncertainty>();
     for (const [id, u] of Object.entries(decision.uncertainty)) {
@@ -390,7 +390,7 @@ export class SandboxService {
     const t = decision.timing_ms;
     this.decision.set({
       t: t0,
-      source: obs.source,
+      source: obs.source === 'none' ? 'cv' : obs.source,
       stopReason: decision.stop_reason,
       mlAgents: decision.ml_agents,
       obstacles: Object.keys(decision.predictions).length,

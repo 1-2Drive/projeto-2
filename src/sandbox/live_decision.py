@@ -171,7 +171,8 @@ def predict_obstacles(
         if cur is None:
             continue
         x, y, vx, vy, _ = cur
-        trajectories[int(agent["id"])] = constant_velocity(x, y, vx, vy)
+        # "none": the reactive baseline, which sees where everyone is but not where they are going
+        trajectories[int(agent["id"])] = constant_velocity(x, y, 0.0 if source == "none" else vx, 0.0 if source == "none" else vy)
         used[int(agent["id"])] = "cv"
 
     intervals: Dict[int, Dict[str, Any]] = {}
