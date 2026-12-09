@@ -136,14 +136,33 @@ const paint = ['#e8e6e1', '#2f3237', '#8c1c13', '#2f5d8a', '#9aa1a6', '#1f6f5c',
 /** The prototype's low-poly car, shown while the glTF models load (or if they fail). */
 export function makeCar(len: number, wid: number, colorIdx: number): THREE.Group {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(carGeo.body, paint[colorIdx % paint.length]);
-  body.scale.set(len, 1, wid);
-  body.position.y = 0.66;
-  const cabin = new THREE.Mesh(carGeo.cabin, glassMat);
-  cabin.scale.set(len, 1, wid);
-  cabin.position.set(-0.06 * len, 1.22, 0);
+  // Side profile (x forward, y up, unit length), extruded across the width: sloped hood, windscreen and tail.
+  const shape = (pts: [number, number][]): THREE.Shape => {
+    const sh = new THREE.Shape();
+    pts.forEach(([x, y], i) => (i ? sh.lineTo(x * len, y) : sh.moveTo(x * len, y)));
+    return sh;
+  };
+  const extrude = (sh: THREE.Shape, w: number): THREE.BufferGeometry => {
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: w, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 2 });
+    geo.translate(0, 0, -w / 2);
+    return geo;
+  };
+  const body = new THREE.Mesh(
+    extrude(shape([[-0.5, 0.38], [-0.5, 0.92], [-0.28, 1.0], [0.3, 1.0], [0.5, 0.88], [0.5, 0.38]]), wid - 0.1),
+    paint[colorIdx % paint.length],
+  );
+  const cabin = new THREE.Mesh(extrude(shape([[-0.3, 1.0], [-0.2, 1.46], [0.08, 1.46], [0.26, 1.0]]), wid - 0.3), glassMat);
   body.castShadow = cabin.castShadow = true;
   g.add(body, cabin);
+  const lamp = (x: number, color: string) => {
+    for (const sz of [-1, 1]) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.28), new THREE.MeshBasicMaterial({ color }));
+      m.position.set(x * len, 0.8, sz * (wid / 2 - 0.3));
+      g.add(m);
+    }
+  };
+  lamp(0.505, '#fff4d6');
+  lamp(-0.505, '#b3201a');
   const wheels: { mesh: THREE.Mesh; front: boolean }[] = [];
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {

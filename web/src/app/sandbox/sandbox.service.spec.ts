@@ -50,7 +50,7 @@ describe('SandboxService', () => {
     expect(scenario.tracks).toHaveLength(91); // extended city: vehicles (ego included), cyclists, parked cars and pedestrians
     expect(scenario.sdc.states[0]?.z).toBeCloseTo(0.8); // Waymo convention: centre of the box
     expect(scenario.city.lanes.length).toBeGreaterThan(0);
-    expect(scenario.lights[0].length).toBe(68);
+    expect(scenario.lights[0].length).toBe(64);
     expect(TestBed.inject(PlaybackService).playing()).toBe(true);
   });
 
@@ -86,7 +86,7 @@ describe('SandboxService', () => {
     expect(kept(scenario.sdc.states)).toBeLessThanOrEqual(KEEP_STEPS + 100);
     expect(kept(scenario.lights)).toBeLessThanOrEqual(KEEP_STEPS + 100);
     expect(scenario.sdc.states[2000]).toBeDefined(); // the latest steps, at the same indices
-    expect(scenario.lights[2000]).toHaveLength(68);
+    expect(scenario.lights[2000]).toHaveLength(64);
     expect(scenario.sdc.firstStep).toBeGreaterThan(2000 - KEEP_STEPS - 100);
   });
 
