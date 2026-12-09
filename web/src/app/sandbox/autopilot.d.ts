@@ -73,7 +73,9 @@ export function boxesOverlap(
 export class Autopilot {
   constructor(
     world: World,
-    options?: { decide?: (obs: Observation) => Promise<Decision>; replanEvery?: number; source?: 'ml' | 'cv'; staleAfter?: number },
+    options?: {
+      decide?: (obs: Observation) => Promise<Decision>;
+      pedestrians?: ((obs: object) => Promise<Record<string, { uses_crosswalk: boolean; target: [number, number] }>>) | null; replanEvery?: number; source?: 'ml' | 'cv'; staleAfter?: number },
   );
   world: World;
   source: 'ml' | 'cv';

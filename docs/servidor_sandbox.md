@@ -155,3 +155,7 @@ Efeito no loop headless de 300 s (seeds 1, 5, 6, 7): colisões ML 3→0 e CV 4�
 - A previsão ML só cobre veículos em movimento. Peões, ciclistas e carros parados usam velocidade constante.
 - O plano é só de velocidade ao longo da rota: o ego não muda de faixa nem se desvia.
 - O defeito da grelha de estados (a travagem perde-se) continua no benchmark do artigo. O sandbox evita-o com a grelha mais fina, mas aplicar a correção ao benchmark muda a tabela 4 e o artigo.
+
+## POST /pedestrians
+
+Recebe a observação (agentes, `crosswalks`, `lanes`) e devolve `{id: {p_cross, uses_crosswalk, target}}` dos modelos de peões (`src/sandbox/pedestrians.py`). Os modelos são treinados no arranque a partir de `data/processed/pedestrian_samples.csv` (`scripts/preprocess_pedestrians.py`). Dica: em macOS com muitos cores, arrancar com `OMP_NUM_THREADS=2` (a inferência de lotes pequenos fica ~5x mais rápida).

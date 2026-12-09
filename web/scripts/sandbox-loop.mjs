@@ -26,7 +26,12 @@ const decide = async (obs) => {
 };
 
 const world = new World({ seed: SEED, agents: 32 });
-const pilot = new Autopilot(world, { decide, source: SOURCE });
+const pedestrians = async (obs) => {
+  const res = await fetch(URL.replace('/decide', '/pedestrians'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obs) });
+  if (!res.ok) throw new Error(`pedestrians ${res.status}`);
+  return res.json();
+};
+const pilot = new Autopilot(world, { decide, pedestrians, source: SOURCE });
 if (args.idm) world.egoControl = null; // reference run: the demo's IDM drives the ego
 
 const stopReasons = {};

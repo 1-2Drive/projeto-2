@@ -48,7 +48,9 @@ from src.planning.benchmark_planning import DT, HORIZON_STEPS, build_obstacle_pr
 from src.planning.geometry import ReferencePath, boxes_overlap
 from src.planning.predictions import headings_from_motion
 from src.planning.speed_planner import PlannerConfig, PredictedObstacles, SpeedPlanner, StopConstraint
+from src.models.pedestrian_models import PedestrianModels
 from src.preprocessing.sequence_extractor import SequenceExtractor
+from src.sandbox.pedestrians import INTENT_ID_OFFSET, predict_pedestrians
 
 HISTORY_STEPS = 10  # 1 s at 10 Hz, as the extractor expects
 CURRENT = HISTORY_STEPS
@@ -340,7 +342,7 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
     return s, v, a, xy, min_dist, plan, stop
 
 
-def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, Any]:
+def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: Optional[PedestrianModels] = None) -> Dict[str, Any]:
     """The decision for one observation, as a JSON-serialisable dictionary."""
     t0 = time.perf_counter()
     scenario = observation_to_scenario(obs)
@@ -348,6 +350,20 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
     t1 = time.perf_counter()
     source = obs.get("source", "ml")
     trajectories, used, intervals = predict_obstacles(obs, samples, models, source)
+    pedestrians: Dict[int, Dict[str, Any]] = {}
+    if source == "ml":
+        pedestrians = predict_pedestrians(obs, ped_models)
+        by_id = {int(a["id"]): a for a in obs.get("agents", [])}
+        extra = []
+        for tid, ped in pedestrians.items():
+            trajectories[tid] = ped["trajectory"]
+            used[tid] = "ml"
+            if ped["intent"] is not None:
+                # The intent trajectory is one more (pedestrian-sized) obstacle for the planner.
+                trajectories[tid + INTENT_ID_OFFSET] = ped["intent"]
+                used[tid + INTENT_ID_OFFSET] = "ml"
+                extra.append({**by_id[tid], "id": tid + INTENT_ID_OFFSET})
+        obs = {**obs, "agents": list(obs.get("agents", [])) + extra}
     t2 = time.perf_counter()
     s, v, a, xy, min_dist, plan, stop = plan_route(obs, trajectories)
     t3 = time.perf_counter()
@@ -362,6 +378,7 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
         "clearance_violation": bool(np.isfinite(min_dist) and min_dist < SAFETY_RADIUS),
         "stop_s": None if stop is None else round(stop[0], 3),
         "stop_reason": None if stop is None else stop[1],
+        "pedestrians": {str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"]} for t, p in pedestrians.items()},
         "ml_agents": sum(1 for s_ in used.values() if s_ == "ml"),
         "expansions": plan.expanded,
         "feasible": bool(plan.feasible),

@@ -63,6 +63,8 @@ function sampleAt(values, k) {
   return i + 1 < values.length ? values[i] + (values[i + 1] - values[i]) * f : values[i];
 }
 
+const STANDSTILL = 0.15; // m/s
+
 export class Autopilot {
   /**
    * @param world a World of sim.js
@@ -71,9 +73,11 @@ export class Autopilot {
    * @param options.source 'ml' or 'cv': which prediction the planner uses
    * @param options.staleAfter seconds after which a plan is no longer followed
    */
-  constructor(world, { decide, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
+  constructor(world, { decide, pedestrians = null, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
     this.world = world;
     this.decide = decide;
+    /** Optional (obs) => { id: { p_cross, uses_crosswalk, target } }: the pedestrian model, for the traffic's yielding. */
+    this.pedestrians = pedestrians;
     this.replanEvery = replanEvery;
     this.source = source;
     this.staleAfter = staleAfter;
@@ -147,7 +151,7 @@ export class Autopilot {
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const obs = this.observation();
-      const decision = await this.decide(obs);
+      const [decision] = await Promise.all([this.decide(obs), this.updatePedestrianIntent()]);
       this.lastObservation = obs;
       this.plan = { t0, v: decision.plan.map((p) => p.v), s: decision.plan.map((p) => p.s), odo0, decision };
       this.stats.decisions++;
@@ -170,6 +174,8 @@ export class Autopilot {
     if (!this.following()) return null;
     const k = (this.world.t - this.plan.t0) / STEP;
     let target = sampleAt(this.plan.v, k + 1);
+    // Planned crawl speeds are noise of the planner's grid: hold still instead of creeping over a line.
+    if (target < STANDSTILL) target = 0;
     if (this.plan.s) {
       const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
       if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);
@@ -224,6 +230,40 @@ export class Autopilot {
     if (this.onRecord) this.onRecord();
   }
 
+  /** Asks the pedestrian model about every pedestrian; the traffic yields to those about to cross. */
+  async updatePedestrianIntent() {
+    if (!this.pedestrians) return;
+    const w = this.world;
+    try {
+      const answer = await this.pedestrians(this.pedestrianObservation());
+      w.pedIntent = new Map(Object.entries(answer).map(([id, a]) => [Number(id) - PED_ID_OFFSET, { uses: a.uses_crosswalk, target: a.target }]));
+    } catch {
+      w.pedIntent = new Map();
+    }
+  }
+
+  /** Every pedestrian with its history, the crosswalks and the lane centre lines (see src/sandbox/pedestrians.py). */
+  pedestrianObservation() {
+    const w = this.world;
+    const ego = w.ego;
+    const agents = [];
+    for (const p of w.peds) {
+      const h = this.history.get(PED_ID_OFFSET + p.id);
+      if (h) agents.push({ id: PED_ID_OFFSET + p.id, type: 'PEDESTRIAN', length: 0.6, width: 0.6, history: h.slice() });
+    }
+    return { ego: { history: this.history.get(ego.id).slice() }, agents, ...this.mapObservation(Infinity) };
+  }
+
+  /** Crosswalk polygons and lane centre lines within `radius` of the ego. */
+  mapObservation(radius) {
+    const ego = this.world.ego;
+    const near = (pts) => pts.some(([x, y]) => Math.hypot(x - ego.x, y - ego.y) <= radius);
+    return {
+      crosswalks: this.world.city.crosswalks.filter(near),
+      lanes: this.world.city.lanes.filter((l) => l.kind === 'road').map((l) => l.pts.map((q) => [q.x, q.y])).filter(near),
+    };
+  }
+
   /** The observation for the server (see src/sandbox/live_decision.py). */
   observation() {
     const w = this.world;
@@ -264,6 +304,7 @@ export class Autopilot {
       stop_s: stopS,
       stop_reason: stop ? stop.reason : null,
       source: this.source,
+      ...this.mapObservation(OBSERVATION_RADIUS + 10),
       // The traffic lights around (Waymo names), for the traffic-signal features of the other
       // vehicles, and whether each is red at every step of the plan's horizon (the light's known
       // timing, as a light that broadcasts it), for the planner's stop lines.

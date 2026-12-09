@@ -191,7 +191,23 @@ export function buildCity() {
       return loop;
     });
 
-  return { inters, interMap, roads, lanes, blocks, pedLoops };
+  // The zebra at each end of each road (drawn in city3d/city-map-3d.ts): as a polygon, for the models.
+  const crosswalks = [];
+  for (const [a, b] of roads) {
+    for (const [p, q] of [[a, b], [b, a]]) {
+      const len = Math.hypot(q.x - p.x, q.y - p.y);
+      const ux = (q.x - p.x) / len;
+      const uy = (q.y - p.y) / len;
+      const near = ROAD_HALF + 0.5;
+      const far = JUNCTION_HALF - 0.7;
+      const w = LANE_W;
+      crosswalks.push(
+        [[near, -w], [far, -w], [far, w], [near, w]].map(([along, side]) => [p.x + ux * along - uy * side, p.y + uy * along + ux * side]),
+      );
+    }
+  }
+
+  return { inters, interMap, roads, lanes, blocks, pedLoops, crosswalks };
 }
 
 /** Protected phase per approach: green -> yellow -> all-red, cycling through the approaches. */
@@ -306,6 +322,8 @@ export class World {
     this.vehicles = [];
     this.peds = [];
     this.pedRand = mulberry32(seed + 7919);
+    /** pedestrian id -> { uses, target: [x, y] } from the pedestrian model (set by the autopilot). */
+    this.pedIntent = new Map();
     this.status = 'cruise'; // cruise | preview | driving | arrived | noroute
     this.dest = null;
     this.route = null;
@@ -500,18 +518,24 @@ export class World {
       }
     }
 
-    // Pedestrians on a crosswalk ahead (walking across our road) act as a stopped leader.
+    // Pedestrians: on a crosswalk (seen), or about to use one (the pedestrian model's intent, aimed
+    // at the crosswalk point it will enter). A pedestrian in the path acts as a stopped leader.
     for (const p of this.peds) {
-      if (!p.cross || Math.hypot(p.x - V.x, p.y - V.y) > 50) continue;
-      for (let off = 1; off <= 40; off += 1) {
+      const intent = this.pedIntent.get(p.id);
+      const points = [];
+      if (p.cross) points.push([p.x, p.y]);
+      if (intent?.uses) points.push([p.x, p.y], intent.target);
+      if (!points.length || Math.hypot(p.x - V.x, p.y - V.y) > 60) continue;
+      let hit = null;
+      for (let off = 1; off <= 40 && hit === null; off += 1) {
         const q = this.pathPoint(V, off);
-        if (Math.hypot(q.x - p.x, q.y - p.y) > 2.8) continue;
-        const g = off - V.length / 2 - 1.5;
-        if (g < gap) {
-          gap = Math.max(g, 0.05);
-          vLead = 0;
-        }
-        break;
+        if (points.some(([x, y]) => Math.hypot(q.x - x, q.y - y) <= 2.8)) hit = off;
+      }
+      if (hit === null) continue;
+      const g = hit - V.length / 2 - 1.5;
+      if (g < gap) {
+        gap = Math.max(g, 0.05);
+        vLead = 0;
       }
     }
 

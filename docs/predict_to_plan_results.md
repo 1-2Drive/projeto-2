@@ -80,3 +80,13 @@ Conclusões: todos os modelos de ML (exceto KNN sem normalização) batem a velo
 ## Peões nas passadeiras
 
 Nos cantos dos quarteirões os peões esperam por um intervalo sem veículos a aproximar-se e atravessam a passadeira para o quarteirão vizinho. Os veículos (e o ego, via planeador) cedem a quem está na passadeira. Em 3 seeds × 900 s: 0 aproximações de veículos em movimento a menos de 1.8 m de um peão a atravessar; ciclo fechado ML (seeds 1 e 5, 300 s): 0 colisões, 0 contactos com peões, 0 semáforos vermelhos violados.
+
+## Peões: modelos de intenção de travessia e de trajetória
+
+Nada de "parar se há peão" está no código: o ego e os NPCs param porque **modelos treinados** prevêem o peão.
+
+- **Dataset novo** (`scripts/preprocess_pedestrians.py` → `data/processed/pedestrian_samples.csv`, ficheiro novo, gerado dos TFRecords originais, que não são tocados): 17 751 amostras de 1 313 cenários. Features: posição relativa ao ego, movimento passado, distância/velocidade de aproximação/alinhamento com a passadeira, distância à faixa. Alvos: deslocamento a 1/3/5 s e `cross_3s` (estar numa passadeira nos próximos 3 s; 27,8 % positivos).
+- **Modelos** (`src/models/pedestrian_models.py`): classificador HistGB de travessia + trajetória HistGB sobre o resíduo da velocidade constante. O limiar (0,45) e a velocidade de marcha vêm dos dados (melhor F1 fora-da-dobra).
+- **Métricas honestas** (5 folds agrupados por cenário), só em peões *ainda não* na passadeira (o caso difícil; em todos os peões o AUC é trivial 0,999): AUC 0,988, AP 0,82, F1 ≈ 0,73 vs 0,656 de uma regra fixa. FDE 1/3/5 s: CV 0,21/0,80/1,51 m → HistGB 0,16/0,64/1,32 m.
+- **Uso**: `POST /pedestrians` (NPCs) e `decide()` (ego). A trajetória do modelo substitui a do peão; se p ≥ limiar, uma trajetória de "intenção" até e através da passadeira é mais um obstáculo para o planeador A*. O ego trava pelo planeador; os NPCs cedem a peões na passadeira (perceção) ou com intenção do modelo.
+- **Malha fechada** (300 s, ML, sementes 1/5/6/7): 0 colisões, 0 contactos com peões; 0–1 passagens em vermelho por semente (o ego a rastejar <0,2 m/s sobre a linha; mitigado com zona morta de paragem no controlador). Limite: o sim em si ainda decide quando os peões atravessam (regra do mundo), o que é correto — o mundo não é o modelo.
