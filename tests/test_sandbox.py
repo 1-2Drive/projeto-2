@@ -191,6 +191,22 @@ def test_stopped_just_behind_a_car_the_plan_stays_put_and_does_not_drive_into_it
     assert 1.0 < s[-1] and s[-1] + v[-1] ** 2 / (2 * -min(PLANNER_CONFIG.accelerations)) + 5.1 / 2 <= 12.0 + 1e-9
 
 
+def test_a_creeping_ego_with_a_centimetre_to_the_car_ahead_brakes_to_a_stop():
+    # The search grid is 0.5 m: a plan that creeps less than a cell cannot be seen to touch a car whose
+    # real box is already 1 cm away. The plan is checked at its exact positions.
+    car_x = 5.1 / 2 + 4.5 / 2 + 0.01
+    creeping = [[0.24 * (k - 10) / 10, 0.0, 0.24, 0.0, 0.0] for k in range(11)]
+    obs = {
+        "ego": {"length": 5.1, "width": 2.0, "history": creeping},
+        "agents": [{"id": 5, "type": "VEHICLE", "length": 4.5, "width": 1.9, "history": [[car_x, 0.0, 0.0, 0.0, 0.0]] * 11}],
+        "path": [[float(x), 0.0] for x in range(0, 61)],
+        "max_speed": 12.5,
+        "source": "cv",
+    }
+    s, v, _, _, _, _, _ = plan_route(obs, {5: [(car_x, 0.0)] * 31})
+    assert v[-1] == 0.0 and v[0] > v[5] and s[-1] - s[0] < 0.2
+
+
 def _light(x, state, heading=0.0, y=0.0, red_from=None):
     """A light at x on the route; red_from: the step it turns red (None: holds its present state)."""
     light = {"x": x, "y": y, "heading": heading, "state": state}

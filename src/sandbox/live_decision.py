@@ -34,6 +34,7 @@ History entries are oldest first; the last one is the present. Map coordinates i
 """
 
 import time
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -44,7 +45,7 @@ from waymo_open_dataset.protos import map_pb2, scenario_pb2
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.benchmark_models import BenchmarkModels
 from src.planning.benchmark_planning import DT, HORIZON_STEPS, build_obstacle_predictions
-from src.planning.geometry import ReferencePath
+from src.planning.geometry import ReferencePath, boxes_overlap
 from src.planning.predictions import headings_from_motion
 from src.planning.speed_planner import PlannerConfig, PredictedObstacles, SpeedPlanner, StopConstraint
 from src.preprocessing.sequence_extractor import SequenceExtractor
@@ -247,6 +248,35 @@ def signal_constraints(lights, ego_length: float) -> List[StopConstraint]:
     return [StopConstraint(station + shift, red) for station, red, _ in lights for shift in (-STOP_CLEARANCE, ego_length / 2)]
 
 
+def _plan_hits_obstacle(path: ReferencePath, plan, ego_size, predicted: PredictedObstacles) -> bool:
+    """
+    The search places the vehicle on a grid of cells, so a plan that creeps less than one cell
+    can touch an obstacle that is already at the edge of its real box without the grid seeing it.
+    This checks the plan at its exact positions against the real boxes of the obstacles ahead.
+    """
+    start_s, _ = path.frenet(predicted.positions[:, 0])
+    ahead = start_s > 0.0
+    if not ahead.any():
+        return False
+    xy = path.position(plan.stations, plan.offsets)
+    heading = path.heading(plan.stations)
+    steps = min(len(xy), predicted.positions.shape[1])
+    positions = predicted.positions[ahead, :steps].transpose(1, 0, 2)  # (K, N, 2)
+    hit = boxes_overlap(
+        xy[:steps, None, :], heading[:steps, None], np.asarray(ego_size, float),
+        positions, predicted.headings[ahead, :steps].T, predicted.sizes[None, ahead, :],
+    )
+    return bool(hit.any())
+
+
+def _brake_in_place(plan, deceleration: float):
+    """Stations and speeds of braking as hard as allowed from where the plan starts."""
+    times = np.arange(len(plan.speeds)) * plan.dt
+    speed = float(plan.speeds[0])
+    travelled, speeds = SpeedPlanner._advance(speed, -deceleration, times)
+    return plan.stations[0] + travelled, speeds
+
+
 def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float]]]):
     """
     Speed plan along the route with the closed-loop planner (SpeedPlanner): no overlap with a
@@ -290,6 +320,9 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
         speed_limit=float(obs.get("max_speed", 12.5)), stops=stops, start_acceleration=start_acc,
     )
     s, v = plan.stations, plan.speeds
+    if ids and _plan_hits_obstacle(path, plan, ego_size, predicted):
+        s, v = _brake_in_place(plan, PLANNER_CONFIG.emergency_deceleration)
+        plan = replace(plan, stations=s, speeds=v, accelerations=np.diff(v) / DT, feasible=False)
     # What held the plan: the first line ahead the front ends behind, that still says stop then.
     held = [(float(obs["stop_s"]), obs.get("stop_reason") or "stop")] if obs.get("stop_s") is not None else []
     held += [(station - STOP_CLEARANCE, "red") for station, red, _ in lights if red.any()]
