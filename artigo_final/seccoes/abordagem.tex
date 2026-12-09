@@ -2,12 +2,49 @@
 \section{Abordagem proposta}
 \label{sec:abordagem}
 
-A arquitetura é a seguinte. O veículo autónomo observa o último segundo de
+A \cref{fig:arquitetura} resume a arquitetura. O veículo autónomo observa o último segundo de
 todos os utentes da via e dos semáforos, os modelos aprendidos prevêem os
 \un{3}{s} seguintes de cada um (veículos e peões) e o planeador A* escolhe o perfil de velocidade
-que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}.
-Nenhum comportamento do tipo \aspas{parar se houver um peão} está escrito
-no código: o que faz o veículo travar é a previsão.
+que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhum comportamento do tipo \aspas{parar se houver um peão} está escrito no código.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[
+    node distance=3.5mm and 6mm,
+    caixa/.style={draw=corEscura, rounded corners=2pt, align=center,
+      font=\scriptsize, inner sep=2.5pt, minimum height=7mm, text width=21mm},
+    modelo/.style={caixa, fill=corEscura!10},
+    decis/.style={draw=corEscura, diamond, aspect=2.2, align=center,
+      font=\scriptsize, inner sep=0pt, text width=17mm},
+    seta/.style={-{Stealth[length=1.6mm]}, draw=corEscura},
+    rot/.style={font=\tiny, inner sep=1pt}]
+  \node[caixa] (mundo) {Mundo simulado\\(cidade, IDM, semáforos, peões aleatórios)};
+  \node[caixa, right=of mundo] (obs) {Observação\\último segundo\\(\un{10}{Hz})};
+  \node[caixa, right=of obs] (var) {Variáveis\\(veículo, peão,\\semáforo, mapa)};
+  \node[modelo, below=of var] (mv) {Veículos:\\\emph{gradient boosting}\\+ intervalos};
+  \node[modelo, left=of mv] (mp) {Peões: intenção\\+ trajetória\\(limiar 0,45)};
+  \node[caixa, left=of mp] (traj) {Trajetórias\\previstas\\(\un{3}{s})};
+  \node[caixa, below=of traj] (astar) {Planeador A*\\$(s,v,t)$, restrições\\e custos};
+  \node[decis, right=of astar] (ver) {Plano\\seguro?};
+  \node[caixa, right=of ver] (trav) {Travagem\\de emergência\\(contada)};
+  \node[caixa, below=of ver] (acc) {Aceleração\\do veículo\\autónomo};
+  \draw[seta] (mundo) -- (obs);
+  \draw[seta] (obs) -- (var);
+  \draw[seta] (var) -- (mv);
+  \draw[seta] (mv) -- (mp);
+  \draw[seta] (mp) -- (traj);
+  \draw[seta] (traj) -- (astar);
+  \draw[seta] (astar) -- (ver);
+  \draw[seta] (ver) -- node[rot, above] {não} (trav);
+  \draw[seta] (ver) -- node[rot, right] {sim} (acc);
+  \draw[seta] (trav) |- (acc);
+  \coordinate (L) at ([xshift=-5mm]astar.west);
+  \draw[seta] (acc.west) -- (L |- acc.west) -- (L |- mundo.west) -- (mundo.west);
+\end{tikzpicture}
+\caption{Fluxo de ponta a ponta: o mundo é observado, os modelos aprendidos prevêem veículos e peões,
+  o A* planeia a velocidade e a aceleração escolhida fecha o ciclo (decisão a cada \un{0,5}{s}).}
+\label{fig:arquitetura}
+\end{figure}
 
 \subsection{Dados}
 
@@ -15,8 +52,7 @@ Os dados são cenas da versão de \un{20}{s} do WOMD, a \un{10}{Hz}. Uma amostra
 veículos é um par (veículo, instante): um instante por segundo, com os veículos a menos de \un{55}{m} do
 veículo autónomo, em movimento e observados sem falhas no segundo anterior. Obtêm-se 14\,844 amostras de 2\,005
 veículos em 487 cenas. O alvo é o deslocamento 1, 3 e \un{5}{s} depois. A validação é cruzada em cinco partes,
-agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas outras 365). Os ficheiros originais
-da Waymo nunca são alterados; o pré-processamento gera tabelas novas. Os peões têm uma tabela própria:
+agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas outras 365). Os ficheiros originais da Waymo nunca são alterados. Os peões têm uma tabela própria:
 17\,751 amostras de 1\,313 cenas, com os mesmos alvos e ainda um alvo binário de intenção, o peão estar sobre uma
 passadeira nos \un{3}{s} seguintes (27,8\% de positivos).
 
@@ -39,8 +75,7 @@ tem correção nula, qualquer que seja a direção da estrada, e o modelo concen
 travagens, acelerações e curvas. Comparam-se vários modelos para $f_h$ (\cref{sec:resultados}); o escolhido é o
 \emph{gradient boosting} baseado em histogramas, com hiperparâmetros afinados por
 validação cruzada (100 iterações, profundidade 8). O tempo de inferência é inferior a
-\un{0,1}{ms} por veículo. Modelos de quantis dão um intervalo de incerteza a cada
-horizonte, e as posições a 1, 3 e \un{5}{s} são interpoladas numa trajetória de passo \un{0,1}{s}.
+\un{0,1}{ms} por veículo. Modelos de quantis dão um intervalo de incerteza, e as posições são interpoladas numa trajetória de passo \un{0,1}{s}.
 
 Para os peões há dois modelos, com o movimento passado e variáveis da passadeira (distância, velocidade de
 aproximação, alinhamento). Um classificador \emph{gradient boosting} dá a probabilidade de travessia nos \un{3}{s}
@@ -58,15 +93,8 @@ trata a segurança como restrição: grelha de \un{0,5}{m}, seis acelerações e
 que nunca sobrestima o tempo perdido. As restrições rígidas são não sobrepor a caixa orientada de nenhum objeto
 previsto, não passar a linha de paragem com o semáforo vermelho, respeitar o limite da faixa e terminar
 num estado de onde ainda é possível parar; os custos penalizam o tempo perdido, a aceleração e o \emph{jerk}.
-Sem plano válido, trava-se a fundo e o caso é contado. Uma verificação às posições exatas evita colisões que a
-grelha não veja.
+Sem plano válido, trava-se a fundo e o caso é contado.
 
-\subsection{Sistema de ponta a ponta}
-
-O sistema completo é um servidor \emph{FastAPI}, que treina os modelos no arranque e responde a
-\texttt{POST /decide} e \texttt{POST /pedestrians}, e uma aplicação \emph{Angular} com uma cidade sintética
-(semáforos, 32 veículos e peões) que segue o plano recebido.
-Os veículos do tráfego seguem o modelo IDM e só cedem
-a peões quando o modelo de peões prevê que vão usar a passadeira; os peões atravessam em
-instantes aleatórios, sem considerar o tráfego. O mundo não decide, portanto, nenhuma
-ação do veículo autónomo e as paragens vêm só das previsões.
+O sistema é um servidor \emph{FastAPI}, que treina os modelos no arranque, e uma aplicação \emph{Angular} com uma cidade sintética
+(semáforos, 32 veículos e peões). Os veículos seguem o modelo IDM e só cedem a peões quando o modelo prevê a travessia; os peões
+atravessam em instantes aleatórios, sem considerar o tráfego.

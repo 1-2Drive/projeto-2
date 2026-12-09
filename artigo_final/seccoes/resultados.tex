@@ -5,7 +5,7 @@ Os valores de previsão vêm de validação cruzada em cinco partes, agrupada po
 
 \subsection{Previsão}
 
-\begin{table}[t]
+\begin{table}[tbp]
 \centering
 \caption{Erro final de posição (FDE), em metros, na validação cruzada. \aspas{(mapa)}: posição
   prevista em coordenadas do mapa. Os restantes modelos aprendidos usam o referencial do veículo e
@@ -29,18 +29,16 @@ Aceleração constante & 0,43 & 3,32 & 9,47 \\
 A representação conta mais do que o modelo: o \emph{random forest} em coordenadas do mapa perde para a aceleração
 constante, mas no referencial do veículo reduz o erro para metade. O \emph{gradient boosting} é o melhor
 (\un{2,36}{m} aos \un{3}{s}, $-51$\,\%); a variante com histogramas do sistema chega a \un{2,32}{m}. Os valores da
-velocidade constante coincidem com os publicados (\cref{tab:baselines}). Na classificação de manobras, o \emph{gradient boosting}
-acerta em 80,3\,\% e o \emph{random forest} em 73,6\,\% (classe maioritária: 57,7\,\%).
+velocidade constante coincidem com os publicados (\cref{tab:baselines}).
 
-A aceleração estimada (0,50) e a taxa de viragem (0,19) dominam as variáveis. Para os peões ainda fora da passadeira, o classificador
+A aceleração estimada (0,50) e a taxa de viragem (0,19) dominam as variáveis. Para peões ainda fora da passadeira, o classificador
 de intenção tem AUC de 0,988 e F1 de 0,73 (regra fixa: 0,66), e o erro aos \un{3}{s} desce de \un{0,80}{m} para \un{0,64}{m}.
 
 \subsection{Planeamento nas cenas críticas}
 
-Em 269 cenas críticas do conjunto de teste, o plano de cada método é avaliado contra o futuro real
-com caixas orientadas (\cref{tab:planeamento}).
+Em 269 cenas críticas de teste, cada plano é avaliado contra o futuro real (\cref{tab:planeamento}).
 
-\begin{table}[t]
+\begin{table}[tbp]
 \centering
 \caption{Planeamento nas 269 cenas críticas: colisões (IC 95\,\% de Wilson), passos com folga
   inferior a \un{3,5}{m}, travagens bruscas por execução e tempo de planeamento.}
@@ -53,25 +51,22 @@ Sem previsão & 4,1\,\% [2,3; 7,2] & 27,5\,\% & 0,11 & 22,9 \\
 Velocidade constante & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0,03 & 23,1 \\
 ML, A* 1D & 1,5\,\% [0,6; 3,8] & 24,5\,\% & 0,05 & 23,2 \\
 ML, A* 2D (Frenet) & 0,7\,\% [0,2; 2,7] & 24,2\,\% & 0 & 186 \\
-Oráculo (futuro real) & 1,1\,\% & 20,4\,\% & 0,02 & 23,1 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-Todos os métodos com previsão reduzem as colisões do \emph{baseline} sem previsão, cujo intervalo
-não inclui os valores dos restantes. Entre a previsão aprendida e a velocidade constante a diferença
-\emph{não} é significativa, e o oráculo não faz melhor do que 1,1\,\%. O A* 2D é
+Todos os métodos com previsão reduzem as colisões do \emph{baseline}. Entre a previsão aprendida e a velocidade constante a diferença
+\emph{não} é significativa; o oráculo (futuro real) também fica em 1,1\,\%. O A* 2D é
 o único sem travagens bruscas, com oito vezes mais tempo.
 
 \subsection{Sistema de ponta a ponta}
 
-O sistema completo corre numa cidade sintética com semáforos, tráfego com modelo de seguimento
-(IDM) e peões que, ao chegar à passadeira, esperam um tempo aleatório e atravessam
+O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que esperam um tempo aleatório e atravessam
 \emph{independentemente} do tráfego. Nada diz ao veículo o que fazer: as previsões vêm dos modelos e o
-planeador decide. Compararam-se três fontes de previsão em 8 sementes de \un{300}{s} cada (\cref{tab:sandbox}):
-sem movimento (só as posições), velocidade constante e modelos aprendidos.
+planeador decide. Compararam-se três fontes de previsão em 8 sementes de \un{300}{s} (\cref{tab:sandbox}):
+só posições (reativo), velocidade constante e modelos aprendidos.
 
-\begin{table}[t]
+\begin{table}[tbp]
 \centering
 \caption{Ciclo fechado, 8 execuções de \un{300}{s} por fonte (totais ou média por execução).}
 \label{tab:sandbox}
@@ -83,9 +78,7 @@ Colisões (total) & 0 & 0 & 0 \\
 Contactos com peões (total) & 0 & 1 & 0 \\
 Semáforos vermelhos passados (total) & 4 & 0 & 0 \\
 Travagens bruscas ($<-3$\,m/s$^2$, total) & 41 & 80 & 58 \\
-Travagem máxima (m/s$^2$) & 4,7 & 5,8 & 6,0 \\
 Jerk RMS (m/s$^3$) & 6,9 & 7,8 & 8,0 \\
-Velocidade média (km/h) & 10,8 & 11,2 & 11,4 \\
 \bottomrule
 \end{tabular*}
 \end{table}
@@ -93,5 +86,4 @@ Velocidade média (km/h) & 10,8 & 11,2 & 11,4 \\
 O veículo reativo, que não vê o movimento, passou 4 semáforos vermelhos, o que
 os restantes não fizeram. Os modelos aprendidos não tiveram colisões, contactos com peões nem
 infrações, e fizeram menos travagens bruscas do que a velocidade constante (58 contra 80), que também
-teve um contacto com um peão. Mas o reativo tem menos travagens bruscas do que ambos, e a travagem máxima e o jerk não melhoram com o ML. Com 8 execuções numa cidade sintética, as diferenças são indicativas. A latência por decisão (\un{$\approx$380}{ms}, com três execuções em paralelo) inclui o serviço web e o planeador; os modelos respondem em menos de
-\un{0,1}{ms} (\un{0,011}{ms} o \emph{random forest} e \un{0,020}{ms} o \emph{gradient boosting}).
+teve um contacto com um peão. Mas o reativo tem menos travagens bruscas do que ambos, e a travagem máxima não melhora com o ML (6,0 contra 4,7\,m/s$^2$ no reativo). Com 8 execuções numa cidade sintética, as diferenças são indicativas. Os modelos respondem em menos de \un{0,1}{ms} (\un{0,011}{ms} o \emph{random forest}, \un{0,020}{ms} o \emph{gradient boosting}); os ${\approx}\,$\un{380}{ms} por decisão medidos incluem o servidor e o planeador, com três execuções em paralelo.
