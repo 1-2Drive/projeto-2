@@ -5,6 +5,8 @@ Unit tests for the Predict-to-Plan subsystem:
 - AStarTrajectoryPlanner
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -662,3 +664,14 @@ def test_benchmark_planner_keeps_the_initial_speed_and_the_sandbox_settings_driv
     assert v[-1] > 4.0  # starts from rest
     s, v, _ = AStarTrajectoryPlanner(**sandbox).plan_trajectory(10.0, path, {1: [(30.0, 0.0)] * 31})
     assert s[-1] + v[-1] ** 2 / (2 * 3.0) <= 30 - 3.5 + 1e-6  # can still stop before the red light
+
+
+def test_committed_splits_partition_the_samples_by_scene():
+    processed = Path(__file__).resolve().parents[1] / "data" / "processed"
+    key = ["scenario_id", "track_id", "current_time_step"]
+    samples = pd.read_csv(processed / "predict_to_plan_samples.csv", dtype={"scenario_id": str}, usecols=key)
+    parts = {n: pd.read_csv(processed / f"{n}.csv", dtype={"scenario_id": str}, usecols=key) for n in ("train", "val", "test")}
+    assert sum(len(p) for p in parts.values()) == len(samples)
+    assert pd.concat(parts.values()).merge(samples, on=key).shape[0] == len(samples)
+    scenes = [set(p["scenario_id"]) for p in parts.values()]
+    assert not (scenes[0] & scenes[1] or scenes[0] & scenes[2] or scenes[1] & scenes[2])

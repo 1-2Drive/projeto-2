@@ -1,0 +1,30 @@
+{
+  "mode": "ml",
+  "seed": 15,
+  "simulatedSeconds": 300,
+  "distanceM": 1003,
+  "meanSpeedKmh": 12,
+  "decisions": 600,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 1,
+  "hardBrakes": 7,
+  "maxDecelMs2": 6,
+  "rmsJerk": 8.14,
+  "egoRedLightViolations": 0,
+  "minGapM": 3.6,
+  "meanMlAgents": 4.2,
+  "meanDecisionMs": 371,
+  "meanFeaturesMs": 1.32,
+  "meanPredictMs": 13.34,
+  "meanPointModelsMs": 2.45,
+  "meanConeMs": 3.94,
+  "meanPlanMs": 12.89,
+  "stopReasonsAtDecisions": {
+    "red": 514,
+    "none": 67,
+    "yellow": 19
+  },
+  "realSeconds": 223
+}

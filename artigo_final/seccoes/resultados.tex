@@ -47,43 +47,40 @@ Em 269 cenas críticas de teste, cada plano é avaliado contra o futuro real (\c
 \toprule
 Método & Colisões & Folga $<$3,5\,m & Trav./exec. & ms \\
 \midrule
-Sem previsão & 4,1\,\% [2,3; 7,2] & 27,5\,\% & 0,11 & 22,9 \\
-Velocidade constante & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0,03 & 23,1 \\
-ML, A* 1D & 1,5\,\% [0,6; 3,8] & 24,5\,\% & 0,05 & 23,2 \\
-ML, A* 2D (Frenet) & 0,7\,\% [0,2; 2,7] & 24,2\,\% & 0 & 186 \\
+Sem previsão & 4,1\,\% [2,3; 7,2] & 27,5\,\% & 0,11 & 27,2 \\
+Velocidade constante & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0,03 & 27,6 \\
+ML, A* 1D & 1,5\,\% [0,6; 3,8] & 24,2\,\% & 0,04 & 27,8 \\
+ML, A* 2D (Frenet) & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0 & 221 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-Todos os métodos com previsão reduzem as colisões do \emph{baseline}. Entre a previsão aprendida e a velocidade constante a diferença
-\emph{não} é significativa; o oráculo (futuro real) também fica em 1,1\,\%. O A* 2D é
-o único sem travagens bruscas, com oito vezes mais tempo.
+Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a previsão aprendida e a velocidade constante a diferença
+\emph{não} é significativa. O A* 2D é o único sem travagens bruscas, com oito vezes mais tempo.
 
 \subsection{Sistema de ponta a ponta}
 
 O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que esperam um tempo aleatório e atravessam
-\emph{independentemente} do tráfego. Nada diz ao veículo o que fazer: as previsões vêm dos modelos e o
-planeador decide. Compararam-se três fontes de previsão em 8 sementes de \un{300}{s} (\cref{tab:sandbox}):
-só posições (reativo), velocidade constante e modelos aprendidos.
+\emph{independentemente} do tráfego. As previsões vêm dos modelos e o planeador decide. Compararam-se três fontes
+em 16 sementes de \un{300}{s} (\cref{tab:sandbox}): só posições (reativo), velocidade constante e modelos aprendidos.
 
 \begin{table}[tbp]
 \centering
-\caption{Ciclo fechado, 8 execuções de \un{300}{s} por fonte (totais ou média por execução).}
+\caption{Ciclo fechado, 16 execuções de \un{300}{s} por fonte (totais ou média por execução).}
 \label{tab:sandbox}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccc@{}}
 \toprule
  & Reativo & Vel. const. & ML \\
 \midrule
 Colisões (total) & 0 & 0 & 0 \\
-Contactos com peões (total) & 0 & 1 & 0 \\
-Semáforos vermelhos passados (total) & 4 & 0 & 0 \\
-Travagens bruscas ($<-3$\,m/s$^2$, total) & 41 & 80 & 58 \\
-Jerk RMS (m/s$^3$) & 6,9 & 7,8 & 8,0 \\
+Contactos com peões (total) & 1 & 1 & 1 \\
+Semáforos vermelhos passados (total) & 4 & 0 & 1 \\
+Travagens bruscas ($<-3$\,m/s$^2$, total) & 75 & 148 & 121 \\
+Jerk RMS (m/s$^3$) & 7,0 & 7,8 & 8,4 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-O veículo reativo, que não vê o movimento, passou 4 semáforos vermelhos, o que
-os restantes não fizeram. Os modelos aprendidos não tiveram colisões, contactos com peões nem
-infrações, e fizeram menos travagens bruscas do que a velocidade constante (58 contra 80), que também
-teve um contacto com um peão. Mas o reativo tem menos travagens bruscas do que ambos, e a travagem máxima não melhora com o ML (6,0 contra 4,7\,m/s$^2$ no reativo). Com 8 execuções numa cidade sintética, as diferenças são indicativas. Os modelos respondem em menos de \un{0,1}{ms} (\un{0,011}{ms} o \emph{random forest}, \un{0,020}{ms} o \emph{gradient boosting}); os ${\approx}\,$\un{380}{ms} por decisão medidos incluem o servidor e o planeador, com três execuções em paralelo.
+Sem colisões em nenhuma fonte. O reativo passou 4 semáforos vermelhos; com ML houve um vermelho e um contacto com um peão (um por fonte). O ML fez menos travagens bruscas do que a velocidade constante (121 contra 148), mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações. O ML é tão seguro como a velocidade constante, sem vantagem demonstrada em conforto.
+
+Cada modelo responde em menos de \un{0,1}{ms} por agente; uma decisão completa, em execuções sequenciais, leva ${\approx}\,$\un{135}{ms} com ML e \un{117}{ms} sem ele (previsão \un{12,7}{ms}, planeamento \un{15}{ms}).

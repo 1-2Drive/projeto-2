@@ -273,7 +273,7 @@ def test_decide_returns_a_json_decision():
     assert set(out["predictions"]) == {"5", "6", "7", "8", "9"}  # the stop line is not a prediction
     assert out["feasible"] is True
     assert out["ml_agents"] == 0  # no model: constant velocity for everyone
-    assert set(out["timing_ms"]) == {"features", "predict", "plan"}
+    assert set(out["timing_ms"]) == {"features", "predict", "point_models", "uncertainty_cone", "plan"}
     assert out["stop_s"] == 40.0 and out["stop_reason"] == "stop"
 
 
