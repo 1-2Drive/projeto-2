@@ -518,12 +518,11 @@ export class World {
       }
     }
 
-    // Pedestrians: on a crosswalk (seen), or about to use one (the pedestrian model's intent, aimed
-    // at the crosswalk point it will enter). A pedestrian in the path acts as a stopped leader.
+    // Pedestrians: only what the pedestrian model predicts (intent, aimed at the crosswalk point it
+    // will enter) makes a vehicle stop; the world does not look at who crosses. A pedestrian in the path acts as a stopped leader.
     for (const p of this.peds) {
       const intent = this.pedIntent.get(p.id);
       const points = [];
-      if (p.cross) points.push([p.x, p.y]);
       if (intent?.uses) points.push([p.x, p.y], intent.target);
       if (!points.length || Math.hypot(p.x - V.x, p.y - V.y) > 60) continue;
       let hit = null;
@@ -615,7 +614,8 @@ export class World {
         continue;
       }
       if (p.wait) {
-        if (dt > 0 && this.#crossingClear(p.wait.x1, p.wait.y1) && this.#crossingClear(p.wait.x0, p.wait.y0)) {
+        p.wait.left = (p.wait.left ?? this.pedRand() * 6) - dt;
+        if (p.wait.left <= 0) {
           p.cross = { ...p.wait, done: 0, speed: p.speed };
           p.heading = Math.atan2(p.wait.y1 - p.wait.y0, p.wait.x1 - p.wait.x0);
         }
