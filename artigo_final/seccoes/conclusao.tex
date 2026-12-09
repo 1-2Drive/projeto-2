@@ -1,18 +1,11 @@
-% ~0,5 página
-\section{Conclusões e trabalho futuro}
-\label{sec:conclusao}
+\section{Conclusões}
+\label{sec:conclusoes}
 
-A revisão mostra que as extrapolações físicas continuam a ser competitivas, que os modelos clássicos obtêm resultados sólidos em tarefas
-específicas e que um erro de previsão menor não garante, por si só, um
-plano melhor. Os resultados preliminares confirmam ambos os aspetos. Com as
-variáveis adequadas, um \emph{random forest} reduz para metade o erro do modelo
-de velocidade constante a 3 e a \un{5}{s} em cenas urbanas reais. No
-planeador atual, essa melhoria ainda não se traduz em menos colisões.
+Este artigo avaliou, de ponta a ponta, uma arquitetura \aspas{prever para planear} só com modelos clássicos.
+A previsão aprendida reduz para metade o erro da velocidade constante aos \un{3}{s} e, com o A*, baixa as colisões do
+\emph{baseline} sem previsão de 4,1\,\% para 0,7--1,5\,\%. Na cidade simulada, o veículo percorreu \un{7,6}{km} sem colisões,
+atropelamentos nem passagens em vermelho, com menos travagens bruscas do que com velocidade constante.
 
-O trabalho futuro decorre das limitações identificadas: planear ao
-longo da faixa, com as previsões nos três horizontes em vez de uma
-interpolação; avaliar em ciclo fechado, replanear a cada segundo
-e considerar as dimensões reais de cada veículo;
-acrescentar variáveis do mapa e dos semáforos; aumentar o número de cenas
-e separar treino e teste por local, porque o mesmo local aparece em
-várias cenas; e comparar o A* com outras estratégias de pesquisa.
+As ressalvas importam: a previsão aprendida não se distingue da velocidade constante nas colisões das
+cenas críticas, a travagem máxima não melhora, e a cidade é sintética, com 8 execuções. Fica como trabalho futuro
+a avaliação em mais cenas reais e com dados de peões mais variados.

@@ -34,6 +34,7 @@ History entries are oldest first; the last one is the present. Map coordinates i
 """
 
 import time
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -44,10 +45,12 @@ from waymo_open_dataset.protos import map_pb2, scenario_pb2
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 from src.models.benchmark_models import BenchmarkModels
 from src.planning.benchmark_planning import DT, HORIZON_STEPS, build_obstacle_predictions
-from src.planning.geometry import ReferencePath
+from src.planning.geometry import ReferencePath, boxes_overlap
 from src.planning.predictions import headings_from_motion
 from src.planning.speed_planner import PlannerConfig, PredictedObstacles, SpeedPlanner, StopConstraint
+from src.models.pedestrian_models import PedestrianModels
 from src.preprocessing.sequence_extractor import SequenceExtractor
+from src.sandbox.pedestrians import INTENT_ID_OFFSET, predict_pedestrians
 
 HISTORY_STEPS = 10  # 1 s at 10 Hz, as the extractor expects
 CURRENT = HISTORY_STEPS
@@ -168,7 +171,8 @@ def predict_obstacles(
         if cur is None:
             continue
         x, y, vx, vy, _ = cur
-        trajectories[int(agent["id"])] = constant_velocity(x, y, vx, vy)
+        # "none": the reactive baseline, which sees where everyone is but not where they are going
+        trajectories[int(agent["id"])] = constant_velocity(x, y, 0.0 if source == "none" else vx, 0.0 if source == "none" else vy)
         used[int(agent["id"])] = "cv"
 
     intervals: Dict[int, Dict[str, Any]] = {}
@@ -247,6 +251,35 @@ def signal_constraints(lights, ego_length: float) -> List[StopConstraint]:
     return [StopConstraint(station + shift, red) for station, red, _ in lights for shift in (-STOP_CLEARANCE, ego_length / 2)]
 
 
+def _plan_hits_obstacle(path: ReferencePath, plan, ego_size, predicted: PredictedObstacles) -> bool:
+    """
+    The search places the vehicle on a grid of cells, so a plan that creeps less than one cell
+    can touch an obstacle that is already at the edge of its real box without the grid seeing it.
+    This checks the plan at its exact positions against the real boxes of the obstacles ahead.
+    """
+    start_s, _ = path.frenet(predicted.positions[:, 0])
+    ahead = start_s > 0.0
+    if not ahead.any():
+        return False
+    xy = path.position(plan.stations, plan.offsets)
+    heading = path.heading(plan.stations)
+    steps = min(len(xy), predicted.positions.shape[1])
+    positions = predicted.positions[ahead, :steps].transpose(1, 0, 2)  # (K, N, 2)
+    hit = boxes_overlap(
+        xy[:steps, None, :], heading[:steps, None], np.asarray(ego_size, float),
+        positions, predicted.headings[ahead, :steps].T, predicted.sizes[None, ahead, :],
+    )
+    return bool(hit.any())
+
+
+def _brake_in_place(plan, deceleration: float):
+    """Stations and speeds of braking as hard as allowed from where the plan starts."""
+    times = np.arange(len(plan.speeds)) * plan.dt
+    speed = float(plan.speeds[0])
+    travelled, speeds = SpeedPlanner._advance(speed, -deceleration, times)
+    return plan.stations[0] + travelled, speeds
+
+
 def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float]]]):
     """
     Speed plan along the route with the closed-loop planner (SpeedPlanner): no overlap with a
@@ -290,6 +323,9 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
         speed_limit=float(obs.get("max_speed", 12.5)), stops=stops, start_acceleration=start_acc,
     )
     s, v = plan.stations, plan.speeds
+    if ids and _plan_hits_obstacle(path, plan, ego_size, predicted):
+        s, v = _brake_in_place(plan, PLANNER_CONFIG.emergency_deceleration)
+        plan = replace(plan, stations=s, speeds=v, accelerations=np.diff(v) / DT, feasible=False)
     # What held the plan: the first line ahead the front ends behind, that still says stop then.
     held = [(float(obs["stop_s"]), obs.get("stop_reason") or "stop")] if obs.get("stop_s") is not None else []
     held += [(station - STOP_CLEARANCE, "red") for station, red, _ in lights if red.any()]
@@ -307,7 +343,7 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
     return s, v, a, xy, min_dist, plan, stop
 
 
-def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, Any]:
+def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: Optional[PedestrianModels] = None) -> Dict[str, Any]:
     """The decision for one observation, as a JSON-serialisable dictionary."""
     t0 = time.perf_counter()
     scenario = observation_to_scenario(obs)
@@ -315,6 +351,20 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
     t1 = time.perf_counter()
     source = obs.get("source", "ml")
     trajectories, used, intervals = predict_obstacles(obs, samples, models, source)
+    pedestrians: Dict[int, Dict[str, Any]] = {}
+    if source == "ml":
+        pedestrians = predict_pedestrians(obs, ped_models)
+        by_id = {int(a["id"]): a for a in obs.get("agents", [])}
+        extra = []
+        for tid, ped in pedestrians.items():
+            trajectories[tid] = ped["trajectory"]
+            used[tid] = "ml"
+            if ped["intent"] is not None:
+                # The intent trajectory is one more (pedestrian-sized) obstacle for the planner.
+                trajectories[tid + INTENT_ID_OFFSET] = ped["intent"]
+                used[tid + INTENT_ID_OFFSET] = "ml"
+                extra.append({**by_id[tid], "id": tid + INTENT_ID_OFFSET})
+        obs = {**obs, "agents": list(obs.get("agents", [])) + extra}
     t2 = time.perf_counter()
     s, v, a, xy, min_dist, plan, stop = plan_route(obs, trajectories)
     t3 = time.perf_counter()
@@ -329,6 +379,7 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels]) -> Dict[str, 
         "clearance_violation": bool(np.isfinite(min_dist) and min_dist < SAFETY_RADIUS),
         "stop_s": None if stop is None else round(stop[0], 3),
         "stop_reason": None if stop is None else stop[1],
+        "pedestrians": {str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"]} for t, p in pedestrians.items()},
         "ml_agents": sum(1 for s_ in used.values() if s_ == "ml"),
         "expansions": plan.expanded,
         "feasible": bool(plan.feasible),

@@ -185,10 +185,29 @@ export function buildCity() {
       const x1 = bl.x1 - m;
       const y0 = bl.y0 + m;
       const y1 = bl.y1 - m;
-      return withLengths({ pts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }, { x: x0, y: y0 }] });
+      const loop = withLengths({ pts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }, { x: x0, y: y0 }] });
+      // Block corner (the junction centre) next to each loop corner, for the crosswalk mirroring.
+      loop.junctions = [[bl.x0, bl.y0], [bl.x1, bl.y0], [bl.x1, bl.y1], [bl.x0, bl.y1]];
+      return loop;
     });
 
-  return { inters, interMap, roads, lanes, blocks, pedLoops };
+  // The zebra at each end of each road (drawn in city3d/city-map-3d.ts): as a polygon, for the models.
+  const crosswalks = [];
+  for (const [a, b] of roads) {
+    for (const [p, q] of [[a, b], [b, a]]) {
+      const len = Math.hypot(q.x - p.x, q.y - p.y);
+      const ux = (q.x - p.x) / len;
+      const uy = (q.y - p.y) / len;
+      const near = ROAD_HALF + 0.5;
+      const far = JUNCTION_HALF - 0.7;
+      const w = LANE_W;
+      crosswalks.push(
+        [[near, -w], [far, -w], [far, w], [near, w]].map(([along, side]) => [p.x + ux * along - uy * side, p.y + uy * along + ux * side]),
+      );
+    }
+  }
+
+  return { inters, interMap, roads, lanes, blocks, pedLoops, crosswalks };
 }
 
 /** Protected phase per approach: green -> yellow -> all-red, cycling through the approaches. */
@@ -302,6 +321,9 @@ export class World {
     this.t = 0;
     this.vehicles = [];
     this.peds = [];
+    this.pedRand = mulberry32(seed + 7919);
+    /** pedestrian id -> { uses, target: [x, y] } from the pedestrian model (set by the autopilot). */
+    this.pedIntent = new Map();
     this.status = 'cruise'; // cruise | preview | driving | arrived | noroute
     this.dest = null;
     this.route = null;
@@ -325,7 +347,7 @@ export class World {
 
     this.city.pedLoops.forEach((loop, i) => {
       for (let k = 0; k < 2; k++) {
-        this.peds.push({ id: i * 2 + k, loop: i, u: this.rand() * loop.length, speed: 1.1 + this.rand() * 0.5, dir: k === 0 ? 1 : -1, x: 0, y: 0, heading: 0 });
+        this.peds.push({ id: i * 2 + k, loop: i, u: this.rand() * loop.length, speed: 1.1 + this.rand() * 0.5, dir: k === 0 ? 1 : -1, v: 0, cross: null, x: 0, y: 0, heading: 0 });
       }
     });
     this.#updatePeds(0);
@@ -496,6 +518,26 @@ export class World {
       }
     }
 
+    // Pedestrians: only what the pedestrian model predicts (intent, aimed at the crosswalk point it
+    // will enter) makes a vehicle stop; the world does not look at who crosses. A pedestrian in the path acts as a stopped leader.
+    for (const p of this.peds) {
+      const intent = this.pedIntent.get(p.id);
+      const points = [];
+      if (intent?.uses) points.push([p.x, p.y], intent.target);
+      if (!points.length || Math.hypot(p.x - V.x, p.y - V.y) > 60) continue;
+      let hit = null;
+      for (let off = 1; off <= 40 && hit === null; off += 1) {
+        const q = this.pathPoint(V, off);
+        if (points.some(([x, y]) => Math.hypot(q.x - x, q.y - y) <= 2.8)) hit = off;
+      }
+      if (hit === null) continue;
+      const g = hit - V.length / 2 - 1.5;
+      if (g < gap) {
+        gap = Math.max(g, 0.05);
+        vLead = 0;
+      }
+    }
+
     // First stop line ahead: a red light (or a yellow we can still stop for) acts as a stopped
     // leader, and so does a full exit lane ("don't block the box").
     for (let k = 0; k < path.length; k++) {
@@ -533,14 +575,82 @@ export class World {
     return idmAccel(V.v, v0, gap, vLead);
   }
 
+  /** True when no moving vehicle is about to reach the crosswalk point (x, y). */
+  #crossingClear(x, y) {
+    return !this.vehicles.some((V) => V.v > 0.5 && Math.hypot(V.x - x, V.y - y) < 12 + V.v * 2);
+  }
+
+  /** Loop corner (index, loop) of another block whose position is (x, y), or null. */
+  #cornerAt(x, y) {
+    const loops = this.city.pedLoops;
+    for (let l = 0; l < loops.length; l++) {
+      for (let k = 0; k < 4; k++) {
+        const q = loops[l].pts[k];
+        if (Math.abs(q.x - x) < 0.01 && Math.abs(q.y - y) < 0.01) return { l, k };
+      }
+    }
+    return null;
+  }
+
+  /** Walk the loop; at a corner, sometimes wait for a gap and cross the zebra to the next block. */
   #updatePeds(dt) {
     for (const p of this.peds) {
+      if (p.cross) {
+        const c = p.cross;
+        const step = Math.min(c.speed * dt, c.len - c.done);
+        c.done += step;
+        const f = c.done / c.len;
+        p.x = c.x0 + (c.x1 - c.x0) * f;
+        p.y = c.y0 + (c.y1 - c.y0) * f;
+        p.v = c.speed;
+        if (c.done >= c.len - 1e-9) {
+          const loop = this.city.pedLoops[c.l];
+          p.loop = c.l;
+          p.dir = c.dir;
+          p.u = (((loop.cum[c.k] + c.dir * 0.5) % loop.length) + loop.length) % loop.length;
+          p.cross = null;
+          p.wait = null;
+        }
+        continue;
+      }
+      if (p.wait) {
+        p.wait.left = (p.wait.left ?? this.pedRand() * 6) - dt;
+        if (p.wait.left <= 0) {
+          p.cross = { ...p.wait, done: 0, speed: p.speed };
+          p.heading = Math.atan2(p.wait.y1 - p.wait.y0, p.wait.x1 - p.wait.x0);
+        }
+        p.v = 0;
+        continue;
+      }
       const loop = this.city.pedLoops[p.loop];
+      const prev = p.u;
       p.u = (((p.u + p.dir * p.speed * dt) % loop.length) + loop.length) % loop.length;
+      p.v = p.speed;
       const q = pointAt(loop, p.u);
       p.x = q.x;
       p.y = q.y;
       p.heading = p.dir > 0 ? q.heading : q.heading + Math.PI;
+      if (dt <= 0) continue;
+      const wrap = (d) => ((((d + loop.length / 2) % loop.length) + loop.length) % loop.length) - loop.length / 2;
+      for (let k = 0; k < 4; k++) {
+        const a = wrap(prev - loop.cum[k]);
+        const b = wrap(p.u - loop.cum[k]);
+        if (a * b > 0 || Math.abs(a - b) > loop.length / 4) continue;
+        const c = loop.pts[k];
+        const [jx, jy] = loop.junctions[k];
+        const options = [];
+        for (const [tx, ty] of [[c.x, 2 * jy - c.y], [2 * jx - c.x, c.y]]) {
+          const t = this.#cornerAt(tx, ty);
+          if (t) options.push({ ...t, tx, ty });
+        }
+        if (!options.length || this.pedRand() > 0.6) break;
+        const o = options[Math.floor(this.pedRand() * options.length)];
+        p.wait = { x0: c.x, y0: c.y, x1: o.tx, y1: o.ty, len: Math.hypot(o.tx - c.x, o.ty - c.y), l: o.l, k: o.k, dir: this.pedRand() < 0.5 ? 1 : -1 };
+        p.x = c.x;
+        p.y = c.y;
+        p.v = 0;
+        break;
+      }
     }
   }
 

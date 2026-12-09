@@ -6,6 +6,7 @@ Trains the models of the benchmark once (same split and tuning as scripts/run_pr
 then answers on http://127.0.0.1:8770:
     GET  /health  -> {"ok": true, "model": ..., "samples": ...}
     POST /decide  -> the decision for one observation (see src/sandbox/live_decision.py)
+    POST /pedestrians -> crossing probability of each pedestrian (src/sandbox/pedestrians.py)
     GET  /docs    -> the interactive API documentation of FastAPI
 
 Usage (from the project root):
@@ -33,13 +34,16 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))  # the Waymo protos import themselves as `waymo_open_dataset`
 
 from src.models.benchmark_models import for_single_requests, train_benchmark_models  # noqa: E402
+from src.models.pedestrian_models import train_pedestrian_models  # noqa: E402
 from src.sandbox.live_decision import decide  # noqa: E402
+from src.sandbox.pedestrians import predict_pedestrians  # noqa: E402
 
 SAMPLES_CSV = ROOT / "data" / "processed" / "predict_to_plan_samples.csv"
+PEDESTRIANS_CSV = ROOT / "data" / "processed" / "pedestrian_samples.csv"
 log = logging.getLogger("uvicorn.error")
 
 
-def create_app(models, info: Dict[str, Any]) -> FastAPI:
+def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
     app = FastAPI(title="Predict-to-Plan sandbox", description="Live decisions for the closed-loop sandbox.")
     # Local only (bound to 127.0.0.1): the Angular dev server is on another port.
     app.add_middleware(
@@ -67,11 +71,21 @@ def create_app(models, info: Dict[str, Any]) -> FastAPI:
     def decide_route(request: Request, obs: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:
             with lock:
-                decision = decide(obs, models)
+                decision = decide(obs, models, ped_models)
         except (ValueError, KeyError, TypeError) as err:
             return bad_request(request, err)
         # The decision is already plain JSON types: skip FastAPI's jsonable_encoder.
         return JSONResponse(decision)
+
+    @app.post("/pedestrians")
+    def pedestrians_route(request: Request, obs: Dict[str, Any] = Body(...)) -> JSONResponse:
+        """Crossing probability of every pedestrian sent (for the traffic around, not only the ego)."""
+        try:
+            with lock:
+                out = predict_pedestrians(obs, ped_models)
+        except (ValueError, KeyError, TypeError, IndexError) as err:
+            return bad_request(request, err)
+        return JSONResponse({str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"], "target": p["target"]} for t, p in out.items()})
 
     return app
 
@@ -87,11 +101,13 @@ def main():
     df = pd.read_csv(SAMPLES_CSV, dtype={"scenario_id": str})
     models = for_single_requests(train_benchmark_models(df))
     info = {"ok": True, "model": models.ml.name, "samples": int(len(df)), "params": models.best_params}
+    ped_models = train_pedestrian_models(pd.read_csv(PEDESTRIANS_CSV, dtype={"scenario_id": str}))
+    info["pedestrian_threshold"] = round(ped_models.threshold, 2)
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 
     print(f"Sandbox decision server on http://{args.host}:{args.port} (docs at /docs; Ctrl+C to stop)")
     # Quiet: no line per request; 400s are logged above and 500s with their traceback.
-    uvicorn.run(create_app(models, info), host=args.host, port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(create_app(models, info, ped_models), host=args.host, port=args.port, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

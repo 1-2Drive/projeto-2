@@ -44,6 +44,7 @@ export interface SimCity {
   roads: [SimIntersection, SimIntersection][];
   lanes: SimLane[];
   blocks: SimBlock[];
+  crosswalks: [number, number][][];
 }
 
 export interface SimVehicle {
@@ -68,6 +69,10 @@ export interface SimPedestrian {
   y: number;
   heading: number;
   speed: number;
+  /** Current speed (0 while waiting to cross). */
+  v: number;
+  /** True while on a crosswalk. */
+  cross: object | null;
 }
 
 export interface StopTarget {
@@ -83,6 +88,7 @@ export class World {
   t: number;
   vehicles: SimVehicle[];
   peds: SimPedestrian[];
+  pedIntent: Map<number, { uses: boolean; target: [number, number] }>;
   ego: SimVehicle;
   status: string;
   stats: { redLightViolations: number; egoRedLightViolations: number };

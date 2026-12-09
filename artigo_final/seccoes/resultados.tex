@@ -1,145 +1,89 @@
-% ~1,5 páginas
-\section{Resultados preliminares}
+\section{Resultados}
 \label{sec:resultados}
 
-Todos os valores desta secção foram obtidos a partir das 149 cenas descritas na
-\cref{sec:abordagem} e de validação cruzada em cinco partes, agrupada por
-cena: nenhuma cena contribui ao mesmo tempo para o treino e para o teste.
+Os valores de previsão vêm de validação cruzada em cinco partes, agrupada por cena (487 cenas).
 
 \subsection{Previsão}
 
-% A tabela, as figuras e os números de classificação saem de
-% scripts/make_article_figures.py; os modelos alternativos e a curva de
-% aprendizagem, de scripts/compare_alternative_models.py.
-
-\begin{table}[t]
+\begin{table}[tbp]
 \centering
-\caption{Erro final de posição (FDE), em metros: média e desvio-padrão
-  das cinco partes da validação cruzada. \aspas{(mapa)}: posição prevista
-  diretamente em coordenadas do mapa. Os três últimos modelos usam o
-  referencial do veículo e a correção à velocidade constante.}
+\caption{Erro final de posição (FDE), em metros, na validação cruzada. \aspas{(mapa)}: posição
+  prevista em coordenadas do mapa. Os restantes modelos aprendidos usam o referencial do veículo e
+  a correção à velocidade constante.}
 \label{tab:previsao}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccc@{}}
 \toprule
 Modelo & \un{1}{s} & \un{3}{s} & \un{5}{s} \\
 \midrule
-Velocidade constante & $0,68 \pm 0,02$ & $4,97 \pm 0,35$ & $12,57 \pm 0,90$ \\
-Aceleração constante & $0,44 \pm 0,02$ & $3,32 \pm 0,12$ & $9,71 \pm 0,35$ \\
-\emph{Random forest} (mapa)
-  & $0,89 \pm 0,10$ & $4,25 \pm 0,37$ & $10,02 \pm 0,73$ \\
+Velocidade constante & 0,66 & 4,86 & 11,92 \\
+Aceleração constante & 0,43 & 3,32 & 9,47 \\
+\emph{Random forest} (mapa) & 0,80 & 4,01 & 9,49 \\
 \midrule
-Árvore de decisão & $0,43 \pm 0,02$ & $2,78 \pm 0,14$ & $7,50 \pm 0,35$ \\
-\emph{Random forest} & $0,39 \pm 0,01$ & $2,47 \pm 0,12$ & $6,66 \pm 0,32$ \\
-\emph{Gradient boosting} & $0,37 \pm 0,01$ & $2,36 \pm 0,10$ & $6,52 \pm 0,34$ \\
+Árvore de decisão & 0,43 & 2,81 & 7,39 \\
+\emph{Random forest} & 0,37 & 2,51 & 6,56 \\
+\emph{Gradient boosting} & 0,35 & 2,36 & 6,24 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-A \cref{tab:previsao} mostra três resultados. O modelo de velocidade constante
-tem um erro de \un{4,97}{m} a \un{3}{s} e \un{12,57}{m} a \un{5}{s}, valores coerentes
-com os \un{5,7}{m} e \un{14,1}{m} publicados para o mesmo conjunto de
-dados em horizontes ligeiramente mais longos (\cref{tab:baselines}). A
-representação conta mais do que o modelo: o mesmo \emph{random forest}, a
-prever a posição em coordenadas do mapa, perde para a aceleração
-constante; no referencial do veículo e a prever a correção, reduz o erro
-da velocidade constante para cerca de metade a 3 e a \un{5}{s}.
-Por fim, os três modelos clássicos obtêm resultados próximos, com o \emph{random forest} e o \emph{gradient boosting}
-praticamente empatados.
+A representação conta mais do que o modelo: o \emph{random forest} em coordenadas do mapa perde para a aceleração
+constante, mas no referencial do veículo reduz o erro para metade. O \emph{gradient boosting} é o melhor
+(\un{2,36}{m} aos \un{3}{s}, $-51$\,\%); a variante com histogramas do sistema chega a \un{2,32}{m}. Os valores da
+velocidade constante coincidem com os publicados (\cref{tab:baselines}).
 
-\begin{figure}[t]
+A aceleração estimada (0,50) e a taxa de viragem (0,19) dominam as variáveis. Para peões ainda fora da passadeira, o classificador
+de intenção tem AUC de 0,988 e F1 de 0,73 (regra fixa: 0,66), e o erro aos \un{3}{s} desce de \un{0,80}{m} para \un{0,64}{m}.
+
+\subsection{Planeamento nas cenas críticas}
+
+Em 269 cenas críticas de teste, cada plano é avaliado contra o futuro real (\cref{tab:planeamento}).
+
+\begin{table}[tbp]
 \centering
-\includegraphics{figuras/importancias.pdf}\hfill
-\includegraphics{figuras/confusao.pdf}
-\caption{Esquerda: peso das seis variáveis mais importantes no \emph{random forest}
-  de previsão. Direita: matriz de confusão do \emph{random forest}
-  na classificação de manobras (cada linha soma 1).}
-\label{fig:previsao}
-\end{figure}
-
-A \cref{fig:previsao} mostra de onde vem o ganho. As variáveis com mais
-peso são a aceleração estimada (0,44), a taxa de viragem (0,16) e a
-velocidade de aproximação ao veículo da frente (0,08): o modelo aprende a
-prolongar travagens e curvas que já começaram e a ter em conta o veículo da frente.
-Sem as
-três variáveis do veículo da frente, o erro a \un{3}{s} sobe de
-\un{2,47}{m} para \un{2,68}{m}.
-
-\paragraph{Outros modelos e mais dados.}
-Com a mesma representação, a regressão linear tem um erro de \un{3,10}{m} a
-\un{3}{s}, os vizinhos mais próximos \un{2,70}{m} (\un{3,86}{m} sem
-normalizar as variáveis) e uma máquina de vetores de suporte
-\un{2,34}{m}, ao nível do \emph{gradient boosting} mas com quase o triplo
-do tempo de treino do \emph{random forest}. Os modelos baseados em árvores
-conjugam bons resultados, treino
-rápido, dispensa de normalização e a importância de cada variável.
-Aumentar o número de cenas de treino traz pouco ganho (\un{2,58}{m} com 25 cenas, \un{2,47}{m} com 119): os próximos
-ganhos deverão vir de variáveis novas (mapa, semáforos) e não de mais dados do
-mesmo tipo.
-
-\paragraph{Segundo conjunto de cenas.}
-Para confirmar que o resultado não depende da amostra, repetiu-se a
-validação num segundo conjunto, de 178 cenas diferentes (6\,142
-amostras), extraído sem as variáveis do veículo da frente. A \un{3}{s},
-a velocidade constante erra \un{4,68}{m}, a aceleração constante
-\un{3,28}{m}, o \emph{random forest} em coordenadas do mapa \un{4,03}{m} e o
-\emph{random forest} proposto \un{2,69}{m}. A ordem e as proporções mantêm-se.
-
-\paragraph{Classificação de manobras.}
-O mesmo conjunto de variáveis serve para classificar a manobra dos
-\un{3}{s} seguintes em cinco classes. Com a mesma validação cruzada, o
-\emph{random forest} obtém uma exatidão de 74,9\% (F1 macro 0,74) e o \emph{gradient
-boosting} 79,8\% (0,77); prever sempre a classe mais frequente daria
-55\%. A classe mais difícil é \aspas{em frente}, frequentemente confundida com
-acelerações e
-travagens ligeiras (\cref{fig:previsao}).
-
-\subsection{Planeamento}
-
-% Os valores da tabela e do texto saem de scripts/evaluate_planner_cv.py.
-
-\begin{table}[t]
-\centering
-\caption{Planeador A* em 909 situações de 121 cenas, por fonte de
-  previsão. Colisão: a caixa do veículo autónomo sobrepõe-se à de outro
-  veículo na sua posição real. Conflito: o veículo autónomo passa a menos de
-\un{3,5}{m},
-  centro a centro. Travagens: número médio, por situação, de passos de \un{0,1}{s} com a travagem mais
-  forte. Intervalos de confiança a 95\% obtidos por reamostragem das cenas.}
+\caption{Planeamento nas 269 cenas críticas: colisões (IC 95\,\% de Wilson), passos com folga
+  inferior a \un{3,5}{m}, travagens bruscas por execução e tempo de planeamento.}
 \label{tab:planeamento}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccc@{}}
+\toprule
+Método & Colisões & Folga $<$3,5\,m & Trav./exec. & ms \\
+\midrule
+Sem previsão & 4,1\,\% [2,3; 7,2] & 27,5\,\% & 0,11 & 22,9 \\
+Velocidade constante & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0,03 & 23,1 \\
+ML, A* 1D & 1,5\,\% [0,6; 3,8] & 24,5\,\% & 0,05 & 23,2 \\
+ML, A* 2D (Frenet) & 0,7\,\% [0,2; 2,7] & 24,2\,\% & 0 & 186 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Todos os métodos com previsão reduzem as colisões do \emph{baseline}. Entre a previsão aprendida e a velocidade constante a diferença
+\emph{não} é significativa; o oráculo (futuro real) também fica em 1,1\,\%. O A* 2D é
+o único sem travagens bruscas, com oito vezes mais tempo.
+
+\subsection{Sistema de ponta a ponta}
+
+O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que esperam um tempo aleatório e atravessam
+\emph{independentemente} do tráfego. Nada diz ao veículo o que fazer: as previsões vêm dos modelos e o
+planeador decide. Compararam-se três fontes de previsão em 8 sementes de \un{300}{s} (\cref{tab:sandbox}):
+só posições (reativo), velocidade constante e modelos aprendidos.
+
+\begin{table}[tbp]
+\centering
+\caption{Ciclo fechado, 8 execuções de \un{300}{s} por fonte (totais ou média por execução).}
+\label{tab:sandbox}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccc@{}}
 \toprule
-Previsão & Colisões (\%) & Conflitos (\%) & Travagens \\
+ & Reativo & Vel. const. & ML \\
 \midrule
-Nenhuma & 7,5 [4,4; 10,8] & 21,8 [16,3; 27,3] & 0,11 \\
-Velocidade constante & 7,3 [4,2; 10,6] & 20,7 [15,6; 25,7] & 0,02 \\
-\emph{Random forest} & 7,6 [4,6; 11,0] & 20,2 [15,1; 25,4] & 0,02 \\
-Futuro real & 7,0 [3,9; 10,4] & 16,7 [12,0; 21,4] & 0,04 \\
+Colisões (total) & 0 & 0 & 0 \\
+Contactos com peões (total) & 0 & 1 & 0 \\
+Semáforos vermelhos passados (total) & 4 & 0 & 0 \\
+Travagens bruscas ($<-3$\,m/s$^2$, total) & 41 & 80 & 58 \\
+Jerk RMS (m/s$^3$) & 6,9 & 7,8 & 8,0 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-A \cref{tab:planeamento} compara as quatro fontes de previsão. Cada
-situação é um instante de uma cena com pelo menos um veículo à frente do
-veículo autónomo, a menos de \un{25}{m}; em cada parte da validação
-cruzada, o \emph{random forest} é treinado nas outras quatro. Pelo critério de
-distância, conhecer o futuro supera todas as outras fontes:
-entre 3,5 e 5,1 pontos percentuais a menos de conflitos, com intervalos que
-excluem o zero. Planear sem previsão distingue-se sobretudo pelas
-travagens máximas, cinco vezes mais frequentes. Entre a velocidade
-constante e o \emph{random forest} a diferença é de 0,4 pontos, com
-intervalo de $-0,8$ a $1,9$: as duas fontes não se distinguem. Pelo critério de
-colisão, com as caixas dos veículos, as quatro fontes ficam todas perto
-de 7\%, incluindo o futuro real. O ganho de exatidão da
-\cref{tab:previsao} ainda não se reflete no plano, o que está
-de acordo com a literatura da \cref{sec:integracao}.
-
-O valor do futuro real mostra onde está o problema: mesmo com previsões
-perfeitas o plano colide em 7\% das situações, pelo que o limite está no
-planeador e na avaliação, e não nas previsões. Foram identificadas três causas.
-O caminho é uma reta na direção atual do veículo, e não a
-faixa. As posições dos outros veículos, previstas e reais, são
-interpoladas em linha reta entre o instante atual e os \un{3}{s}. E o
-teste executa um único plano de \un{3}{s} em ciclo aberto, sem voltar a
-planear. Além disso, o planeador decide com o círculo de \un{3,5}{m},
-que conta veículos da faixa do lado, e as caixas usam dimensões fixas em
-vez das de cada veículo.
+O veículo reativo, que não vê o movimento, passou 4 semáforos vermelhos, o que
+os restantes não fizeram. Os modelos aprendidos não tiveram colisões, contactos com peões nem
+infrações, e fizeram menos travagens bruscas do que a velocidade constante (58 contra 80), que também
+teve um contacto com um peão. Mas o reativo tem menos travagens bruscas do que ambos, e a travagem máxima não melhora com o ML (6,0 contra 4,7\,m/s$^2$ no reativo). Com 8 execuções numa cidade sintética, as diferenças são indicativas. Os modelos respondem em menos de \un{0,1}{ms} (\un{0,011}{ms} o \emph{random forest}, \un{0,020}{ms} o \emph{gradient boosting}); os ${\approx}\,$\un{380}{ms} por decisão medidos incluem o servidor e o planeador, com três execuções em paralelo.

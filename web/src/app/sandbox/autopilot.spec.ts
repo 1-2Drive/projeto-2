@@ -126,3 +126,22 @@ describe('Autopilot', () => {
     expect(pilot.summary().collisions).toBe(2);
   });
 });
+
+describe('pedestrian crossings', () => {
+  it('pedestrians cross the zebras at random, whatever the traffic does', () => {
+    const world = new World({ seed: 3, agents: 32 });
+    let crossings = 0;
+    let wasCrossing = new Set<number>();
+    for (let i = 0; i < 4000; i++) {
+      world.step(0.1);
+      const now = new Set<number>();
+      for (const p of world.peds) {
+        if (!p.cross) continue;
+        now.add(p.id);
+        if (!wasCrossing.has(p.id)) crossings++;
+      }
+      wasCrossing = now;
+    }
+    expect(crossings).toBeGreaterThan(20);
+  });
+});

@@ -239,7 +239,10 @@ class MLTrajectoryPredictor(BasePredictor):
     def _features(self, df: pd.DataFrame) -> np.ndarray:
         if self.frame == "agent":
             df = PandasFeaturePipeline.add_agent_frame_features(df)
-        return df[self.feature_cols].to_numpy()
+        X = df[self.feature_cols].to_numpy(dtype=float)
+        if np.isnan(X).any() or np.isinf(X).any():
+            X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+        return X
 
     @staticmethod
     def _rotation(df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
@@ -674,7 +677,10 @@ class ManeuverClassifier:
     def _features(self, df: pd.DataFrame) -> np.ndarray:
         if self.frame == "agent":
             df = PandasFeaturePipeline.add_agent_frame_features(df)
-        return df[self.feature_cols].to_numpy()
+        X = df[self.feature_cols].to_numpy(dtype=float)
+        if np.isnan(X).any() or np.isinf(X).any():
+            X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+        return X
 
     def fit(self, df_train: pd.DataFrame):
         if self.frame == "agent":  # the signal features only if the table has them, as MLTrajectoryPredictor

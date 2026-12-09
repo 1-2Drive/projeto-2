@@ -191,6 +191,22 @@ def test_stopped_just_behind_a_car_the_plan_stays_put_and_does_not_drive_into_it
     assert 1.0 < s[-1] and s[-1] + v[-1] ** 2 / (2 * -min(PLANNER_CONFIG.accelerations)) + 5.1 / 2 <= 12.0 + 1e-9
 
 
+def test_a_creeping_ego_with_a_centimetre_to_the_car_ahead_brakes_to_a_stop():
+    # The search grid is 0.5 m: a plan that creeps less than a cell cannot be seen to touch a car whose
+    # real box is already 1 cm away. The plan is checked at its exact positions.
+    car_x = 5.1 / 2 + 4.5 / 2 + 0.01
+    creeping = [[0.24 * (k - 10) / 10, 0.0, 0.24, 0.0, 0.0] for k in range(11)]
+    obs = {
+        "ego": {"length": 5.1, "width": 2.0, "history": creeping},
+        "agents": [{"id": 5, "type": "VEHICLE", "length": 4.5, "width": 1.9, "history": [[car_x, 0.0, 0.0, 0.0, 0.0]] * 11}],
+        "path": [[float(x), 0.0] for x in range(0, 61)],
+        "max_speed": 12.5,
+        "source": "cv",
+    }
+    s, v, _, _, _, _, _ = plan_route(obs, {5: [(car_x, 0.0)] * 31})
+    assert v[-1] == 0.0 and v[0] > v[5] and s[-1] - s[0] < 0.2
+
+
 def _light(x, state, heading=0.0, y=0.0, red_from=None):
     """A light at x on the route; red_from: the step it turns red (None: holds its present state)."""
     light = {"x": x, "y": y, "heading": heading, "state": state}
@@ -327,3 +343,57 @@ def test_a_car_in_the_next_lane_is_clear_and_one_ahead_is_followed_with_a_gap():
     gap = [ahead[2][k][0] - s[k] - (5.1 + 4.5) / 2 for k in range(31)]
     assert min(gap) >= PLANNER_CONFIG.longitudinal_margin - 1e-6  # bumpers never closer than the planner's margin
 
+
+
+PED_CSV = Path("data/processed/pedestrian_samples.csv")
+
+
+@pytest.fixture(scope="module")
+def ped_models():
+    if not PED_CSV.exists():
+        pytest.skip("run scripts/preprocess_pedestrians.py first")
+    from src.models.pedestrian_models import train_pedestrian_models
+
+    return train_pedestrian_models(pd.read_csv(PED_CSV).head(8000), n_splits=3)
+
+
+def _crossing_observation(walking):
+    """The ego drives +x; a zebra spans the road at x=40; a pedestrian stands at its kerb, walking or not."""
+    obs = _observation()
+    speed = 1.3 if walking else 0.0
+    ped = {"id": 9, "type": "PEDESTRIAN", "length": 0.6, "width": 0.6,
+           "history": [list(s) for s in _motion(11, 41.0, 12.0, speed, -np.pi / 2)]}
+    if not walking:
+        ped["history"] = [[41.0, 12.0, 0.0, 0.0, -np.pi / 2]] * 11
+    obs["agents"] = [ped]
+    obs["crosswalks"] = [[[38.0, -5.0], [42.0, -5.0], [42.0, 5.0], [38.0, 5.0]]]
+    obs["lanes"] = [[[float(x), 0.0] for x in range(0, 81, 4)]]
+    return obs
+
+
+def test_pedestrian_features_match_the_training_columns():
+    from src.models.pedestrian_models import FEATURES
+    from src.sandbox.pedestrians import pedestrian_features
+
+    df = pedestrian_features(_crossing_observation(True))
+    assert len(df) == 1 and set(FEATURES) <= set(df.columns)
+    assert df["crosswalk_dist"].iloc[0] > 0 and df["in_crosswalk"].iloc[0] == 0
+    assert df["crosswalk_closing_speed"].iloc[0] > 0  # walking towards the zebra
+
+
+def test_the_models_see_a_walking_pedestrian_as_more_likely_to_cross_than_a_standing_one(ped_models):
+    from src.sandbox.pedestrians import predict_pedestrians
+
+    walking = predict_pedestrians(_crossing_observation(True), ped_models)[9]
+    standing = predict_pedestrians(_crossing_observation(False), ped_models)[9]
+    assert walking["p_cross"] > standing["p_cross"]
+    assert len(walking["trajectory"]) == 31
+
+
+def test_a_pedestrian_about_to_cross_ahead_slows_the_ego_down(ped_models):
+    obs = _crossing_observation(True)
+    obs["ego"]["history"] = [list(s) for s in _motion(11, 0, 0, 8, 0)]
+    with_ped = decide(obs, None, ped_models)
+    without = decide({**obs, "agents": []}, None, ped_models)
+    assert with_ped["pedestrians"]["9"]["p_cross"] >= 0.0
+    assert with_ped["plan"][-1]["s"] <= without["plan"][-1]["s"]

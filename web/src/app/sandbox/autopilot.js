@@ -63,17 +63,22 @@ function sampleAt(values, k) {
   return i + 1 < values.length ? values[i] + (values[i + 1] - values[i]) * f : values[i];
 }
 
+const STANDSTILL = 0.15; // m/s
+const HARD_BRAKE = 3; // m/s^2: a harder brake than this is an event (as hard_brake in the offline benchmark)
+
 export class Autopilot {
   /**
    * @param world a World of sim.js
    * @param options.decide async (observation) => decision (the server's answer)
    * @param options.replanEvery seconds of simulated time between decisions
-   * @param options.source 'ml' or 'cv': which prediction the planner uses
+   * @param options.source 'ml', 'cv' or 'none': which prediction the planner uses
    * @param options.staleAfter seconds after which a plan is no longer followed
    */
-  constructor(world, { decide, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
+  constructor(world, { decide, pedestrians = null, replanEvery = 0.5, source = 'ml', staleAfter = 1.5 } = {}) {
     this.world = world;
     this.decide = decide;
+    /** Optional (obs) => { id: { p_cross, uses_crosswalk, target } }: the pedestrian model, for the traffic's yielding. */
+    this.pedestrians = pedestrians;
     this.replanEvery = replanEvery;
     this.source = source;
     this.staleAfter = staleAfter;
@@ -92,7 +97,15 @@ export class Autopilot {
     /** Called after each 10 Hz snapshot (the app records the live scenario there). */
     this.onRecord = null;
     this.overlapping = new Set();
+    this.pedOverlap = new Set();
     this.stats = {
+      pedContacts: 0,
+      hardBrakes: 0,
+      maxDecel: 0,
+      jerkSq: 0,
+      jerkN: 0,
+      prevAcc: null,
+      braking: false,
       decisions: 0,
       failures: 0,
       fallbackTime: 0,
@@ -118,6 +131,16 @@ export class Autopilot {
     this.stats.time += dt;
     this.stats.distance += this.world.ego.v * dt;
     this.odometer += this.world.ego.v * dt;
+    const acc = this.world.ego.acc ?? 0;
+    this.stats.maxDecel = Math.max(this.stats.maxDecel, -acc);
+    if (acc < -HARD_BRAKE && !this.stats.braking) this.stats.hardBrakes++;
+    this.stats.braking = acc < -HARD_BRAKE;
+    if (this.stats.prevAcc !== null) {
+      const jerk = (acc - this.stats.prevAcc) / dt;
+      this.stats.jerkSq += jerk * jerk;
+      this.stats.jerkN++;
+    }
+    this.stats.prevAcc = acc;
     if (!this.following()) this.stats.fallbackTime += dt;
     this.clock += dt;
     while (this.clock >= STEP - 1e-9) {
@@ -145,7 +168,7 @@ export class Autopilot {
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const obs = this.observation();
-      const decision = await this.decide(obs);
+      const [decision] = await Promise.all([this.decide(obs), this.updatePedestrianIntent()]);
       this.lastObservation = obs;
       this.plan = { t0, v: decision.plan.map((p) => p.v), s: decision.plan.map((p) => p.s), odo0, decision };
       this.stats.decisions++;
@@ -168,6 +191,8 @@ export class Autopilot {
     if (!this.following()) return null;
     const k = (this.world.t - this.plan.t0) / STEP;
     let target = sampleAt(this.plan.v, k + 1);
+    // Planned crawl speeds are noise of the planner's grid: hold still instead of creeping over a line.
+    if (target < STANDSTILL) target = 0;
     if (this.plan.s) {
       const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
       if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);
@@ -188,7 +213,7 @@ export class Autopilot {
     };
     for (const V of w.vehicles) push(V.id, [V.x, V.y, V.v * Math.cos(V.heading), V.v * Math.sin(V.heading), V.heading]);
     for (const p of w.peds) {
-      push(PED_ID_OFFSET + p.id, [p.x, p.y, p.speed * Math.cos(p.heading), p.speed * Math.sin(p.heading), p.heading]);
+      push(PED_ID_OFFSET + p.id, [p.x, p.y, p.v * Math.cos(p.heading), p.v * Math.sin(p.heading), p.heading]);
     }
     for (const [id, h] of this.history) {
       if (!seen.has(id)) {
@@ -212,7 +237,48 @@ export class Autopilot {
       if (hit) this.overlapping.add(V.id);
       else this.overlapping.delete(V.id);
     }
+    for (const p of w.peds) {
+      if (Math.hypot(p.x - ego.x, p.y - ego.y) > 6) continue;
+      const hit = boxesOverlap(ego, { x: p.x, y: p.y, heading: p.heading, length: 0.6, width: 0.6 });
+      if (hit && !this.pedOverlap.has(p.id)) this.stats.pedContacts++;
+      if (hit) this.pedOverlap.add(p.id);
+      else this.pedOverlap.delete(p.id);
+    }
     if (this.onRecord) this.onRecord();
+  }
+
+  /** Asks the pedestrian model about every pedestrian; the traffic yields to those about to cross. */
+  async updatePedestrianIntent() {
+    if (!this.pedestrians) return;
+    const w = this.world;
+    try {
+      const answer = await this.pedestrians(this.pedestrianObservation());
+      w.pedIntent = new Map(Object.entries(answer).map(([id, a]) => [Number(id) - PED_ID_OFFSET, { uses: a.uses_crosswalk, target: a.target }]));
+    } catch {
+      w.pedIntent = new Map();
+    }
+  }
+
+  /** Every pedestrian with its history, the crosswalks and the lane centre lines (see src/sandbox/pedestrians.py). */
+  pedestrianObservation() {
+    const w = this.world;
+    const ego = w.ego;
+    const agents = [];
+    for (const p of w.peds) {
+      const h = this.history.get(PED_ID_OFFSET + p.id);
+      if (h) agents.push({ id: PED_ID_OFFSET + p.id, type: 'PEDESTRIAN', length: 0.6, width: 0.6, history: h.slice() });
+    }
+    return { ego: { history: this.history.get(ego.id).slice() }, agents, ...this.mapObservation(Infinity) };
+  }
+
+  /** Crosswalk polygons and lane centre lines within `radius` of the ego. */
+  mapObservation(radius) {
+    const ego = this.world.ego;
+    const near = (pts) => pts.some(([x, y]) => Math.hypot(x - ego.x, y - ego.y) <= radius);
+    return {
+      crosswalks: this.world.city.crosswalks.filter(near),
+      lanes: this.world.city.lanes.filter((l) => l.kind === 'road').map((l) => l.pts.map((q) => [q.x, q.y])).filter(near),
+    };
   }
 
   /** The observation for the server (see src/sandbox/live_decision.py). */
@@ -255,6 +321,7 @@ export class Autopilot {
       stop_s: stopS,
       stop_reason: stop ? stop.reason : null,
       source: this.source,
+      ...this.mapObservation(OBSERVATION_RADIUS + 10),
       // The traffic lights around (Waymo names), for the traffic-signal features of the other
       // vehicles, and whether each is red at every step of the plan's horizon (the light's known
       // timing, as a light that broadcasts it), for the planner's stop lines.
@@ -281,6 +348,10 @@ export class Autopilot {
       failures: s.failures,
       fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
       collisions: s.collisions,
+      pedContacts: s.pedContacts,
+      hardBrakes: s.hardBrakes,
+      maxDecelMs2: +s.maxDecel.toFixed(2),
+      rmsJerk: +Math.sqrt(s.jerkSq / Math.max(s.jerkN, 1)).toFixed(2),
       egoRedLightViolations: this.world.stats.egoRedLightViolations,
       minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
       meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,

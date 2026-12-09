@@ -2,20 +2,19 @@
 \begin{abstract}
 Um veículo autónomo tem de prever o movimento dos restantes utentes da via e
 de usar essa previsão para planear o seu próprio movimento. Este artigo
-revê o estado da arte em ambas as vertentes, a previsão de trajetórias e o
-planeamento de movimento, bem como o modo como se articulam e são avaliadas.
-Dá especial atenção ao desempenho dos modelos clássicos de aprendizagem automática,
-isto é, sem recurso às redes neuronais. Apresenta ainda resultados preliminares de uma
-arquitetura do tipo \aspas{prever para planear} testada no Waymo Open Motion Dataset.
-Esta arquitetura combina \emph{random forests}, que aprendem a corrigir
-a extrapolação de velocidade constante no referencial de cada veículo, com
-um planeador de velocidade com base no algoritmo A*, que trata as trajetórias previstas
-como obstáculos móveis. O método foi avaliado em 149 cenas reais (13\,856 amostras,
-com validação cruzada agrupada por cena). Face ao modelo de velocidade constante, o erro médio
-de posição desce de \un{4,97}{m} para \un{2,47}{m} a \un{3}{s} e de
-\un{12,57}{m} para \un{6,66}{m} a \un{5}{s}. No planeamento, a versão atual do planeador
-ainda não traduz este ganho numa redução mensurável do número de colisões.
-Identificam-se as causas e o trabalho necessário para o conseguir.
+revê o estado da arte em ambas as vertentes e valida, no Waymo Open Motion Dataset e num
+sistema de ponta a ponta, uma arquitetura do tipo \aspas{prever para planear} com modelos
+clássicos de aprendizagem automática, sem redes neuronais. Modelos leves
+(\emph{gradient boosting} e \emph{random forests}), que correm em CPU em menos de \un{0,1}{ms},
+prevêm a trajetória de veículos e a intenção de atravessar dos peões; um planeador A* trata essas
+previsões como obstáculos móveis e ajusta a velocidade com antecedência. Em validação cruzada por cena
+(487 cenas), o erro de posição aos \un{3}{s} desce de \un{4,86}{m} (velocidade constante) para
+\un{2,32}{m}. Nas 269 cenas críticas, o planeador com previsão reduz as colisões de 4,1\,\% para 0,7--1,5\,\%.
+Numa cidade simulada com semáforos, tráfego e peões que atravessam aleatoriamente (8 sementes $\times$ \un{300}{s}),
+o veículo com previsão aprendida não teve colisões, atropelamentos nem passagens em vermelho,
+e teve menos travagens bruscas do que com velocidade constante (58 contra 80). Os resultados
+mostram também limites: a previsão aprendida não se distingue estatisticamente da velocidade constante
+nas colisões, e a simulação é sintética.
 
 \keywords{\palavraschave}
 \end{abstract}

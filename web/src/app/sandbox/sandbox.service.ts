@@ -122,6 +122,7 @@ export class SandboxService {
     if (this.view.mode() !== 'cv') this.view.setMode('ml');
     const pilot = new Autopilot(world, {
       decide: (obs) => this.decide(obs),
+      pedestrians: (obs) => this.pedestrians(obs),
       source: this.view.mode() === 'cv' ? 'cv' : 'ml',
     });
     this.pilot = pilot;
@@ -209,6 +210,19 @@ export class SandboxService {
       this.nextRetry = performance.now() + RETRY_MS;
       throw err;
     }
+  }
+
+  /** The pedestrian model's answer for every pedestrian (the traffic yields to those about to cross). */
+  private async pedestrians(obs: object): Promise<Record<string, { uses_crosswalk: boolean; target: [number, number] }>> {
+    if (this.server() !== 'online') throw new Error('decision server offline');
+    const res = await fetch(`${this.url}/pedestrians`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(obs),
+      signal: AbortSignal.timeout(DECIDE_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`server answered ${res.status}`);
+    return res.json();
   }
 
   private readonly frame = () => {
@@ -343,7 +357,7 @@ export class SandboxService {
 
     const predictions = new Map<number, Map<PredictionSource, Point2[]>>();
     for (const [id, p] of Object.entries(decision.predictions)) {
-      predictions.set(Number(id), new Map([[p.source, p.points.map(([x, y]) => ({ x, y }))]]));
+      predictions.set(Number(id), new Map([[p.source === 'none' ? 'cv' : p.source, p.points.map(([x, y]) => ({ x, y }))]]));
     }
     const uncertainty = new Map<number, ObstacleUncertainty>();
     for (const [id, u] of Object.entries(decision.uncertainty)) {
@@ -376,7 +390,7 @@ export class SandboxService {
     const t = decision.timing_ms;
     this.decision.set({
       t: t0,
-      source: obs.source,
+      source: obs.source === 'none' ? 'cv' : obs.source,
       stopReason: decision.stop_reason,
       mlAgents: decision.ml_agents,
       obstacles: Object.keys(decision.predictions).length,

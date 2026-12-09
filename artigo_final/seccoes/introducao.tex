@@ -33,13 +33,18 @@ pelo que problemas de planeamento de longas rotas ou de despacho
 de veículos exigiriam dados fictícios. As interações locais entre veículos, pelo contrário,
 estão presentes em todas as cenas.
 
+O objetivo central é mostrar que prever com aprendizagem automática torna a condução autónoma mais
+segura, suave e confortável: o veículo antecipa nos \un{3}{s} seguintes veículos, peões e semáforos, e o planeador A*
+usa essas previsões para ajustar a velocidade com antecedência e evitar travagens bruscas e colisões, com modelos que
+correm em CPU em menos de \un{0,1}{ms}.
+
 Os principais contributos deste artigo são:
 \begin{itemize}
-  \item uma revisão do estado da arte em previsão de trajetórias, em
-    planeamento de movimento e na articulação entre ambos
-    (\cref{sec:estado-arte});
+  \item uma revisão do estado da arte (\cref{sec:estado-arte});
   \item uma arquitetura do tipo \aspas{prever para planear}, que combina modelos clássicos
-    com um planeador A* (\cref{sec:abordagem});
-  \item resultados preliminares obtidos a partir de 149 cenas reais, com as
-    respetivas limitações (\cref{sec:resultados}).
+    de veículos e de peões, estes treinados com uma tabela de peões criada para o efeito, com um
+    planeador A* (\cref{sec:abordagem});
+  \item a validação, nas cenas reais do WOMD e num sistema de ponta a ponta com tráfego, semáforos e
+    peões, de que a previsão reduz as colisões e as travagens bruscas, com as respetivas limitações
+    (\cref{sec:resultados}).
 \end{itemize}

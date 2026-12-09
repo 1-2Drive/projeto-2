@@ -1,0 +1,17 @@
+{
+  "csv": "/Users/ctw04483/Documents/learn/projeto-2/data/processed/predict_to_plan_samples.csv",
+  "sha256": "97b3d80f2f8ace52f4756846553ddd8f0da039bcfe18dd4f8189e29b3ff1aff9",
+  "amostras": 14844,
+  "cenarios": 487,
+  "alvos_5s_finitos": 8287,
+  "particoes_por_cenario": 5,
+  "modelos": {
+    "Velocidade constante": "Constant Velocity (CV)",
+    "Aceleração constante": "Constant Acceleration (CA)",
+    "Floresta aleatória (mapa)": "Random Forest [global frame] (trees=60)",
+    "Árvore de decisão": "Decision Tree (depth=6)",
+    "Floresta aleatória": "Random Forest (trees=60)",
+    "Gradient boosting": "Gradient Boosting (HistGB, iter=80)"
+  },
+  "variaveis_veiculo_da_frente": true
+}
