@@ -27,7 +27,7 @@ export const NPC_LENGTH = 4.06;
 export const NPC_WIDTH = 1.73;
 
 const APPROACH_ORDER = ['E', 'N', 'W', 'S'];
-export const LIGHT_LONG = { green: 14, yellow: 4, allRed: 3 };
+export const LIGHT_LONG = { green: 10, yellow: 3, allRed: 2 };
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -81,7 +81,9 @@ export function buildCity({ extended = false } = {}) {
   const interMap = new Map();
   for (const i of GRID) {
     for (const j of GRID) {
-      const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4, stop: extended && (i * 3 + j * 5 + 40) % 3 === 1 };
+      const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4, stop: extended && (i * 3 + j * 5 + 40) % 3 === 1, main: null };
+      // Priority junction: no light, the main axis flows and the cross street has a stop sign.
+      if (extended && !it.stop && (i * 7 + j * 3 + 50) % 3 === 1) it.main = (i + j) % 2 ? 'EW' : 'NS';
       inters.push(it);
       interMap.set(it.id, it);
     }
@@ -214,8 +216,9 @@ export function buildCity({ extended = false } = {}) {
 export function lightState(city, approachKey, t) {
   const sep = approachKey.lastIndexOf(':');
   const it = city.interMap.get(approachKey.slice(0, sep));
-  if (it.stop) return 'stop';
   const travel = approachKey.slice(sep + 1);
+  if (it.main) return it.main.includes(travel) ? 'free' : 'stop';
+  if (it.stop) return 'stop';
   const T = city.extended ? LIGHT_LONG : LIGHT;
   const slot = T.green + T.yellow + T.allRed;
   const period = it.approaches.length * slot;
@@ -371,12 +374,11 @@ export class World {
     });
     for (const p of this.peds) {
       p.jay = this.pedRand() < 0.3;
-      p.hesitate = this.pedRand() < 0.15;
-      if (this.pedRand() < 0.1) p.speed = 2.4 + this.pedRand() * 0.6; // runs
+      p.speed = 1.25 + this.pedRand() * 0.15; // everyone walks at a similar pace
     }
     const free = (lane, s, gap) => !this.vehicles.some((v) => v.lane === lane.id && Math.abs(v.s - s) < gap);
     let placed = 0;
-    for (let tries = 0; placed < 16 && tries < 800; tries++) {
+    for (let tries = 0; placed < 6 && tries < 800; tries++) {
       const lane = roadLanes[Math.floor(this.eventRand() * roadLanes.length)];
       const s = 12 + this.eventRand() * (lane.length - 24);
       if (!free(lane, s, 18)) continue;
@@ -398,11 +400,12 @@ export class World {
     if (!this.extended || this.t < this.nextEvent) return;
     this.nextEvent = this.t + 10 + this.eventRand() * 15;
     const ego = this.ego;
+    if (ego.v < 3) return; // events surprise a moving ego, not one already waiting in a queue
     const L = this.city.lanes;
     const ahead = [];
     for (const seg of this.#pathAhead(ego, 70)) {
       for (const W of this.vehicles) {
-        if (W === ego || W.halt || W.parked || W.lane !== seg.lane) continue;
+        if (W === ego || W.halt || W.parked || W.v < 3 || W.lane !== seg.lane) continue;
         const d = seg.start + W.s;
         if (d > 12 && d < 60 && L[W.lane].kind === 'road') ahead.push(W);
       }
@@ -681,7 +684,7 @@ export class World {
     const nx = alongX ? jx + side * SPACING : jx;
     const ny = alongX ? jy : jy + side * SPACING;
     const lane = this.city.lanes.find((l) => l.kind === 'road' && l.to === it.id && Math.abs(this.city.interMap.get(l.from).x - nx) < 0.01 && Math.abs(this.city.interMap.get(l.from).y - ny) < 0.01);
-    const signal = this.extended && !it.stop && lane && (it.i * 5 + it.j * 3 + (alongX ? 2 : 0) + (side > 0 ? 1 : 0)) % 2 === 0;
+    const signal = this.extended && !it.stop && !it.main && lane && (it.i * 5 + it.j * 3 + (alongX ? 2 : 0) + (side > 0 ? 1 : 0)) % 2 === 0;
     return { mode: signal ? 'signal' : 'zebra', key: lane ? lane.approachKey : null };
   }
 
@@ -750,12 +753,7 @@ export class World {
     for (const p of this.peds) {
       if (p.cross) {
         const c = p.cross;
-        if (c.pause > 0 && c.done > c.len * 0.45) {
-          c.pause -= dt; // hesitates in the middle of the road
-          p.v = 0;
-          continue;
-        }
-        if (this.extended && dt > 0) {
+        if (this.extended && dt > 0 && c.done < 1.5) {
           // A person does not walk into the side of a car that is right there.
           const f1 = Math.min(1, (c.done + c.speed * 0.8) / c.len);
           const nx = c.x0 + (c.x1 - c.x0) * f1;
@@ -784,7 +782,7 @@ export class World {
       if (p.wait) {
         p.wait.left = (p.wait.left ?? this.pedRand() * 6) - dt;
         if (!this.extended ? p.wait.left <= 0 : p.wait.left <= 0 && this.#mayCross({ ...p.wait, speed: p.speed })) {
-          p.cross = { ...p.wait, done: 0, speed: p.speed, pause: p.hesitate ? 1 + this.pedRand() * 2 : 0 };
+          p.cross = { ...p.wait, done: 0, speed: p.speed };
           p.heading = Math.atan2(p.wait.y1 - p.wait.y0, p.wait.x1 - p.wait.x0);
         }
         p.v = 0;
