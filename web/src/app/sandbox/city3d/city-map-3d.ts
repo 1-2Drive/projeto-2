@@ -7,6 +7,7 @@ import { QuadBatch } from '../../scene/look/quad-batch';
 import { ASPHALT_TILE, KERB_TOP, KERB_W, PAVE_TILE, PAVE_TOP, RoadMaterials, stdMat, worldBoxUV } from '../../scene/look/textures';
 import { BuiltMap, SignalHead } from '../../scene/built-map';
 import { citySignalLanes } from '../city-map';
+import { lightState } from '../sim';
 import { JUNCTION_HALF, LANE_W, ROAD_HALF, SimCity, mulberry32 } from '../sim';
 import { buildArchitecture } from './architecture';
 import { SIDEWALK, planBuildings } from './buildings';
@@ -239,7 +240,7 @@ function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.
     const px = stop.x - dx * 0.3 + rx * (LANE_W / 2 + 1.4);
     const py = stop.y - dy * 0.3 + ry * (LANE_W / 2 + 1.4);
     metal.push(placed(poleGeo, toV3(px, py, 1.7)));
-    if (city.interMap.get(lane.to!)?.stop) {
+    if (lightState(city, lane.approachKey!, 0) === 'stop') {
       // Stop sign: a red octagon with a white rim on the pole, facing the oncoming cars.
       const sx = px - dx * 0.12;
       const sy = py - dy * 0.12;

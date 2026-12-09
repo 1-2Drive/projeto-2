@@ -29,6 +29,7 @@ export interface SimLane {
 export interface SimIntersection extends SimPoint {
   id: string;
   stop?: boolean;
+  main?: string | null;
 }
 
 /** A city block between roads (or out to the city edge), kerb to kerb plus half a road each side. */
@@ -87,7 +88,7 @@ export interface StopTarget {
   reason: 'red' | 'yellow' | 'box' | 'destination';
 }
 
-export function lightState(city: SimCity, approachKey: string, t: number): 'red' | 'yellow' | 'green' | 'stop';
+export function lightState(city: SimCity, approachKey: string, t: number): 'red' | 'yellow' | 'green' | 'stop' | 'free';
 
 export class World {
   constructor(options?: { seed?: number; agents?: number; extended?: boolean });
