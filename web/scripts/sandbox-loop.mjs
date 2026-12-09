@@ -25,7 +25,7 @@ const decide = async (obs) => {
   return res.json();
 };
 
-const world = new World({ seed: SEED, agents: 32 });
+const world = new World({ seed: SEED, agents: 32, extended: !args.base });
 const pedestrians = async (obs) => {
   const res = await fetch(URL.replace('/decide', '/pedestrians'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obs) });
   if (!res.ok) throw new Error(`pedestrians ${res.status}`);

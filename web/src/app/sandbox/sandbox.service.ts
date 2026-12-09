@@ -116,7 +116,7 @@ export class SandboxService {
   /** Starts a new run of the city (seed 11, as the prototype) and shows it. */
   start(seed = 11): void {
     this.stop();
-    const world = new World({ seed, agents: 32 });
+    const world = new World({ seed, agents: 32, extended: true });
     this.world = world;
     this.signalLanes = citySignalLanes(world.city);
     if (this.view.mode() !== 'cv') this.view.setMode('ml');
@@ -286,7 +286,7 @@ export class SandboxService {
       return t;
     };
     const tracks = [
-      ...world.vehicles.map((V) => track(V.id, 'VEHICLE', V.isEgo)),
+      ...world.vehicles.map((V) => track(V.id, V.kind === 'cyclist' ? 'CYCLIST' : 'VEHICLE', V.isEgo)),
       ...world.peds.map((p) => track(PED_ID_OFFSET + p.id, 'PEDESTRIAN', false)),
     ];
     return {

@@ -61,7 +61,8 @@ class PedestrianExtractor:
         "future_agent_dx_5s", "future_agent_dy_5s", "cross_3s",
     ]
 
-    def __init__(self, history_steps: int = 10, step_stride: int = 10, max_distance_to_ego: float = 55.0):
+    def __init__(self, history_steps: int = 10, step_stride: int = 10, max_distance_to_ego: float = 55.0, object_type: int = PEDESTRIAN_TYPE):
+        self.object_type = object_type  # 2 pedestrians (default), 3 cyclists: same features and targets
         self.history_steps = history_steps
         self.step_stride = step_stride
         self.max_distance_to_ego = max_distance_to_ego
@@ -89,7 +90,7 @@ class PedestrianExtractor:
         sdc = list(tracks[scenario.sdc_track_index].states)
         rows: List[dict] = []
         for idx, track in enumerate(tracks):
-            if track.object_type != PEDESTRIAN_TYPE:
+            if track.object_type != self.object_type:
                 continue
             states = list(track.states)
             n = len(states)

@@ -61,6 +61,9 @@ export interface SimVehicle {
   width: number;
   color: number;
   queue: number[];
+  kind?: 'cyclist';
+  parked?: boolean;
+  stopDone?: number;
 }
 
 export interface SimPedestrian {
@@ -80,10 +83,12 @@ export interface StopTarget {
   reason: 'red' | 'yellow' | 'box' | 'destination';
 }
 
-export function lightState(city: SimCity, approachKey: string, t: number): 'red' | 'yellow' | 'green';
+export function lightState(city: SimCity, approachKey: string, t: number): 'red' | 'yellow' | 'green' | 'stop';
 
 export class World {
-  constructor(options?: { seed?: number; agents?: number });
+  constructor(options?: { seed?: number; agents?: number; extended?: boolean });
+  extended: boolean;
+  events: { t: number; id: number; kind: string }[];
   city: SimCity;
   t: number;
   vehicles: SimVehicle[];
@@ -91,7 +96,7 @@ export class World {
   pedIntent: Map<number, { uses: boolean; target: [number, number] }>;
   ego: SimVehicle;
   status: string;
-  stats: { redLightViolations: number; egoRedLightViolations: number };
+  stats: { redLightViolations: number; egoRedLightViolations: number; stopSignRuns: number; egoStopSignRuns: number; events: number };
   egoControl: ((V: SimVehicle) => number | null) | null;
   step(dt: number): void;
   curvature(V: SimVehicle, ahead?: number, d?: number): number;

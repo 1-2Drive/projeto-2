@@ -24,10 +24,12 @@ from src.preprocessing.pedestrian_extractor import PedestrianExtractor
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-scenarios", type=int, default=500)
-    ap.add_argument("--out", default=str(ROOT / "data/processed/pedestrian_samples.csv"))
+    ap.add_argument("--agent", choices=["pedestrian", "cyclist"], default="pedestrian")
+    ap.add_argument("--out", default=None)
     args = ap.parse_args()
     shards = [s for s in discover_tfrecords() if "training" in s.name or "validation" in s.name]
-    extractor = PedestrianExtractor()
+    out = args.out or str(ROOT / f"data/processed/{args.agent}_samples.csv")
+    extractor = PedestrianExtractor(object_type=3 if args.agent == "cyclist" else 2)
     rows, n, t0 = [], 0, time.time()
     for scenario in iter_scenarios(shards, max_scenarios=args.max_scenarios):
         rows.extend(extractor.extract_from_scenario(scenario))
@@ -35,8 +37,8 @@ def main():
         if n % 50 == 0:
             print(f"{n} cenários | {len(rows)} amostras | {time.time() - t0:.0f}s")
     df = extractor.to_dataframe(rows)
-    df.to_csv(args.out, index=False)
-    print(f"{len(df)} amostras de {df.scenario_id.nunique()} cenários -> {args.out}")
+    df.to_csv(out, index=False)
+    print(f"{len(df)} amostras de {df.scenario_id.nunique()} cenários -> {out}")
     print(f"cross_3s: {df.cross_3s.mean() * 100:.1f}% positivos; em passadeira agora: {df.in_crosswalk.mean() * 100:.1f}%")
 
 

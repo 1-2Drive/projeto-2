@@ -23,8 +23,11 @@ from src.preprocessing.pedestrian_extractor import WALKING_SPEED, nearest_crossw
 INTENT_ID_OFFSET = 1_000_000  # the intent trajectory of pedestrian i is obstacle i + this
 
 
-def pedestrian_features(obs: Dict[str, Any]) -> pd.DataFrame:
-    """One row per pedestrian with a present state, with the columns of FEATURES (+ id, x, y, heading)."""
+VULNERABLE = ("PEDESTRIAN", "CYCLIST")
+
+
+def pedestrian_features(obs: Dict[str, Any], kind: str = "PEDESTRIAN") -> pd.DataFrame:
+    """One row per pedestrian (or cyclist, `kind`) with a present state, with the columns of FEATURES (+ id, x, y, heading)."""
     ego = obs["ego"]["history"][-1]
     crosswalks = [np.asarray(c, dtype=float) for c in obs.get("crosswalks", [])]
     lane_pts = [np.asarray(l, dtype=float) for l in obs.get("lanes", []) if len(l)]
@@ -32,7 +35,7 @@ def pedestrian_features(obs: Dict[str, Any]) -> pd.DataFrame:
     rows = []
     for agent in obs.get("agents", []):
         h = agent["history"]
-        if agent.get("type") != "PEDESTRIAN" or h[-1] is None or h[0] is None:
+        if agent.get("type") != kind or h[-1] is None or h[0] is None:
             continue
         x, y, vx, vy, hd = h[-1]
         speed = float(np.hypot(vx, vy))
@@ -73,16 +76,24 @@ def _line(points: List[tuple], times: List[float]) -> List[tuple]:
     return list(zip(xs, ys))
 
 
-def predict_pedestrians(obs: Dict[str, Any], models: Optional[PedestrianModels]) -> Dict[int, Dict[str, Any]]:
-    """Per pedestrian id: probability of using a crosswalk, whether that passes the threshold, the
-    model trajectory and, if it does, the intent trajectory (31 world points each)."""
-    df = pedestrian_features(obs)
-    if df.empty or models is None:
+def predict_pedestrians(obs: Dict[str, Any], models: Optional[PedestrianModels], cyclist_models: Optional[PedestrianModels] = None) -> Dict[int, Dict[str, Any]]:
+    """Per pedestrian (and cyclist) id: probability of using a crosswalk, whether that passes the
+    threshold, the model trajectory and, if it does, the intent trajectory (31 world points each).
+    Cyclists are answered by their own models, trained on the cyclists of the data."""
+    out: Dict[int, Dict[str, Any]] = {}
+    for kind, m in (("PEDESTRIAN", models), ("CYCLIST", cyclist_models)):
+        if m is not None:
+            out.update(_predict_kind(pedestrian_features(obs, kind), m))
+    return out
+
+
+def _predict_kind(df: pd.DataFrame, models: PedestrianModels) -> Dict[int, Dict[str, Any]]:
+    if df.empty:
         return {}
     prob = models.crossing.predict_proba(df)
     disp = models.trajectory.predict_displacements(df)
     out: Dict[int, Dict[str, Any]] = {}
-    for i, row in df.iterrows():
+    for i, row in df.reset_index(drop=True).iterrows():
         c, s = np.cos(row["heading"]), np.sin(row["heading"])
         local = _line([tuple(disp["1s"][i]), tuple(disp["3s"][i])], [1.0, 3.0])
         world = [(row["x"] + c * a - s * b, row["y"] + s * a + c * b) for a, b in local]
