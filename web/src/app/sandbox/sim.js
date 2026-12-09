@@ -27,7 +27,7 @@ export const NPC_LENGTH = 4.06;
 export const NPC_WIDTH = 1.73;
 
 const APPROACH_ORDER = ['E', 'N', 'W', 'S'];
-const SLOT = LIGHT.green + LIGHT.yellow + LIGHT.allRed;
+export const LIGHT_LONG = { green: 14, yellow: 4, allRed: 3 };
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -76,12 +76,12 @@ export function pointAt(path, s) {
 }
 
 /** 5x5 grid of signalised intersections, one lane per direction, right-hand traffic. */
-export function buildCity() {
+export function buildCity({ extended = false } = {}) {
   const inters = [];
   const interMap = new Map();
   for (const i of GRID) {
     for (const j of GRID) {
-      const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4 };
+      const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4, stop: extended && (i * 3 + j * 5 + 40) % 3 === 1 };
       inters.push(it);
       interMap.set(it.id, it);
     }
@@ -207,21 +207,24 @@ export function buildCity() {
     }
   }
 
-  return { inters, interMap, roads, lanes, blocks, pedLoops, crosswalks };
+  return { inters, interMap, roads, lanes, blocks, pedLoops, crosswalks, extended };
 }
 
 /** Protected phase per approach: green -> yellow -> all-red, cycling through the approaches. */
 export function lightState(city, approachKey, t) {
   const sep = approachKey.lastIndexOf(':');
   const it = city.interMap.get(approachKey.slice(0, sep));
+  if (it.stop) return 'stop';
   const travel = approachKey.slice(sep + 1);
-  const period = it.approaches.length * SLOT;
+  const T = city.extended ? LIGHT_LONG : LIGHT;
+  const slot = T.green + T.yellow + T.allRed;
+  const period = it.approaches.length * slot;
   const local = (((t + it.offset) % period) + period) % period;
-  const idx = Math.floor(local / SLOT);
+  const idx = Math.floor(local / slot);
   if (it.approaches[idx] !== travel) return 'red';
-  const w = local - idx * SLOT;
-  if (w < LIGHT.green) return 'green';
-  if (w < LIGHT.green + LIGHT.yellow) return 'yellow';
+  const w = local - idx * slot;
+  if (w < T.green) return 'green';
+  if (w < T.green + T.yellow) return 'yellow';
   return 'red';
 }
 
@@ -315,8 +318,13 @@ export function snapToRoad(city, x, y, maxDist = 14) {
 }
 
 export class World {
-  constructor({ seed = 11, agents = 18 } = {}) {
-    this.city = buildCity();
+  constructor({ seed = 11, agents = 18, extended = false } = {}) {
+    this.extended = extended;
+    this.crossProb = extended ? 0.95 : 0.6;
+    this.city = buildCity({ extended });
+    this.eventRand = mulberry32(seed + 104729);
+    this.nextEvent = 12;
+    this.events = [];
     this.rand = mulberry32(seed);
     this.t = 0;
     this.vehicles = [];
@@ -328,7 +336,7 @@ export class World {
     this.dest = null;
     this.route = null;
     this.arrivedAt = 0;
-    this.stats = { redLightViolations: 0, egoRedLightViolations: 0 };
+    this.stats = { redLightViolations: 0, egoRedLightViolations: 0, stopSignRuns: 0, egoStopSignRuns: 0, events: 0 };
     /** (V) => acceleration (m/s2) of the ego, or null for the IDM. */
     this.egoControl = null;
 
@@ -350,7 +358,61 @@ export class World {
         this.peds.push({ id: i * 2 + k, loop: i, u: this.rand() * loop.length, speed: 1.1 + this.rand() * 0.5, dir: k === 0 ? 1 : -1, v: 0, cross: null, x: 0, y: 0, heading: 0 });
       }
     });
+    if (extended) this.#spawnExtended(roadLanes);
     this.#updatePeds(0);
+  }
+
+  /** More pedestrians (some jaywalk), cyclists, and vehicles that are parked in the lane and pull out later. */
+  #spawnExtended(roadLanes) {
+    const loops = this.city.pedLoops;
+    let id = loops.length * 2;
+    loops.forEach((loop, i) => {
+      this.peds.push({ id: id++, loop: i, u: this.pedRand() * loop.length, speed: 1.0 + this.pedRand() * 0.6, dir: this.pedRand() < 0.5 ? 1 : -1, v: 0, cross: null, x: 0, y: 0, heading: 0 });
+    });
+    for (const p of this.peds) {
+      p.jay = this.pedRand() < 0.3;
+      p.hesitate = this.pedRand() < 0.15;
+      if (this.pedRand() < 0.1) p.speed = 2.4 + this.pedRand() * 0.6; // runs
+    }
+    const free = (lane, s, gap) => !this.vehicles.some((v) => v.lane === lane.id && Math.abs(v.s - s) < gap);
+    let placed = 0;
+    for (let tries = 0; placed < 16 && tries < 800; tries++) {
+      const lane = roadLanes[Math.floor(this.eventRand() * roadLanes.length)];
+      const s = 12 + this.eventRand() * (lane.length - 24);
+      if (!free(lane, s, 18)) continue;
+      this.#add({ lane: lane.id, s, length: 1.8, width: 0.6, v: 3 + this.eventRand() * 1.5, kind: 'cyclist', vmax: 4 + this.eventRand() * 1.8 });
+      placed++;
+    }
+    placed = 0;
+    for (let tries = 0; placed < 4 && tries < 500; tries++) {
+      const lane = roadLanes[Math.floor(this.eventRand() * roadLanes.length)];
+      const s = 15 + this.eventRand() * (lane.length - 30);
+      if (!free(lane, s, 25)) continue;
+      this.#add({ lane: lane.id, s, length: NPC_LENGTH, width: NPC_WIDTH, v: 0, color: Math.floor(this.eventRand() * 7), parked: true, leaveAt: 10 + this.eventRand() * 30 });
+      placed++;
+    }
+  }
+
+  /** Random events that make the ego's life harder: a leader that brakes hard, or one that stops in the lane. */
+  #runEvents() {
+    if (!this.extended || this.t < this.nextEvent) return;
+    this.nextEvent = this.t + 10 + this.eventRand() * 15;
+    const ego = this.ego;
+    const L = this.city.lanes;
+    const ahead = [];
+    for (const seg of this.#pathAhead(ego, 70)) {
+      for (const W of this.vehicles) {
+        if (W === ego || W.halt || W.parked || W.lane !== seg.lane) continue;
+        const d = seg.start + W.s;
+        if (d > 12 && d < 60 && L[W.lane].kind === 'road') ahead.push(W);
+      }
+    }
+    if (!ahead.length) return;
+    const target = ahead[Math.floor(this.eventRand() * ahead.length)];
+    const hard = this.eventRand() < 0.6;
+    target.halt = hard ? { kind: 'brake', until: this.t + 2.2 } : { kind: 'park', until: this.t + 8 + this.eventRand() * 10 };
+    this.stats.events++;
+    this.events.push({ t: this.t, id: target.id, kind: target.halt.kind });
   }
 
   #add(o) {
@@ -482,10 +544,19 @@ export class World {
       if (a !== null && a !== undefined) return a;
     }
 
+    if (V.halt) {
+      if (this.t >= V.halt.until) V.halt = null;
+      else return V.v > 0 ? (V.halt.kind === 'brake' ? -5.5 : -3.5) : 0;
+    }
+    if (V.parked) {
+      if (this.t >= V.leaveAt) V.parked = false;
+      else return V.v > 0 ? -9 : 0;
+    }
+
     const path = this.#pathAhead(V, 110);
 
     // Desired speed, slowing down ahead of tighter connectors (curve look-ahead).
-    let v0 = L[V.lane].speedLimit;
+    let v0 = V.vmax ? Math.min(V.vmax, L[V.lane].speedLimit) : L[V.lane].speedLimit;
     for (let k = 1; k < path.length; k++) {
       const seg = path[k];
       const dist = Math.max(0, seg.start - V.length / 2);
@@ -518,6 +589,24 @@ export class World {
       }
     }
 
+    // A car that stands (or crawls) on the path inside a junction, e.g. one that stopped for a pedestrian: seen as a leader.
+    if (this.extended) {
+      for (const W of this.vehicles) {
+        if (W === V || W.v > 2 || Math.hypot(W.x - V.x, W.y - V.y) > 30 || L[W.lane].kind !== 'connector' || W.lane === V.lane) continue;
+        for (let off = 1; off <= 25; off += 1) {
+          const q = this.pathPoint(V, off);
+          if (Math.hypot(q.x - W.x, q.y - W.y) <= 2.6) {
+            const g = off - V.length / 2 - W.length / 4;
+            if (g < gap) {
+              gap = Math.max(g, 0.05);
+              vLead = W.v;
+            }
+            break;
+          }
+        }
+      }
+    }
+
     // Pedestrians: only what the pedestrian model predicts (intent, aimed at the crosswalk point it
     // will enter) makes a vehicle stop; the world does not look at who crosses. A pedestrian in the path acts as a stopped leader.
     for (const p of this.peds) {
@@ -547,7 +636,7 @@ export class World {
       const distToLine = seg.start + lane.length - V.length / 2 - 0.5;
       if (distToLine < -1) continue;
       const st = lightState(this.city, lane.approachKey, this.t);
-      let mustStop = st === 'red' || (st === 'yellow' && (V.v * V.v) / (2 * 3.0) <= distToLine);
+      let mustStop = st === 'red' || (st === 'yellow' && (V.v * V.v) / (2 * 3.0) <= distToLine) || (st === 'stop' && V.stopDone !== lane.id);
       const exit = path[k + 2];
       if (!mustStop && exit && distToLine > 0.5) {
         const room = V.length + IDM.s0 + 1;
@@ -576,8 +665,44 @@ export class World {
   }
 
   /** True when no moving vehicle is about to reach the crosswalk point (x, y). */
-  #crossingClear(x, y) {
-    return !this.vehicles.some((V) => V.v > 0.5 && Math.hypot(V.x - x, V.y - y) < 12 + V.v * 2);
+  #crossingClear(x, y, near = 12, perSecond = 2) {
+    return !this.vehicles.some((V) => V.v > 0.5 && Math.hypot(V.x - x, V.y - y) < near + V.v * perSecond);
+  }
+
+  /**
+   * The zebra a corner crossing uses: the road arm it crosses, whether it has a pedestrian light
+   * (half of them; stop-sign junctions never do) and the approach key of the lane that comes into the junction.
+   */
+  #crosswalkOf(c, jx, jy, x1, y1) {
+    const it = this.city.inters.find((q) => Math.abs(q.x - jx) < 0.01 && Math.abs(q.y - jy) < 0.01);
+    if (!it) return { mode: 'zebra', key: null };
+    const alongX = Math.abs(x1 - c.x) < 0.01; // walking in y => crossing the arm that runs along x
+    const side = Math.sign(alongX ? c.x - jx : c.y - jy);
+    const nx = alongX ? jx + side * SPACING : jx;
+    const ny = alongX ? jy : jy + side * SPACING;
+    const lane = this.city.lanes.find((l) => l.kind === 'road' && l.to === it.id && Math.abs(this.city.interMap.get(l.from).x - nx) < 0.01 && Math.abs(this.city.interMap.get(l.from).y - ny) < 0.01);
+    const signal = this.extended && !it.stop && lane && (it.i * 5 + it.j * 3 + (alongX ? 2 : 0) + (side > 0 ? 1 : 0)) % 2 === 0;
+    return { mode: signal ? 'signal' : 'zebra', key: lane ? lane.approachKey : null };
+  }
+
+  /** Seconds the light of an approach stays red from now (0 when it is not red). */
+  #redLeft(key) {
+    if (lightState(this.city, key, this.t) !== 'red') return 0;
+    let d = 0;
+    while (d < 60 && lightState(this.city, key, this.t + d) === 'red') d += 0.5;
+    return d;
+  }
+
+  /** May this waiting pedestrian step onto the road? Pedestrian light red for cars, or a gap at an unsignalised zebra. */
+  #mayCross(w) {
+    const mx = (w.x0 + w.x1) / 2;
+    const my = (w.y0 + w.y1) / 2;
+    if (w.jay) return this.#crossingClear(mx, my, 14, 2.2);
+    if (w.mode === 'signal') {
+      if (w.bold) return this.#crossingClear(mx, my, 14, 2.2);
+      return this.#redLeft(w.key) >= w.len / w.speed + 2 && this.#crossingClear(mx, my, 6, 1);
+    }
+    return w.bold ? this.#crossingClear(mx, my, 9, 1) : this.#crossingClear(mx, my, 14, 2.2);
   }
 
   /** Loop corner (index, loop) of another block whose position is (x, y), or null. */
@@ -592,11 +717,54 @@ export class World {
     return null;
   }
 
+  /** Mid-block crossing: straight across the road to the facing kerb of the next block, away from the zebras. */
+  #jaywalk(p, loop) {
+    let k = 0;
+    while (k < 3 && p.u >= loop.cum[k + 1]) k++;
+    const along = p.u - loop.cum[k];
+    const edge = loop.cum[k + 1] - loop.cum[k];
+    if (along < 12 || edge - along < 12) return null;
+    const [jx, jy] = loop.junctions[k];
+    const tx = k === 1 || k === 3 ? 2 * jx - p.x : p.x;
+    const ty = k === 0 || k === 2 ? 2 * jy - p.y : p.y;
+    const loops = this.city.pedLoops;
+    for (let l = 0; l < loops.length; l++) {
+      const o = loops[l];
+      for (let e = 0; e < 4; e++) {
+        const a = o.pts[e];
+        const b = o.pts[e + 1];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const u = ((tx - a.x) * (b.x - a.x) + (ty - a.y) * (b.y - a.y)) / len;
+        if (u < 0 || u > len || Math.hypot(a.x + ((b.x - a.x) * u) / len - tx, a.y + ((b.y - a.y) * u) / len - ty) > 0.05) continue;
+        return {
+          x0: p.x, y0: p.y, x1: tx, y1: ty, len: Math.hypot(tx - p.x, ty - p.y), l, k: e,
+          u1: o.cum[e] + u, dir: this.pedRand() < 0.5 ? 1 : -1, left: this.pedRand() * 2, jay: true,
+        };
+      }
+    }
+    return null;
+  }
+
   /** Walk the loop; at a corner, sometimes wait for a gap and cross the zebra to the next block. */
   #updatePeds(dt) {
     for (const p of this.peds) {
       if (p.cross) {
         const c = p.cross;
+        if (c.pause > 0 && c.done > c.len * 0.45) {
+          c.pause -= dt; // hesitates in the middle of the road
+          p.v = 0;
+          continue;
+        }
+        if (this.extended && dt > 0) {
+          // A person does not walk into the side of a car that is right there.
+          const f1 = Math.min(1, (c.done + c.speed * 0.8) / c.len);
+          const nx = c.x0 + (c.x1 - c.x0) * f1;
+          const ny = c.y0 + (c.y1 - c.y0) * f1;
+          if (this.vehicles.some((V) => Math.hypot(V.x - nx, V.y - ny) < V.length / 2 + 1.2 && Math.hypot(V.x - p.x, V.y - p.y) > V.length / 2 + 0.9)) {
+            p.v = 0;
+            continue;
+          }
+        }
         const step = Math.min(c.speed * dt, c.len - c.done);
         c.done += step;
         const f = c.done / c.len;
@@ -607,7 +775,7 @@ export class World {
           const loop = this.city.pedLoops[c.l];
           p.loop = c.l;
           p.dir = c.dir;
-          p.u = (((loop.cum[c.k] + c.dir * 0.5) % loop.length) + loop.length) % loop.length;
+          p.u = c.u1 ?? (((loop.cum[c.k] + c.dir * 0.5) % loop.length) + loop.length) % loop.length;
           p.cross = null;
           p.wait = null;
         }
@@ -615,14 +783,22 @@ export class World {
       }
       if (p.wait) {
         p.wait.left = (p.wait.left ?? this.pedRand() * 6) - dt;
-        if (p.wait.left <= 0) {
-          p.cross = { ...p.wait, done: 0, speed: p.speed };
+        if (!this.extended ? p.wait.left <= 0 : p.wait.left <= 0 && this.#mayCross({ ...p.wait, speed: p.speed })) {
+          p.cross = { ...p.wait, done: 0, speed: p.speed, pause: p.hesitate ? 1 + this.pedRand() * 2 : 0 };
           p.heading = Math.atan2(p.wait.y1 - p.wait.y0, p.wait.x1 - p.wait.x0);
         }
         p.v = 0;
         continue;
       }
       const loop = this.city.pedLoops[p.loop];
+      if (this.extended && p.jay && dt > 0 && this.pedRand() < 0.05 * dt) {
+        const w = this.#jaywalk(p, loop);
+        if (w) {
+          p.wait = w;
+          p.v = 0;
+          continue;
+        }
+      }
       const prev = p.u;
       p.u = (((p.u + p.dir * p.speed * dt) % loop.length) + loop.length) % loop.length;
       p.v = p.speed;
@@ -643,9 +819,10 @@ export class World {
           const t = this.#cornerAt(tx, ty);
           if (t) options.push({ ...t, tx, ty });
         }
-        if (!options.length || this.pedRand() > 0.6) break;
+        if (!options.length || this.pedRand() > this.crossProb) break;
         const o = options[Math.floor(this.pedRand() * options.length)];
-        p.wait = { x0: c.x, y0: c.y, x1: o.tx, y1: o.ty, len: Math.hypot(o.tx - c.x, o.ty - c.y), l: o.l, k: o.k, dir: this.pedRand() < 0.5 ? 1 : -1 };
+        const zebra = this.extended ? this.#crosswalkOf(c, jx, jy, o.tx, o.ty) : { mode: 'zebra', key: null };
+        p.wait = { ...zebra, bold: this.pedRand() < 0.25, x0: c.x, y0: c.y, x1: o.tx, y1: o.ty, len: Math.hypot(o.tx - c.x, o.ty - c.y), l: o.l, k: o.k, dir: this.pedRand() < 0.5 ? 1 : -1, left: this.extended ? this.pedRand() * 2 : undefined };
         p.x = c.x;
         p.y = c.y;
         p.v = 0;
@@ -673,11 +850,18 @@ export class World {
           this.stats.redLightViolations++;
           if (V.isEgo) this.stats.egoRedLightViolations++;
         }
+        if (lane.kind === 'road' && V.stopDone !== V.lane && lightState(this.city, lane.approachKey, this.t) === 'stop') {
+          this.stats.stopSignRuns++;
+          if (V.isEgo) this.stats.egoStopSignRuns++;
+        }
+        V.dwell = 0;
         V.s -= lane.length;
         V.lane = V.queue.shift();
       }
       Object.assign(V, pointAt(L[V.lane], V.s));
+      this.#stopSign(V, dt);
     }
+    this.#runEvents();
     this.#updatePeds(dt);
 
     // While previewing, the ego keeps cruising: re-plan whenever it enters a new lane.
@@ -696,6 +880,23 @@ export class World {
       this.status = 'cruise';
       this.dest = null;
     }
+  }
+
+  /** Stop sign: stop at the line, wait 2 s, and go when nobody is in the junction and nobody has waited longer. */
+  #stopSign(V, dt) {
+    const lane = this.city.lanes[V.lane];
+    if (lane.kind !== 'road' || V.stopDone === V.lane || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
+    const toLine = lane.length - V.s - V.length / 2;
+    if (toLine > 6 || V.v > 0.3) {
+      if (toLine > 6) V.dwell = 0;
+      return;
+    }
+    V.dwell = (V.dwell ?? 0) + dt;
+    if (V.dwell < 2) return;
+    const inter = lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
+    const L = this.city.lanes;
+    const busy = this.vehicles.some((W) => W !== V && ((L[W.lane].kind === 'connector' && L[W.lane].inter === inter) || (W.dwell > V.dwell && W.dwell > 2 && L[W.lane].kind === 'road' && L[W.lane].approachKey.startsWith(`${inter}:`))));
+    if (!busy) V.stopDone = V.lane;
   }
 
   #replan() {

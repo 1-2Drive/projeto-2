@@ -35,15 +35,18 @@ sys.path.insert(0, str(ROOT / "src"))  # the Waymo protos import themselves as `
 
 from src.models.benchmark_models import for_single_requests, train_benchmark_models  # noqa: E402
 from src.models.pedestrian_models import train_pedestrian_models  # noqa: E402
+from src.models.stop_sign_model import train_stop_sign_model
 from src.sandbox.live_decision import decide  # noqa: E402
 from src.sandbox.pedestrians import predict_pedestrians  # noqa: E402
 
 SAMPLES_CSV = ROOT / "data" / "processed" / "predict_to_plan_samples.csv"
 PEDESTRIANS_CSV = ROOT / "data" / "processed" / "pedestrian_samples.csv"
+STOP_SIGNS_CSV = ROOT / "data" / "processed" / "stop_sign_samples.csv"
+CYCLISTS_CSV = ROOT / "data" / "processed" / "cyclist_samples.csv"
 log = logging.getLogger("uvicorn.error")
 
 
-def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
+def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=None, stop_model=None) -> FastAPI:
     app = FastAPI(title="Predict-to-Plan sandbox", description="Live decisions for the closed-loop sandbox.")
     # Local only (bound to 127.0.0.1): the Angular dev server is on another port.
     app.add_middleware(
@@ -71,7 +74,7 @@ def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
     def decide_route(request: Request, obs: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:
             with lock:
-                decision = decide(obs, models, ped_models)
+                decision = decide(obs, models, ped_models, cyclist_models, stop_model)
         except (ValueError, KeyError, TypeError) as err:
             return bad_request(request, err)
         # The decision is already plain JSON types: skip FastAPI's jsonable_encoder.
@@ -102,12 +105,14 @@ def main():
     models = for_single_requests(train_benchmark_models(df))
     info = {"ok": True, "model": models.ml.name, "samples": int(len(df)), "params": models.best_params}
     ped_models = train_pedestrian_models(pd.read_csv(PEDESTRIANS_CSV, dtype={"scenario_id": str}))
+    cyclist_models = train_pedestrian_models(pd.read_csv(CYCLISTS_CSV, dtype={"scenario_id": str})) if CYCLISTS_CSV.exists() else None
     info["pedestrian_threshold"] = round(ped_models.threshold, 2)
+    stop_model = train_stop_sign_model(pd.read_csv(STOP_SIGNS_CSV, dtype={"scenario_id": str})) if STOP_SIGNS_CSV.exists() else None
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 
     print(f"Sandbox decision server on http://{args.host}:{args.port} (docs at /docs; Ctrl+C to stop)")
     # Quiet: no line per request; 400s are logged above and 500s with their traceback.
-    uvicorn.run(create_app(models, info, ped_models), host=args.host, port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(create_app(models, info, ped_models, cyclist_models, stop_model), host=args.host, port=args.port, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

@@ -7,4 +7,4 @@ export function citySignalLanes(city) {
 }
 
 /** Light colour of sim.js -> signal state (Waymo names, as the lamps of built-map.ts expect). */
-export const SIGNAL_STATE = { red: 'STOP', yellow: 'CAUTION', green: 'GO' };
+export const SIGNAL_STATE = { red: 'STOP', yellow: 'CAUTION', green: 'GO', stop: 'UNKNOWN' };

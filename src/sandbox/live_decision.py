@@ -50,6 +50,8 @@ from src.planning.predictions import headings_from_motion
 from src.planning.speed_planner import PlannerConfig, PredictedObstacles, SpeedPlanner, StopConstraint
 from src.models.pedestrian_models import PedestrianModels
 from src.preprocessing.sequence_extractor import SequenceExtractor
+from src.models.stop_sign_model import StopSignModel
+from src.preprocessing.stop_sign_extractor import FEATURES as STOP_FEATURES
 from src.sandbox.pedestrians import INTENT_ID_OFFSET, predict_pedestrians
 
 HISTORY_STEPS = 10  # 1 s at 10 Hz, as the extractor expects
@@ -352,7 +354,50 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
     return s, v, a, xy, min_dist, plan, stop
 
 
-def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: Optional[PedestrianModels] = None) -> Dict[str, Any]:
+def apply_stop_signs(obs: Dict[str, Any], trajectories, used, stop_model: Optional[StopSignModel]) -> None:
+    """Vehicles approaching a stop sign: where the model says they stop, their trajectory brakes to a halt at it."""
+    signs = np.array([[s["x"], s["y"]] for s in obs.get("signals") or [] if s.get("stop_sign")]).reshape(-1, 2)
+    if stop_model is None or not len(signs):
+        return
+    rows, meta = [], []
+    for agent in obs.get("agents", []):
+        h = agent["history"]
+        if agent.get("type", "VEHICLE") != "VEHICLE" or h[-1] is None or h[0] is None:
+            continue
+        x, y, vx, vy, hd = h[-1]
+        speed = float(np.hypot(vx, vy))
+        if speed < 0.5:
+            continue
+        heading = float(np.arctan2(vy, vx))
+        c, s = np.cos(heading), np.sin(heading)
+        d = signs - np.array([x, y])
+        fwd, lat = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
+        ok = (fwd > 3) & (fwd < 40) & (np.abs(lat) < 8)
+        if not ok.any():
+            continue
+        k = int(np.argmin(np.where(ok, fwd, np.inf)))
+        past = float(np.hypot(h[0][2], h[0][3]))
+        rows.append({"sign_fwd": fwd[k], "sign_lat": lat[k], "speed": speed, "speed_1s_ago": past, "accel_1s": speed - past,
+                     "needed_decel": speed * speed / (2 * max(fwd[k], 1.0)), "heading_change": float((hd - h[0][4] + np.pi) % (2 * np.pi) - np.pi)})
+        meta.append((int(agent["id"]), x, y, speed, heading, float(fwd[k])))
+    if not rows:
+        return
+    prob = stop_model.predict_proba(pd.DataFrame(rows, columns=STOP_FEATURES))
+    for p, (tid, x, y, v, hd, fwd) in zip(prob, meta):
+        if p < stop_model.threshold:
+            continue
+        dist = max(fwd - 2.0, 0.5)
+        a = min(v * v / (2 * dist), 6.0)
+        traj = []
+        for k in range(HORIZON_STEPS + 1):
+            t = min(k * DT, v / a)
+            r = v * t - 0.5 * a * t * t
+            traj.append((x + np.cos(hd) * r, y + np.sin(hd) * r))
+        trajectories[tid] = traj
+        used[tid] = "ml"
+
+
+def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: Optional[PedestrianModels] = None, cyclist_models: Optional[PedestrianModels] = None, stop_model: Optional[StopSignModel] = None) -> Dict[str, Any]:
     """The decision for one observation, as a JSON-serialisable dictionary."""
     t0 = time.perf_counter()
     scenario = observation_to_scenario(obs)
@@ -363,7 +408,8 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: O
     trajectories, used, intervals = predict_obstacles(obs, samples, models, source, parts)
     pedestrians: Dict[int, Dict[str, Any]] = {}
     if source == "ml":
-        pedestrians = predict_pedestrians(obs, ped_models)
+        apply_stop_signs(obs, trajectories, used, stop_model)
+        pedestrians = predict_pedestrians(obs, ped_models, cyclist_models)
         by_id = {int(a["id"]): a for a in obs.get("agents", [])}
         extra = []
         for tid, ped in pedestrians.items():

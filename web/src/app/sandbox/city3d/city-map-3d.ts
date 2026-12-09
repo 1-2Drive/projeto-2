@@ -184,6 +184,32 @@ function parks(city: SimCity, parkTrees: TreeItem[], mat: <T extends THREE.Mater
  * line (on this side of the junction, not across it), facing incoming traffic. Keyed by the lane id
  * the sandbox records the signal states with.
  */
+/** White rim and the word STOP, drawn once on a canvas (the red octagon behind it is the mesh). */
+function stopTexture(): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  g.strokeStyle = '#ffffff';
+  g.lineWidth = 12;
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    g[i ? 'lineTo' : 'moveTo'](128 + 118 * Math.cos(a), 128 + 118 * Math.sin(a));
+  }
+  g.closePath();
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 74px Arial, Helvetica, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('STOP', 128, 134);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.Material>(m: T) => T): SignalHead[] {
   const poleMat = mat(stdMat('#3b3f45', { metalness: 0.5, roughness: 0.5 }));
   const boxMat = mat(stdMat('#16181b'));
@@ -191,6 +217,13 @@ function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.
   const poleGeo = new THREE.CylinderGeometry(0.08, 0.1, 3.4, 8);
   const headGeo = new THREE.BoxGeometry(0.36, 1.05, 0.36);
   const heads: SignalHead[] = [];
+  const octGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.04, 8);
+  octGeo.rotateX(Math.PI / 2);
+  octGeo.rotateZ(Math.PI / 8);
+  const stopMat = mat(stdMat('#c4161c', { roughness: 0.5 }));
+  const stopMap = stopTexture();
+  const stopFaceMat = mat(new THREE.MeshBasicMaterial({ map: stopMap, transparent: true }));
+  const stopFaceGeo = new THREE.PlaneGeometry(0.8, 0.8);
   // Poles and housings never change: merged into two meshes (80 signals would be 160 draw calls).
   const metal: THREE.BufferGeometry[] = [];
   const housings: THREE.BufferGeometry[] = [];
@@ -206,6 +239,21 @@ function trafficLights(city: SimCity, group: THREE.Group, mat: <T extends THREE.
     const px = stop.x - dx * 0.3 + rx * (LANE_W / 2 + 1.4);
     const py = stop.y - dy * 0.3 + ry * (LANE_W / 2 + 1.4);
     metal.push(placed(poleGeo, toV3(px, py, 1.7)));
+    if (city.interMap.get(lane.to!)?.stop) {
+      // Stop sign: a red octagon with a white rim on the pole, facing the oncoming cars.
+      const sx = px - dx * 0.12;
+      const sy = py - dy * 0.12;
+      const face = new THREE.Mesh(octGeo, stopMat);
+      face.position.copy(toV3(sx - dx * 0.03, sy - dy * 0.03, 2.7));
+      if (stopMap) {
+        const label = new THREE.Mesh(stopFaceGeo, stopFaceMat);
+        label.position.z = 0.025;
+        face.add(label);
+      }
+      face.lookAt(toV3(sx - dx * 5, sy - dy * 5, 2.7));
+      group.add(face);
+      continue;
+    }
     // The head sits on the pole's upstream side, lamps towards the oncoming cars.
     const hx = px - dx * 0.3;
     const hy = py - dy * 0.3;

@@ -18,7 +18,7 @@ export type HistoryEntry = [number, number, number, number, number] | null;
 
 export interface Observation {
   ego: { length: number; width: number; history: HistoryEntry[] };
-  agents: { id: number; type: 'VEHICLE' | 'PEDESTRIAN'; length: number; width: number; history: HistoryEntry[] }[];
+  agents: { id: number; type: 'VEHICLE' | 'PEDESTRIAN' | 'CYCLIST'; length: number; width: number; history: HistoryEntry[] }[];
   path: [number, number][];
   max_speed: number;
   stop_s: number | null;
@@ -92,6 +92,7 @@ export class Autopilot {
   plan: { t0: number; v: number[]; s?: number[]; odo0?: number; decision: Decision } | null;
   /** Distance driven by the ego (m). */
   odometer: number;
+  dt: number;
   inFlight: boolean;
   lastError?: unknown;
   /** The observation the last decision was made from. */
