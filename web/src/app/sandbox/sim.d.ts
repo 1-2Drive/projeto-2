@@ -20,6 +20,7 @@ export interface SimLane {
   length: number;
   speedLimit: number;
   approachKey?: string;
+  to?: string;
   dir?: SimPoint;
   next: number[];
   prev: number[];
@@ -27,6 +28,7 @@ export interface SimLane {
 
 export interface SimIntersection extends SimPoint {
   id: string;
+  stop?: boolean;
 }
 
 /** A city block between roads (or out to the city edge), kerb to kerb plus half a road each side. */
@@ -45,6 +47,8 @@ export interface SimCity {
   lanes: SimLane[];
   blocks: SimBlock[];
   crosswalks: [number, number][][];
+  interMap: Map<string, SimIntersection>;
+  extended?: boolean;
 }
 
 export interface SimVehicle {

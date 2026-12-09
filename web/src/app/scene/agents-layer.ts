@@ -31,7 +31,19 @@ interface VehicleAgent {
   lowPoly: boolean;
   wheelbase: number;
   drive: DriveState;
+  bike?: Bike;
 }
+
+interface Bike {
+  wheels: THREE.Group[];
+  crank: THREE.Group;
+  legs: { mesh: THREE.Mesh; z: number; hip: [number, number] }[];
+  bb: [number, number];
+  radius: number;
+  phase: number;
+}
+
+const JERSEYS = ['#2f5d8a', '#c0392b', '#e0a800', '#2e8b57', '#7d3c98', '#e67e22'];
 
 interface Pedestrian {
   track: Track;
@@ -101,9 +113,9 @@ export class AgentsLayer {
         colorIdx++;
         this.vehicles.push({ kind: 'vehicle', track, ...v, far, drive: {} });
       } else if (track.type === 'CYCLIST') {
-        const obj = this.makeCyclist(first.length);
+        const { group: obj, bike } = this.makeCyclist(first.length, this.vehicles.length);
         this.group.add(obj);
-        this.vehicles.push({ kind: 'cyclist', track, object: obj, rig: null, lowPoly: false, wheelbase: 1, drive: {} });
+        this.vehicles.push({ kind: 'cyclist', track, object: obj, rig: null, lowPoly: false, wheelbase: 1, drive: {}, bike });
       } else if (track.type === 'PEDESTRIAN') {
         this.pedestrians.push({ track, index: this.pedestrians.length, phase: this.pedestrians.length * 2.4 });
       } else {
@@ -138,6 +150,7 @@ export class AgentsLayer {
       // Waymo z is the centre of the box: stand the model on the ground.
       toV3(pose.x, pose.y, pose.z - pose.height / 2, target.position);
       target.rotation.y = pose.heading;
+      if (a.bike) this.poseBike(a.bike, pose.speed, simDt);
       if (a.kind === 'vehicle' || a.kind === 'ego') {
         const kappa = curvatureAt(a.track, t);
         updateDrive(a.drive, kappa, pose.speed, simDt, realDt, a.wheelbase);
@@ -221,23 +234,108 @@ export class AgentsLayer {
     this.crowd = { mesh, walk };
   }
 
-  /** Cyclist: a dark frame with two wheels and a rider (box + capsule), scaled to the track length. */
-  private makeCyclist(length: number): THREE.Group {
+  /** Cyclist: a bike (frame tubes, spoked wheels, fork, bars, saddle, cranks) with a rider (torso, arms, helmet, pedalling legs). */
+  private makeCyclist(length: number, seed: number): { group: THREE.Group; bike: Bike } {
     const g = new THREE.Group();
-    const L = Math.max(1.2, length);
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(L * 0.7, 0.08, 0.06), this.cyclistMats.frame);
-    frame.position.y = 0.55;
-    const wheelGeo = new THREE.TorusGeometry(0.33, 0.035, 6, 16);
-    const front = new THREE.Mesh(wheelGeo, this.cyclistMats.frame);
-    front.position.set(L * 0.35, 0.36, 0);
-    const back = new THREE.Mesh(wheelGeo, this.cyclistMats.frame);
-    back.position.set(-L * 0.35, 0.36, 0);
-    const rider = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.65, 4, 8), this.cyclistMats.rider);
-    rider.position.set(-0.05, 1.15, 0);
-    rider.rotation.z = -0.35; // leaning forward
-    for (const o of [frame, front, back, rider]) o.castShadow = true;
-    g.add(frame, front, back, rider);
-    return g;
+    const k = Math.max(1.2, length) / 1.8;
+    const body = new THREE.Group();
+    body.scale.setScalar(k);
+    g.add(body);
+    const metal = this.cyclistMats.frame;
+    const tire = stdMat('#15171a', { roughness: 0.9 });
+    const jersey = stdMat(JERSEYS[seed % JERSEYS.length]);
+    const skin = stdMat('#d9a67a');
+    const pants = stdMat('#262a33');
+    const helmet = stdMat(JERSEYS[(seed + 3) % JERSEYS.length], { roughness: 0.4 });
+    this.owned.push(tire, jersey, skin, pants, helmet);
+    const tube = (a: [number, number], b: [number, number], r: number, mat: THREE.Material, z = 0): THREE.Mesh => {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), mat);
+      m.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, z);
+      m.rotation.z = Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.PI / 2;
+      m.castShadow = true;
+      return m;
+    };
+    const R = 0.34;
+    const wheels: THREE.Group[] = [];
+    for (const x of [-0.5, 0.5]) {
+      const w = new THREE.Group();
+      w.position.set(x, R, 0);
+      w.add(new THREE.Mesh(new THREE.TorusGeometry(R, 0.03, 8, 28), tire));
+      for (let i = 0; i < 4; i++) {
+        const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, R * 2, 4), metal);
+        spoke.rotation.z = (i * Math.PI) / 4;
+        w.add(spoke);
+      }
+      wheels.push(w);
+      body.add(w);
+    }
+    const bb: [number, number] = [-0.05, 0.3];
+    const seat: [number, number] = [-0.2, 0.92];
+    const head: [number, number] = [0.38, 0.86];
+    body.add(
+      tube(bb, seat, 0.02, metal),
+      tube(seat, head, 0.02, metal),
+      tube(bb, head, 0.025, metal),
+      tube(bb, [-0.5, R], 0.015, metal),
+      tube(seat, [-0.5, R], 0.015, metal),
+      tube([0.4, 0.92], [0.5, R], 0.017, metal, 0.06),
+      tube([0.4, 0.92], [0.5, R], 0.017, metal, -0.06),
+      tube([0.4, 0.92], [0.34, 1.04], 0.015, metal),
+    );
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.52, 8), metal);
+    bar.rotation.x = Math.PI / 2;
+    bar.position.set(0.34, 1.04, 0);
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.14), pants);
+    saddle.position.set(-0.22, 0.95, 0);
+    body.add(bar, saddle);
+    const crank = new THREE.Group();
+    crank.position.set(bb[0], bb[1], 0);
+    for (const z of [-0.1, 0.1]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.025, 0.025), metal);
+      arm.position.set(0.085 * Math.sign(z), 0, z);
+      crank.add(arm);
+    }
+    body.add(crank);
+    // rider
+    const hip: [number, number] = [-0.22, 1.02];
+    const shoulder: [number, number] = [0.14, 1.5];
+    const torso = tube(hip, shoulder, 0.11, jersey);
+    const bars: [number, number] = [0.34, 1.04];
+    body.add(torso, tube(shoulder, bars, 0.045, skin, 0.22), tube(shoulder, bars, 0.045, skin, -0.22));
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), skin);
+    headMesh.position.set(0.22, 1.66, 0);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 8, 0, Math.PI * 2, 0, Math.PI / 1.8), helmet);
+    cap.position.set(0.21, 1.69, 0);
+    cap.scale.set(1.25, 0.85, 1);
+    body.add(headMesh, cap);
+    const legs = [-0.1, 0.1].map((z) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.045, 1, 8), pants);
+      leg.castShadow = true;
+      body.add(leg);
+      return { mesh: leg, z, hip };
+    });
+    g.traverse((o) => (o.castShadow = true));
+    return { group: g, bike: { wheels, crank, legs, bb, radius: R, phase: 0 } };
+  }
+
+  /** Spin the wheels with the distance driven and pedal at a cadence that follows the speed. */
+  private poseBike(b: Bike, speed: number, simDt: number): void {
+    b.phase += (speed * simDt) / b.radius;
+    for (const w of b.wheels) w.rotation.z = -b.phase;
+    const theta = -b.phase * 0.45;
+    b.crank.rotation.z = theta;
+    b.legs.forEach((l, i) => {
+      const a = theta + i * Math.PI;
+      const px = b.bb[0] + 0.17 * Math.cos(a);
+      const py = b.bb[1] + 0.17 * Math.sin(a);
+      const dx = px - l.hip[0];
+      const dy = py - l.hip[1];
+      const len = Math.hypot(dx, dy);
+      l.mesh.scale.y = len;
+      l.mesh.position.set((px + l.hip[0]) / 2, (py + l.hip[1]) / 2, l.z);
+      l.mesh.rotation.z = Math.atan2(dy, dx) - Math.PI / 2;
+    });
   }
 
   private clear(): void {

@@ -106,6 +106,7 @@ export class Autopilot {
     this.pedOverlap = new Set();
     this.stats = {
       pedContacts: 0,
+      contactLog: [],
       hardBrakes: 0,
       maxDecel: 0,
       jerkSq: 0,
@@ -262,14 +263,20 @@ export class Autopilot {
         continue;
       }
       const hit = boxesOverlap(ego, V);
-      if (hit && !this.overlapping.has(V.id)) this.stats.collisions++;
+      if (hit && !this.overlapping.has(V.id)) {
+        this.stats.collisions++;
+        this.stats.contactLog.push({ t: +w.t.toFixed(1), kind: V.kind ?? 'vehicle', id: V.id, egoV: +ego.v.toFixed(1), otherV: +V.v.toFixed(1), egoLane: ego.lane, lane: V.lane, egoS: +ego.s.toFixed(1), s: +V.s.toFixed(1), egoAcc: +ego.acc.toFixed(1), halt: !!V.halt, parked: !!V.parked, kindLane: w.city.lanes[V.lane].kind });
+      }
       if (hit) this.overlapping.add(V.id);
       else this.overlapping.delete(V.id);
     }
     for (const p of w.peds) {
       if (Math.hypot(p.x - ego.x, p.y - ego.y) > 6) continue;
       const hit = boxesOverlap(ego, { x: p.x, y: p.y, heading: p.heading, length: 0.6, width: 0.6 });
-      if (hit && !this.pedOverlap.has(p.id)) this.stats.pedContacts++;
+      if (hit && !this.pedOverlap.has(p.id)) {
+        this.stats.pedContacts++;
+        this.stats.contactLog.push({ t: +w.t.toFixed(1), kind: 'ped', id: p.id, egoV: +ego.v.toFixed(1), crossing: !!p.cross, mode: p.cross?.mode ?? null, jay: !!p.cross?.jay, bold: !!p.cross?.bold, light: p.cross?.key ? lightState(w.city, p.cross.key, w.t) : null, ml: w.pedIntent.get(p.id)?.uses ?? null });
+      }
       if (hit) this.pedOverlap.add(p.id);
       else this.pedOverlap.delete(p.id);
     }
@@ -383,6 +390,7 @@ export class Autopilot {
       fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
       collisions: s.collisions,
       pedContacts: s.pedContacts,
+      contactLog: s.contactLog,
       hardBrakes: s.hardBrakes,
       maxDecelMs2: +s.maxDecel.toFixed(2),
       rmsJerk: +Math.sqrt(s.jerkSq / Math.max(s.jerkN, 1)).toFixed(2),
