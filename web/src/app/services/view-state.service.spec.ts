@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 
+import { CALIBRATION_DEFAULT, CALIBRATION_KEY } from '../scene/cockpit';
 import { ViewStateService } from './view-state.service';
 
 describe('ViewStateService', () => {
@@ -14,11 +15,35 @@ describe('ViewStateService', () => {
   it('cycles the cameras in the order of the toolbar', () => {
     const view = TestBed.inject(ViewStateService);
     const seen = [view.camera()];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       view.cycleCamera();
       seen.push(view.camera());
     }
-    expect(seen).toEqual(['chase', 'top', 'orbit', 'chase']);
+    expect(seen).toEqual(['chase', 'top', 'cockpit', 'orbit', 'chase']);
+  });
+
+  it('goes in and out of the driver seat, back to the camera it came from', () => {
+    const view = TestBed.inject(ViewStateService);
+    view.setCamera('top');
+    view.toggleCockpit();
+    expect(view.camera()).toBe('cockpit');
+    view.toggleCockpit();
+    expect(view.camera()).toBe('top');
+    view.setCamera('cockpit');
+    view.setCamera('cockpit'); // staying in the seat keeps the way out
+    view.toggleCockpit();
+    expect(view.camera()).toBe('top');
+  });
+
+  it('saves the driver-seat calibration and resets it', () => {
+    localStorage.clear();
+    const view = TestBed.inject(ViewStateService);
+    view.setCalibration('eyeUp', 0.7);
+    expect(view.calibration().eyeUp).toBe(0.7);
+    expect(JSON.parse(localStorage.getItem(CALIBRATION_KEY)!).eyeUp).toBe(0.7);
+    view.resetCalibration();
+    expect(view.calibration()).toEqual(CALIBRATION_DEFAULT);
+    localStorage.clear();
   });
 
   it('reads the ?cam= and ?mode= deep links and ignores unknown values', () => {
@@ -28,7 +53,7 @@ describe('ViewStateService', () => {
     expect(view.mode()).toBe('cv');
 
     TestBed.resetTestingModule();
-    history.replaceState(null, '', '/?cam=cockpit&mode=oracle');
+    history.replaceState(null, '', '/?cam=cabin&mode=oracle');
     const other = TestBed.inject(ViewStateService);
     expect(other.camera()).toBe('chase');
     expect(other.mode()).toBe('ml');

@@ -6,9 +6,10 @@ import { ChangeDetectionStrategy, Component } from '@angular/core';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'card', role: 'note', 'aria-label': 'Keyboard shortcuts' },
   template: `
-    <kbd>Space</kbd> play / pause · <kbd>C</kbd> cycle cameras<br />
+    <kbd>Space</kbd> play / pause · <kbd>C</kbd> cycle cameras · <kbd>E</kbd> driver seat<br />
     <kbd>1</kbd> ML · <kbd>2</kbd> CV prediction for the planner<br />
-    Orbit camera: drag to rotate, scroll to zoom
+    Orbit camera: drag to rotate, scroll to zoom<br />
+    Driver seat: drag to look around
   `,
   styles: `
     :host {
