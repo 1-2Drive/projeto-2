@@ -11,6 +11,11 @@
 %    que é a que corresponde ao DOI.
 %  - Entradas marcadas RESERVA têm os dados bibliográficos conferidos, mas
 %    o conteúdo não foi lido: ler antes de citar.
+%  - Acrescentadas e conferidas a 9 de dezembro de 2026 (Crossref, arXiv,
+%    PMLR, NeurIPS): madjid2026trajectory, shi2024mtr, seff2023motionlm,
+%    look2026old, jaeger2025carl, li2024ego, dauner2024navsim,
+%    peng2026nuplanr. Destas e de yan2026improving e long2025physical só o
+%    resumo foi lido; o texto do artigo afirma apenas o que consta dos resumos.
 % ---------------------------------------------------------------
 
 % ================= Dados e benchmarks ==========================
@@ -119,6 +124,16 @@
   publisher = {IEEE},
   year      = {2013},
   doi       = {10.1109/IROS.2013.6696982}
+}
+
+@article{madjid2026trajectory,
+  author  = {Madjid, Nadya Abdel and Ahmad, Abdulrahman and Mebrahtu, Murad and Babaa, Yousef and Nasser, Abdelmoamen and Malik, Sumbal and Hassan, Bilal and Werghi, Naoufel and Dias, Jorge and Khonji, Majid},
+  title   = {Trajectory prediction for autonomous driving: Progress, limitations, and future directions},
+  journal = {Information Fusion},
+  volume  = {126},
+  pages   = {103588},
+  year    = {2026},
+  doi     = {10.1016/j.inffus.2025.103588}
 }
 
 % ================= Previsão: referências simples fortes ========
@@ -344,6 +359,27 @@
   url       = {https://arxiv.org/abs/2209.13508}
 }
 
+@article{shi2024mtr,
+  author  = {Shi, Shaoshuai and Jiang, Li and Dai, Dengxin and Schiele, Bernt},
+  title   = {{MTR++}: Multi-Agent Motion Prediction With Symmetric Scene Modeling and Guided Intention Querying},
+  journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence},
+  volume  = {46},
+  number  = {5},
+  pages   = {3955--3971},
+  year    = {2024},
+  doi     = {10.1109/TPAMI.2024.3352811}
+}
+
+@inproceedings{seff2023motionlm,
+  author    = {Seff, Ari and Cera, Brian and Chen, Dian and Ng, Mason and Zhou, Aurick and Nayakanti, Nigamaa and Refaat, Khaled S. and Al-Rfou, Rami and Sapp, Benjamin},
+  title     = {{MotionLM}: Multi-Agent Motion Forecasting as Language Modeling},
+  booktitle = {2023 IEEE/CVF International Conference on Computer Vision (ICCV)},
+  pages     = {8545--8556},
+  publisher = {IEEE},
+  year      = {2023},
+  doi       = {10.1109/ICCV51070.2023.00788}
+}
+
 % ================= Previsão: referencial do agente e resíduos ==
 
 @article{bahari2021injecting,
@@ -486,6 +522,14 @@
   doi       = {10.1109/ICRA.2011.5980223}
 }
 
+% Pré-publicação (arXiv, 18 de novembro de 2026), sem revisão por pares.
+@misc{look2026old,
+  author       = {Look, Andreas},
+  title        = {Old-School Planners Drive (Sometimes) Better Than Learned Ones},
+  howpublished = {arXiv:2611.25138},
+  year         = {2026}
+}
+
 % ================= Planeamento: caminho-velocidade, Frenet =====
 
 @article{kant1986toward,
@@ -626,6 +670,18 @@
   doi       = {10.15607/RSS.2016.XII.029}
 }
 
+@inproceedings{jaeger2025carl,
+  author    = {Jaeger, Bernhard and Dauner, Daniel and Bei{\ss}wenger, Jens and Gerstenecker, Simon and Chitta, Kashyap and Geiger, Andreas},
+  title     = {{CaRL}: Learning Scalable Planning Policies with Simple Rewards},
+  booktitle = {Proceedings of The 9th Conference on Robot Learning},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {305},
+  pages     = {5301--5338},
+  publisher = {PMLR},
+  year      = {2025},
+  url       = {https://proceedings.mlr.press/v305/jaeger25a.html}
+}
+
 % ================= Avaliação de planeadores ====================
 
 @inproceedings{karnchanachari2024towards,
@@ -679,4 +735,34 @@
   pages   = {1--35},
   year    = {2023},
   doi     = {10.1007/s11831-022-09788-7}
+}
+
+@inproceedings{li2024ego,
+  author    = {Li, Zhiqi and Yu, Zhiding and Lan, Shiyi and Li, Jiahan and Kautz, Jan and Lu, Tong and Alvarez, Jose M.},
+  title     = {Is Ego Status All You Need for Open-Loop End-to-End Autonomous Driving?},
+  booktitle = {2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {14864--14873},
+  publisher = {IEEE},
+  year      = {2024},
+  doi       = {10.1109/CVPR52733.2024.01408}
+}
+
+@inproceedings{dauner2024navsim,
+  author    = {Dauner, Daniel and Hallgarten, Marcel and Li, Tianyu and Weng, Xinshuo and Huang, Zhiyu and Yang, Zetong and Li, Hongyang and Gilitschenski, Igor and Ivanovic, Boris and Pavone, Marco and Geiger, Andreas and Chitta, Kashyap},
+  title     = {{NAVSIM}: Data-Driven Non-Reactive Autonomous Vehicle Simulation and Benchmarking},
+  booktitle = {Advances in Neural Information Processing Systems (Datasets and Benchmarks Track)},
+  volume    = {37},
+  pages     = {28706--28719},
+  year      = {2024},
+  url       = {https://arxiv.org/abs/2406.15349}
+}
+
+@inproceedings{peng2026nuplanr,
+  author    = {Peng, Mingxing and Yao, Ruoyu and Guo, Xusen and Ma, Jun},
+  title     = {{nuPlan-R}: A Closed-Loop Planning Benchmark for Autonomous Driving via Reactive Multi-Agent Simulation},
+  booktitle = {2026 IEEE Intelligent Vehicles Symposium (IV)},
+  pages     = {702--709},
+  publisher = {IEEE},
+  year      = {2026},
+  doi       = {10.1109/IV66570.2026.11623929}
 }
