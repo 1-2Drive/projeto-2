@@ -83,7 +83,7 @@ export function buildCity({ extended = false } = {}) {
     for (const j of GRID) {
       const it = { id: `${i},${j}`, i, j, x: i * SPACING, y: j * SPACING, approaches: [], offset: (i + 1) * 7 + (j + 1) * 4, stop: extended && (i * 3 + j * 5 + 40) % 3 === 1, main: null };
       // Priority junction: no light, the main axis flows and the cross street has a stop sign.
-      if (extended && !it.stop && (i * 7 + j * 3 + 50) % 3 === 1) it.main = (i + j) % 2 ? 'EW' : 'NS';
+      if (extended && !it.stop && (i * 7 + j * 3 + 50) % 2 === 1) it.main = (i + j) % 2 ? 'EW' : 'NS';
       inters.push(it);
       interMap.set(it.id, it);
     }
