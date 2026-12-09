@@ -115,6 +115,11 @@ export class Autopilot {
       time: 0,
       mlAgents: 0,
       decideMs: 0,
+      featuresMs: 0,
+      predictMs: 0,
+      planMs: 0,
+      pointMs: 0,
+      coneMs: 0,
     };
     /** The stop line of every signal-controlled lane: its end, and the lane's direction there. */
     this.signals = citySignalLanes(world.city).map((lane) => {
@@ -173,6 +178,11 @@ export class Autopilot {
       this.plan = { t0, v: decision.plan.map((p) => p.v), s: decision.plan.map((p) => p.s), odo0, decision };
       this.stats.decisions++;
       this.stats.mlAgents += decision.ml_agents ?? 0;
+      this.stats.featuresMs += decision.timing_ms?.features ?? 0;
+      this.stats.predictMs += decision.timing_ms?.predict ?? 0;
+      this.stats.planMs += decision.timing_ms?.plan ?? 0;
+      this.stats.pointMs += decision.timing_ms?.point_models ?? 0;
+      this.stats.coneMs += decision.timing_ms?.uncertainty_cone ?? 0;
       this.lastDecideMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
       this.stats.decideMs += this.lastDecideMs;
     } catch (err) {
@@ -356,6 +366,11 @@ export class Autopilot {
       minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
       meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,
       meanDecisionMs: s.decisions ? Math.round(s.decideMs / s.decisions) : 0,
+      meanFeaturesMs: s.decisions ? +(s.featuresMs / s.decisions).toFixed(2) : 0,
+      meanPredictMs: s.decisions ? +(s.predictMs / s.decisions).toFixed(2) : 0,
+      meanPointModelsMs: s.decisions ? +(s.pointMs / s.decisions).toFixed(2) : 0,
+      meanConeMs: s.decisions ? +(s.coneMs / s.decisions).toFixed(2) : 0,
+      meanPlanMs: s.decisions ? +(s.planMs / s.decisions).toFixed(2) : 0,
     };
   }
 }

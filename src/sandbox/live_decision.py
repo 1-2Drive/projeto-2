@@ -157,7 +157,11 @@ def constant_velocity(x: float, y: float, vx: float, vy: float) -> List[Tuple[fl
 
 
 def predict_obstacles(
-    obs: Dict[str, Any], samples: pd.DataFrame, models: Optional[BenchmarkModels], source: str = "ml"
+    obs: Dict[str, Any],
+    samples: pd.DataFrame,
+    models: Optional[BenchmarkModels],
+    source: str = "ml",
+    timings: Optional[Dict[str, float]] = None,
 ) -> Tuple[Dict[int, List[Tuple[float, float]]], Dict[int, str], Dict[int, Dict[str, Any]]]:
     """
     3 s trajectory (31 points) of every road user with a present state: the ML one for the vehicles
@@ -177,11 +181,16 @@ def predict_obstacles(
 
     intervals: Dict[int, Dict[str, Any]] = {}
     if source == "ml" and models is not None and not samples.empty:
+        t_point = time.perf_counter()
         preds, headings = build_obstacle_predictions(samples, models.ml)
         for tid, traj in preds["ml"].items():
             trajectories[tid] = traj
             used[tid] = "ml"
+        t_bounds = time.perf_counter()
         bounds = models.quantile.predict_intervals(samples)
+        if timings is not None:
+            timings["point_ms"] = (t_bounds - t_point) * 1000
+            timings["intervals_ms"] = (time.perf_counter() - t_bounds) * 1000
         for i, tid in enumerate(samples["track_id"].astype(int)):
             intervals[tid] = {
                 "heading": headings[tid],
@@ -350,7 +359,8 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: O
     samples = live_samples(scenario)
     t1 = time.perf_counter()
     source = obs.get("source", "ml")
-    trajectories, used, intervals = predict_obstacles(obs, samples, models, source)
+    parts: Dict[str, float] = {}
+    trajectories, used, intervals = predict_obstacles(obs, samples, models, source, parts)
     pedestrians: Dict[int, Dict[str, Any]] = {}
     if source == "ml":
         pedestrians = predict_pedestrians(obs, ped_models)
@@ -386,6 +396,8 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: O
         "timing_ms": {
             "features": round((t1 - t0) * 1000, 2),
             "predict": round((t2 - t1) * 1000, 2),
+            "point_models": round(parts.get("point_ms", 0.0), 2),
+            "uncertainty_cone": round(parts.get("intervals_ms", 0.0), 2),
             "plan": round((t3 - t2) * 1000, 2),
         },
     }

@@ -67,6 +67,11 @@ export interface AutopilotSummary {
   minGapM: number | null;
   meanMlAgents: number;
   meanDecisionMs: number;
+  meanFeaturesMs: number;
+  meanPredictMs: number;
+  meanPlanMs: number;
+  meanPointModelsMs: number;
+  meanConeMs: number;
 }
 
 export function boxesOverlap(
