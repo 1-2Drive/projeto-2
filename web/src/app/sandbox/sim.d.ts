@@ -68,6 +68,10 @@ export interface SimPedestrian {
   y: number;
   heading: number;
   speed: number;
+  /** Current speed (0 while waiting to cross). */
+  v: number;
+  /** True while on a crosswalk. */
+  cross: object | null;
 }
 
 export interface StopTarget {

@@ -92,7 +92,9 @@ export class Autopilot {
     /** Called after each 10 Hz snapshot (the app records the live scenario there). */
     this.onRecord = null;
     this.overlapping = new Set();
+    this.pedOverlap = new Set();
     this.stats = {
+      pedContacts: 0,
       decisions: 0,
       failures: 0,
       fallbackTime: 0,
@@ -188,7 +190,7 @@ export class Autopilot {
     };
     for (const V of w.vehicles) push(V.id, [V.x, V.y, V.v * Math.cos(V.heading), V.v * Math.sin(V.heading), V.heading]);
     for (const p of w.peds) {
-      push(PED_ID_OFFSET + p.id, [p.x, p.y, p.speed * Math.cos(p.heading), p.speed * Math.sin(p.heading), p.heading]);
+      push(PED_ID_OFFSET + p.id, [p.x, p.y, p.v * Math.cos(p.heading), p.v * Math.sin(p.heading), p.heading]);
     }
     for (const [id, h] of this.history) {
       if (!seen.has(id)) {
@@ -211,6 +213,13 @@ export class Autopilot {
       if (hit && !this.overlapping.has(V.id)) this.stats.collisions++;
       if (hit) this.overlapping.add(V.id);
       else this.overlapping.delete(V.id);
+    }
+    for (const p of w.peds) {
+      if (Math.hypot(p.x - ego.x, p.y - ego.y) > 6) continue;
+      const hit = boxesOverlap(ego, { x: p.x, y: p.y, heading: p.heading, length: 0.6, width: 0.6 });
+      if (hit && !this.pedOverlap.has(p.id)) this.stats.pedContacts++;
+      if (hit) this.pedOverlap.add(p.id);
+      else this.pedOverlap.delete(p.id);
     }
     if (this.onRecord) this.onRecord();
   }
@@ -281,6 +290,7 @@ export class Autopilot {
       failures: s.failures,
       fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
       collisions: s.collisions,
+      pedContacts: s.pedContacts,
       egoRedLightViolations: this.world.stats.egoRedLightViolations,
       minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
       meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,

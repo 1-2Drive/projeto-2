@@ -59,3 +59,24 @@
 | Oracle (1D Ground Truth)    |                269 | 1.1% [0.4, 3.2]          | 20.4% [16.1, 25.7]     |                     0.02 |              5.99 |              0    |        909.3 |          23.14 |
 
 ![Resultados do Benchmark](../reports/figures/predict_to_plan_benchmark.png)
+
+## Validação dos modelos e comparação alargada
+
+Validação cruzada (5 folds) por cenário sobre `predict_to_plan_samples.csv` (14 844 amostras, 487 cenas), erro final (FDE, m):
+
+| Modelo | 1 s | 3 s | 5 s |
+|:--|:--|:--|:--|
+| Velocidade constante (CV) | 0.66 ± 0.03 | 4.86 ± 0.28 | 11.92 ± 0.77 |
+| Aceleração constante (CA) | 0.43 ± 0.01 | 3.32 ± 0.11 | 9.47 ± 0.28 |
+| Ridge | 0.47 ± 0.02 | 3.10 ± 0.11 | 7.98 ± 0.36 |
+| KNN k=7 | 0.57 ± 0.02 | 3.99 ± 0.17 | 10.01 ± 0.46 |
+| KNN k=15 normalizado | 0.40 ± 0.01 | 2.77 ± 0.09 | 7.34 ± 0.31 |
+| Árvore de decisão | 0.41 ± 0.00 | 2.73 ± 0.08 | 7.37 ± 0.34 |
+| Floresta aleatória | 0.37 ± 0.01 | 2.51 ± 0.07 | 6.56 ± 0.25 |
+| **Gradient boosting (HistGB)** | **0.34 ± 0.01** | **2.32 ± 0.06** | **6.20 ± 0.20** |
+
+Conclusões: todos os modelos de ML (exceto KNN sem normalização) batem a velocidade constante; o HistGB reduz o erro a 3 s em ~52 % face à CV. O servidor usa estes modelos (`ml_agents` > 0 em cada decisão do ciclo fechado).
+
+## Peões nas passadeiras
+
+Nos cantos dos quarteirões os peões esperam por um intervalo sem veículos a aproximar-se e atravessam a passadeira para o quarteirão vizinho. Os veículos (e o ego, via planeador) cedem a quem está na passadeira. Em 3 seeds × 900 s: 0 aproximações de veículos em movimento a menos de 1.8 m de um peão a atravessar; ciclo fechado ML (seeds 1 e 5, 300 s): 0 colisões, 0 contactos com peões, 0 semáforos vermelhos violados.
