@@ -9,7 +9,11 @@
 A investigação em previsão de movimento apoia-se em conjuntos de dados
 públicos. O WOMD~\cite{ettinger2021large} tem mais de 100\,000 cenas de
 \un{20}{s}, num total de 574 horas a \un{10}{Hz}, com as trajetórias de
-veículos, peões e ciclistas e o mapa da zona. A tarefa oficial fornece
+veículos, peões e ciclistas, o mapa da zona e o estado dos semáforos. Este
+último é pouco fiável: nas interseções com semáforos, 71,7\,\% dos estados estão
+em falta ou são desconhecidos e, com os estados registados, em 15,7\,\% das cenas
+há um veículo que passa no vermelho; os autores publicam uma versão
+corrigida~\cite{yan2026improving}, mas este trabalho usa a original. A tarefa oficial fornece
 \un{1}{s} de histórico e pede a previsão dos \un{8}{s} seguintes. O
 Argoverse~\cite{chang2019argoverse} tem 324\,557 sequências de \un{5}{s},
 com \un{2}{s} observados e \un{3}{s} a prever, e distingue-se por
@@ -33,7 +37,8 @@ reconhecem a intenção do condutor; e os que consideram a interação entre
 veículos~\cite{lefevre2014survey}. Uma revisão mais recente organiza os
 métodos pela técnica: modelos físicos, aprendizagem automática clássica,
 aprendizagem profunda e aprendizagem por
-reforço~\cite{huang2022survey}. Este trabalho explora a segunda destas famílias, a
+reforço~\cite{huang2022survey}; uma revisão de 2026 propõe uma nova
+taxonomia~\cite{madjid2026trajectory}. Este trabalho explora a segunda destas famílias, a
 aprendizagem automática clássica.
 
 \paragraph{Modelos físicos.}
@@ -106,7 +111,9 @@ trajetórias e o mapa quase em bruto. A VectorNet representa faixas e
 agentes como vetores ligados num grafo~\cite{gao2020vectornet}; o Motion
 Transformer, que liderou a tabela do WOMD, atinge um minFDE de
 \un{1,22}{m} com seis trajetórias propostas, em média sobre os horizontes
-de 3, 5 e \un{8}{s}~\cite{shi2022motion}. Estes números não são diretamente comparáveis
+de 3, 5 e \un{8}{s}~\cite{shi2022motion}; o seu sucessor, o MTR++, prevê vários
+agentes em simultâneo~\cite{shi2024mtr}, e outros modelos tratam as trajetórias como sequências de símbolos
+discretos, à maneira dos modelos de linguagem~\cite{seff2023motionlm}. Estes números não são diretamente comparáveis
 com os de uma previsão única. Em contrapartida, estes modelos exigem grandes volumes
 de dados e treino em GPU, e cada previsão é difícil de explicar.
 
@@ -137,7 +144,12 @@ públicas~\cite{su2022narrowing,shi2022motion}. A segunda é aprender uma
 correção em vez da trajetória inteira: parte-se da previsão de um modelo
 baseado em conhecimento e o modelo aprendido estima apenas o resíduo, o
 que melhora a exatidão e a generalização a cenas
-novas~\cite{bahari2021injecting}. Ambas se aplicam a modelos clássicos e
+novas~\cite{bahari2021injecting}. O PERL aplica-a ao seguimento de veículos: uma
+rede neuronal corrige a previsão de um modelo de seguimento de Newell, e a
+combinação dá a melhor previsão quando há poucos dados de
+treino~\cite{long2025physical}. Neste trabalho, o modelo físico é a velocidade
+constante e a correção é aprendida por árvores, em duas dimensões e em meio
+urbano. Ambas as ideias se aplicam a modelos clássicos e
 são a base da abordagem da \cref{sec:abordagem}.
 
 % ---------------------------------------------------------------
@@ -192,6 +204,14 @@ contrário dos métodos por amostragem, que são aleatórios por
 construção~\cite{karaman2011sampling}. Além disso, não requer uma solução
 inicial, ao contrário dos métodos por otimização. O próprio planeador
 do Apollo obtém essa solução através de uma pesquisa~\cite{fan2018baidu}.
+Uma pré-publicação de 2026, de um só autor, combina quatro fontes de caminho,
+entre elas o A*, com quatro métodos de trajetória, entre eles a pesquisa no plano
+S--T. Os melhores dos dezasseis planeadores ficam a menos de 3 pontos do
+PDM-Closed (\cref{sec:integracao}) no nuPlan e superam o planeador aprendido do
+sistema de ponta a ponta UniAD com a mesma perceção; a pesquisa S--T foi, porém, o método mais fraco,
+porque, com os pesos afinados, quase não acelerava. Contra veículos que viram na
+direção do veículo autónomo não houve ganho, porque as previsões não o
+antecipam~\cite{look2026old}.
 
 % ---------------------------------------------------------------
 \subsection{Da previsão ao planeamento}
@@ -218,17 +238,37 @@ veículos com velocidade constante e escolhe entre propostas geradas pelo
 IDM: no nuPlan obteve 92 e 93 pontos em simulação, face a 72 e 73 do
 melhor planeador aprendido (com e sem veículos reativos), apesar de ter
 a pior pontuação quando avaliado apenas em ciclo aberto, face ao
-registo~\cite{dauner2023parting}.
+registo~\cite{dauner2023parting}. Em 2025, o CaRL, aprendido por reforço com
+perceção exata e recompensado sobretudo por completar o percurso, chegou a 90,6 e
+91,3 pontos (com e sem veículos reativos), contra 92,1 e 92,8 do PDM-Closed na
+mesma avaliação. Os autores ainda consideram os métodos por regras o estado da
+arte, embora uma variante afinada para a métrica do nuPlan tenha superado o
+PDM-Closed~\cite{jaeger2025carl}.
 
 \paragraph{Como se avalia um planeador.}
-Em ciclo aberto, compara-se o plano com o que o condutor real fez. Em
+Em ciclo aberto, compara-se o plano com o registo. No nuScenes, em que 73,9\,\%
+dos dados são de condução em linha reta, um modelo que só recebe o estado do
+próprio veículo (velocidade, aceleração, orientação e comando de navegação) iguala
+arquiteturas complexas no erro de deslocamento e na taxa de colisão; os autores
+notam ainda que os agentes do registo não reagem ao plano~\cite{li2024ego}. Em
 ciclo fechado, o plano é executado num simulador e o planeador volta a
 decidir a cada passo. Os outros veículos podem repetir o registo, sem
 reagir, ou ser controlados por um modelo reativo como o
-IDM~\cite{karnchanachari2024towards}. O nuPlan mede colisões da responsabilidade
+IDM~\cite{karnchanachari2024towards}; como o IDM gera um trânsito pouco diverso,
+uma versão recente do nuPlan substitui-o por agentes
+aprendidos~\cite{peng2026nuplanr}. O nuPlan mede colisões da responsabilidade
 do próprio veículo, permanência na zona transitável, progresso, tempo até à colisão e
 conforto~\cite{karnchanachari2024towards}; o Waymax oferece as mesmas
-duas opções sobre as cenas do WOMD~\cite{gulino2023waymax}. A repetição
+duas opções sobre as cenas do WOMD~\cite{gulino2023waymax}. O NAVSIM fica a meio
+caminho: executa o plano durante \un{4}{s} contra agentes que não reagem e pontua
+colisões, permanência na zona transitável, progresso, tempo até à colisão e
+conforto. Esta pontuação ordena os planeadores de forma mais próxima do ciclo
+fechado do nuPlan do que os erros de deslocamento, embora ignore a reação dos
+outros e a acumulação de erros; nas suas cenas, mais difíceis, o estado do próprio
+veículo já não chega~\cite{dauner2024navsim}. Por isso, neste trabalho o plano é
+avaliado pelas consequências face ao futuro registado (colisões, folgas,
+travagens), e não pela distância ao condutor, e é depois confirmado em ciclo
+fechado. A repetição
 do registo tem um defeito conhecido: quando o plano se afasta do que
 aconteceu, a simulação diverge e surgem colisões com veículos que, na
 realidade, teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}.
