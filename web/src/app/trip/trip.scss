@@ -308,23 +308,53 @@ button.primary:disabled {
   }
 }
 
-// Modals
-.modal-backdrop {
+// Reroute offer: the map zooms out behind it
+.recalc {
   position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: grid;
-  place-items: center;
-  background: rgba(20, 0, 30, 0.55);
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-weight: 700;
+  background: rgba(46, 14, 62, 0.88);
+  border: 1px solid rgba(0, 229, 255, 0.6);
+
+  .spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid rgba(0, 229, 255, 0.3);
+    border-top-color: #00e5ff;
+    animation: spin 0.8s linear infinite;
+  }
 }
 
-.modal {
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sheet {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 10;
   width: min(440px, calc(100vw - 24px));
-  padding: 16px;
+  padding: 16px 16px 30px;
   background: rgba(46, 14, 62, 0.95);
+  border: 1px solid rgba(0, 229, 255, 0.5);
+  box-shadow: 0 0 22px rgba(0, 229, 255, 0.3);
+  border-radius: 18px;
 
   h3 {
-    margin: 12px 0 4px;
+    margin: 0 0 4px;
     font-size: 19px;
     font-weight: 800;
   }
@@ -347,29 +377,12 @@ button.primary:disabled {
     flex-wrap: wrap;
   }
 
-  .mini {
-    position: relative;
-    height: 220px;
-    border-radius: 14px;
-    overflow: hidden;
-    border: 2px solid rgba(0, 229, 255, 0.6);
-    box-shadow: 0 0 16px rgba(0, 229, 255, 0.35);
-
-    app-trip-map {
-      position: absolute;
-      inset: 0;
-    }
-  }
-
   .key {
     position: absolute;
-    left: 8px;
-    bottom: 6px;
+    left: 16px;
+    bottom: 8px;
     font-size: 11px;
     font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(46, 14, 62, 0.8);
 
     i {
       display: inline-block;
@@ -379,6 +392,10 @@ button.primary:disabled {
       border-radius: 2px;
     }
 
+    i:first-child {
+      margin-left: 0;
+    }
+
     .cur {
       background: #b9a1b8;
     }
@@ -386,6 +403,60 @@ button.primary:disabled {
     .new {
       background: #00e5ff;
     }
+  }
+}
+
+.clock {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffc6dc;
+  letter-spacing: 0.04em;
+}
+
+h2 small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffc6dc;
+}
+
+// Arrival card
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: rgba(20, 0, 30, 0.55);
+}
+
+.modal {
+  width: min(440px, calc(100vw - 24px));
+  padding: 16px;
+  background: rgba(46, 14, 62, 0.95);
+
+  h3 {
+    margin: 0 0 4px;
+    font-size: 19px;
+    font-weight: 800;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  .muted {
+    display: block;
+    margin-top: 2px;
+    color: #ffc6dc;
+    font-size: 12px;
+  }
+
+  .actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+    flex-wrap: wrap;
   }
 
   dl {

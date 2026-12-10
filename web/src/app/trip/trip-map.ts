@@ -33,17 +33,6 @@ const FAR = 100000;
 /** heading_deg is the maths angle (0 = east, counter-clockwise), like x east / y north. */
 const HEADING_OFFSET_DEG = 0;
 
-/** Circular viewport that frames the given edges (for the minimap of a reroute offer). */
-export function focusOn(network: RoadNetwork, edgeIds: string[]): MapFocus {
-  const wanted = new Set(edgeIds);
-  const pts = network.edges.filter((e) => wanted.has(e.id)).flatMap((e) => e.path);
-  if (!pts.length) return { x: 0, y: 0, radiusKm: 10 };
-  const xs = pts.map((p) => p[0]);
-  const ys = pts.map((p) => p[1]);
-  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, radiusKm: Math.hypot(x1 - x0, y1 - y0) / 2 * 1.15 + 2 };
-}
-
 function pathData(points: KmPoint[]): string {
   return points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${-y}`).join('');
 }
@@ -61,7 +50,7 @@ function pathData(points: KmPoint[]): string {
           <path class="casing" [attr.d]="e.d" [attr.stroke-width]="e.width + 3" />
         }
         @for (e of edges(); track e.id) {
-          <path class="road" [attr.d]="e.d" [attr.stroke-width]="e.width" [attr.stroke]="e.color" [class.live]="e.live" />
+          <path class="road" [attr.d]="e.d" [attr.stroke-width]="e.width" [attr.stroke]="e.color" [attr.opacity]="e.opacity" [class.live]="e.live" />
         }
         @for (o of overlayPaths(); track o.id) {
           @if (o.glow) {
@@ -82,10 +71,13 @@ function pathData(points: KmPoint[]): string {
 
       @for (i of incidentPins(); track i.id) {
         <g class="pin" [class.smooth]="smooth()" [style.transform]="i.transform">
-          <circle class="pulse" [class.works]="i.kind === 'roadworks'" r="13" />
+          <circle class="pulse" [class.works]="i.kind !== 'accident'" r="13" />
           @if (i.kind === 'accident') {
             <circle r="9" class="incident accident" />
             <text class="glyph" y="4">!</text>
+          } @else if (i.kind === 'congestion') {
+            <rect x="-10" y="-8" width="20" height="16" rx="5" class="incident jam" />
+            <text class="glyph" y="4">···</text>
           } @else {
             <path d="M0 -10 L10 8 L-10 8 Z" class="incident works" />
             <rect x="-5" y="2" width="10" height="2.5" rx="1" class="bar" />
@@ -190,6 +182,11 @@ function pathData(points: KmPoint[]): string {
       stroke-width: 2;
       stroke-linejoin: round;
     }
+    .incident.jam {
+      fill: #ff8a2e;
+      stroke: #fff;
+      stroke-width: 2;
+    }
     .bar {
       fill: #3a1a00;
     }
@@ -240,6 +237,8 @@ export class TripMap {
   readonly insets = input<MapInsets>({ left: 24, top: 24, right: 24, bottom: 24 });
   /** Minimap style: no city labels. */
   readonly compact = input(false);
+  /** Horizontal shift (px) of the focus centre, to keep it clear of a side panel. */
+  readonly centerShift = input(0);
   /** Animate the pans and the car between the 1 s updates. */
   readonly smooth = input(false);
 
@@ -263,7 +262,7 @@ export class TripMap {
   private readonly view = computed(() => {
     const { w, h } = this.size();
     const focus = this.focus();
-    if (focus) return { s: Math.min(w, h) / 2 / focus.radiusKm, ox: w / 2, oy: h / 2, cx: focus.x, cy: focus.y };
+    if (focus) return { s: Math.min(w, h) / 2 / focus.radiusKm, ox: w / 2 + this.centerShift(), oy: h / 2, cx: focus.x, cy: focus.y };
     const { minX, minY, maxX, maxY } = this.network().bounds;
     const { left, top, right, bottom } = this.insets();
     const aw = Math.max(w - left - right, 50);
@@ -284,10 +283,12 @@ export class TripMap {
 
   protected readonly edges = computed(() => {
     const status = new Map((this.traffic() ?? []).map((t) => [t.id, t.status]));
+    const onRoute = new Set(this.overlays().flatMap((o) => o.edges));
     return this.network().edges.map((e) => {
       const live = status.get(e.id);
       return {
         id: e.id,
+        opacity: onRoute.size && !onRoute.has(e.id) ? 0.3 : 1,
         d: pathData(e.path),
         width: ROAD_WIDTHS[e.kind],
         color: live ? TRAFFIC_COLORS[live] : ROAD_COLORS[e.kind],

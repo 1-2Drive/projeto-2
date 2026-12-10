@@ -6,6 +6,7 @@ import { TripState } from './trip.model';
 function state(over: Partial<TripState> = {}): TripState {
   return {
     t_s: 30,
+    clock: 'Tue 18:25',
     arrived: false,
     car: { x: 1, y: 2, edge: 'e1', heading_deg: 90, speed_kmh: 80 },
     route_id: 'r1',
@@ -44,7 +45,7 @@ describe('TripService', () => {
       calls.push({ path, body });
       let json: unknown = {};
       if (path === '/route/trip') {
-        json = { trip_id: 't1', selected: 'r1', routes: [{ id: 'r1', label: 'fastest', nodes: [], edges: ['e1'], length_km: 40, eta_min: 30, on_time: null }] };
+        json = { trip_id: 't1', clock: 'Tue 18:00', selected: 'r1', routes: [{ id: 'r1', label: 'fastest', nodes: [], edges: ['e1'], length_km: 40, eta_min: 30, on_time: null }] };
       } else if (path === '/route/t1/step') {
         json = stepReplies.shift() ?? state();
       } else if (path === '/route/t1/offer') {
@@ -66,8 +67,10 @@ describe('TripService', () => {
     await trip.plan('a', 'b', null);
     expect(trip.status()).toBe('planned');
     expect(trip.selectedId()).toBe('r1');
+    expect(trip.clock()).toBe('Tue 18:00');
     trip.start();
     await vi.advanceTimersByTimeAsync(2000);
+    expect(trip.clock()).toBe('Tue 18:25');
     expect(steps().map((c) => c.body)).toEqual([{ seconds: 30 }, { seconds: 30 }]);
     trip.setSpeed(2);
     await vi.advanceTimersByTimeAsync(1000);
@@ -99,7 +102,7 @@ describe('TripService', () => {
     const trip = TestBed.inject(TripService);
     await trip.plan('a', 'b', null);
     trip.start();
-    stepReplies.push(state({ arrived: true, summary: { minutes: 61, accepted: 1, declined: 0 } }));
+    stepReplies.push(state({ arrived: true, summary: { minutes: 61, planned_min: 55, accepted: 1, declined: 0 } }));
     await vi.advanceTimersByTimeAsync(1000);
     expect(trip.status()).toBe('arrived');
     await vi.advanceTimersByTimeAsync(3000);

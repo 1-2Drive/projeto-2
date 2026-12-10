@@ -7,15 +7,13 @@ from typing import Any, Dict
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from .network import build_network
-from .traffic_model import TrafficModel
+from .real_traffic import RealTraffic
 from .traffic_sim import TripManager
 
 
-def add_routes(app: FastAPI, traffic: TrafficModel, lock, bad_request) -> None:
-    net = build_network()
-    trips = TripManager(net, traffic)
-    network_json = net.to_json()
+def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
+    trips = TripManager(traffic)
+    network_json = trips.net.to_json()
 
     @app.get("/route/network")
     def network() -> JSONResponse:
@@ -30,7 +28,7 @@ def add_routes(app: FastAPI, traffic: TrafficModel, lock, bad_request) -> None:
         try:
             arrive = body.get("arrive_by_min")
             with lock:
-                return JSONResponse(trips.plan(str(body["origin"]), str(body["destination"]), None if arrive is None else float(arrive)))
+                return JSONResponse(trips.plan(str(body["origin"]), str(body["destination"]), None if arrive is None else float(arrive), body.get("start")))
         except (ValueError, KeyError, TypeError) as err:
             return bad_request(request, err)
 

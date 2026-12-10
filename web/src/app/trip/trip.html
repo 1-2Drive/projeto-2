@@ -5,9 +5,9 @@
     [overlays]="overlays()"
     [traffic]="driving() ? (trip.state()?.edges ?? null) : null"
     [incidents]="trip.state()?.incidents ?? []"
-    [car]="trip.state()?.car ?? null"
-    [insets]="insets()"
-    [smooth]="true"
+    [car]="car()"
+    [focus]="camera()"
+    [centerShift]="shift()"
   />
 } @else if (!trip.error()) {
   <p class="center-note">Loading the map…</p>
@@ -23,7 +23,7 @@
 @if (trip.metrics(); as m) {
   <div class="badge" title="Forecast quality of the traffic model on held-out data">
     <b>Traffic model</b>
-    <span>{{ m.model }}</span>
+    <span>{{ m.model }} · {{ m.dataset }}</span>
     <span>MAE {{ m.mae_kmh | number: '1.1-1' }} km/h vs {{ m.baseline_mae_kmh | number: '1.1-1' }} baseline</span>
     <span class="gain">−{{ m.improvement_pct | number: '1.0-0' }}%</span>
     <span>R² {{ m.r2 | number: '1.2-2' }}</span>
@@ -32,7 +32,7 @@
 
 @if (trip.network() && planning()) {
   <section class="panel planner" aria-label="Trip planner">
-    <h2>Plan a trip</h2>
+    <h2>Plan a trip @if (trip.clock(); as clock) { <small>{{ clock }}</small> }</h2>
     <label>
       From
       <select [value]="origin()" (change)="pickOrigin($any($event.target).value)">
@@ -82,6 +82,9 @@
 @if (trip.state(); as s) {
   @if (driving()) {
     <section class="panel drive" aria-label="Trip progress">
+      @if (s.clock) {
+        <div class="clock">{{ s.clock }}</div>
+      }
       <div class="big">{{ s.car.speed_kmh | number: '1.0-0' }}<small> km/h</small></div>
       <dl>
         <dt>Remaining</dt>
@@ -99,7 +102,7 @@
 
     <div class="radar" aria-label="Minimap">
       @if (trip.network(); as network) {
-        <app-trip-map [network]="network" [overlays]="overlays()" [traffic]="s.edges" [incidents]="s.incidents" [car]="s.car" [focus]="radar()" [compact]="true" [smooth]="true" />
+        <app-trip-map [network]="network" [overlays]="overlays()" [traffic]="s.edges" [incidents]="s.incidents" [car]="car()" [focus]="radar()" [compact]="true" />
       }
       <span class="compass" aria-hidden="true">N</span>
       <span class="ring" aria-hidden="true"></span>
@@ -108,30 +111,24 @@
 }
 
 @if (trip.offer(); as offer) {
-  <div class="modal-backdrop">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="offer-title">
-      <div class="mini">
-        @if (trip.network(); as network) {
-          <app-trip-map [network]="network" [overlays]="offerOverlays()" [incidents]="offerIncident()" [focus]="offerFocus()" [compact]="true" />
-        }
-        <span class="key"><i class="cur"></i>current <i class="new"></i>proposed</span>
-      </div>
-      <h3 id="offer-title">
-        @if (offerEdgeName(); as name) {
-          {{ offerIncidentLabel() }} on {{ name }} ahead.
-        } @else {
-          {{ offer.reason }}
-        }
-      </h3>
-      <p>
-        Save {{ offer.saves_min | number: '1.0-0' }} min by taking this route?
-        <span class="muted">ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</span>
-      </p>
-      <div class="actions">
-        <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
-        <button type="button" (click)="trip.answerOffer(false)">No, keep route</button>
-      </div>
+  <div class="recalc" role="status"><i class="spinner"></i>Recalculating routes…</div>
+  <div class="sheet" role="dialog" aria-labelledby="offer-title">
+    <h3 id="offer-title">
+      @if (offerEdgeName(); as name) {
+        {{ offerIncidentLabel() }} on {{ name }} ahead.
+      } @else {
+        {{ offer.reason }}
+      }
+    </h3>
+    <p>
+      Save {{ offer.saves_min | number: '1.0-0' }} min by taking this route?
+      <span class="muted">ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</span>
+    </p>
+    <div class="actions">
+      <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
+      <button type="button" (click)="trip.answerOffer(false)">No, keep route</button>
     </div>
+    <span class="key"><i class="cur"></i>current <i class="new"></i>proposed</span>
   </div>
 }
 
@@ -141,7 +138,9 @@
       <h3 id="arrival-title">You have arrived</h3>
       @if (trip.state()?.summary; as sum) {
         <dl>
-          <dt>Total time</dt>
+          <dt>Planned</dt>
+          <dd>{{ sum.planned_min | number: '1.0-0' }} min</dd>
+          <dt>Actual</dt>
           <dd>{{ sum.minutes | number: '1.0-0' }} min</dd>
           <dt>Reroutes accepted</dt>
           <dd>{{ sum.accepted }}</dd>

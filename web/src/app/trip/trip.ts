@@ -1,16 +1,22 @@
 import { DecimalPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, computed, effect, inject, signal, untracked } from '@angular/core';
 
-import { MapFocus, RouteOverlay, TripMap, focusOn } from './trip-map';
-import { TRIP_SPEEDS, RouteLabel } from './trip.model';
+import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
+import { MapFocus, RouteOverlay, TripMap } from './trip-map';
+import { CarState, IncidentKind, RouteLabel, TRIP_POLL_MS, TRIP_SPEEDS } from './trip.model';
 import { TripService } from './trip.service';
 
 const ROUTE_COLORS: Record<RouteLabel, string> = { fastest: '#ff3d81', balanced: '#ffb02e', relaxed: '#a66bff' };
 const DRIVE_COLOR = '#ff5fa8';
 const OFFER_CURRENT_COLOR = '#b9a1b8';
 const OFFER_NEW_COLOR = '#00e5ff';
-/** Visible radius of the radar minimap (km). */
-const RADAR_KM = 12;
+/** Visible radius of the radar minimap and of the follow camera (km). */
+const RADAR_KM = 3;
+const FOLLOW_KM = 4;
+const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', roadworks: 'Roadworks', congestion: 'Congestion' };
+/** The camera is settled when it is this close to its target (km, and zoom ratio). */
+const SETTLED_KM = 1e-3;
+const SETTLED_RATIO = 1e-3;
 
 /** Trip mode: a full-screen stylised map, the planner, the drive with live traffic and the reroute offers. */
 @Component({
@@ -36,6 +42,7 @@ export class Trip {
   protected readonly driving = computed(() => ['driving', 'offer', 'arrived'].includes(this.trip.status()));
 
   protected readonly overlays = computed<RouteOverlay[]>(() => {
+    if (this.trip.status() === 'offer') return this.offerOverlays();
     if (this.driving()) {
       const state = this.trip.state();
       return state ? [{ id: 'drive', edges: state.route_edges, color: DRIVE_COLOR, width: 7, glow: true, opacity: 0.5 }] : [];
@@ -55,7 +62,7 @@ export class Trip {
   });
 
   protected readonly radar = computed<MapFocus | null>(() => {
-    const car = this.trip.state()?.car;
+    const car = this.car();
     return car ? { x: car.x, y: car.y, radiusKm: RADAR_KM } : null;
   });
 
@@ -73,7 +80,7 @@ export class Trip {
     const offer = this.trip.offer();
     const network = this.trip.network();
     const state = this.trip.state();
-    return offer && network && state ? focusOn(network, [...state.route_edges, ...offer.new_route.edges]) : null;
+    return offer && network && state ? overviewFocus(network, [...state.route_edges, ...offer.new_route.edges], this.viewport()) : null;
   });
 
   protected readonly offerEdgeName = computed(() => {
@@ -86,14 +93,85 @@ export class Trip {
     return this.trip.state()?.incidents.filter((i) => i.edge === offer?.incident_edge) ?? [];
   });
 
-  protected readonly offerIncidentLabel = computed(() => (this.offerIncident()[0]?.kind === 'roadworks' ? 'Roadworks' : 'Accident'));
+  protected readonly offerIncidentLabel = computed(() => INCIDENT_LABELS[this.offerIncident()[0]?.kind ?? 'accident']);
 
   protected readonly routeColors = ROUTE_COLORS;
 
-  protected readonly insets = computed(() => (this.driving() ? { left: 24, top: 60, right: 24, bottom: 24 } : { left: 380, top: 60, right: 24, bottom: 24 }));
+  /** Camera (eased every frame) and car (interpolated between the 1 s polls). */
+  protected readonly camera = signal<MapFocus | null>(null);
+  protected readonly car = signal<CarState | null>(null);
+  /** Keeps the overview clear of the planner panel. */
+  protected readonly shift = computed(() => (this.planning() && this.viewWidth() > 700 ? 170 : 0));
+  private readonly viewHeight = signal(typeof innerHeight === 'undefined' ? 800 : innerHeight);
+  private viewport() {
+    return { w: this.viewWidth(), h: this.viewHeight(), shift: this.shift() };
+  }
+  private readonly viewWidth = signal(typeof innerWidth === 'undefined' ? 1200 : innerWidth);
+
+  private segment: { from: CarState; to: CarState; t0: number } | null = null;
+  private raf = 0;
+  private last = 0;
 
   constructor() {
     if (!this.trip.network()) void this.trip.load();
+
+    effect(() => {
+      const state = this.trip.state();
+      untracked(() => {
+        if (!state) {
+          this.segment = null;
+          this.car.set(null);
+          return;
+        }
+        this.segment = { from: this.car() ?? state.car, to: state.car, t0: performance.now() };
+      });
+    });
+
+    if (typeof requestAnimationFrame === 'undefined') return;
+    afterNextRender(() => {
+      this.last = performance.now();
+      this.raf = requestAnimationFrame(this.frame);
+    });
+    inject(DestroyRef).onDestroy(() => cancelAnimationFrame(this.raf));
+  }
+
+  private readonly frame = (now: number): void => {
+    const dt = Math.min((now - this.last) / 1000, 0.1);
+    this.last = now;
+    this.viewWidth.set(innerWidth);
+    this.viewHeight.set(innerHeight);
+    const seg = this.segment;
+    if (seg) this.car.set(lerpCar(seg.from, seg.to, (now - seg.t0) / TRIP_POLL_MS));
+    const target = this.cameraTarget();
+    if (target) {
+      const cur = this.camera();
+      const next = cur ? easeFocus(cur, target, dt) : target;
+      const settled =
+        cur !== null &&
+        Math.hypot(next.x - target.x, next.y - target.y) < SETTLED_KM &&
+        Math.abs(next.radiusKm / target.radiusKm - 1) < SETTLED_RATIO;
+      // Follow mode moves with the car every frame; a settled overview does not need more renders.
+      if (!(settled && this.trip.status() !== 'driving')) this.camera.set(settled ? target : next);
+    }
+    this.raf = requestAnimationFrame(this.frame);
+  };
+
+  /** Planning: overview of the routes; driving: follow the car; offer: zoom out to current + alternative. */
+  private cameraTarget(): MapFocus | null {
+    const network = this.trip.network();
+    if (!network) return null;
+    switch (this.trip.status()) {
+      case 'driving': {
+        const car = this.car();
+        return car ? { x: car.x, y: car.y, radiusKm: FOLLOW_KM } : null;
+      }
+      case 'offer':
+        return this.offerFocus();
+      case 'arrived':
+        return overviewFocus(network, this.trip.state()?.route_edges, this.viewport());
+      default:
+        return overviewFocus(network, this.trip.routes().flatMap((r) => r.edges), this.viewport());
+    }
   }
 
   protected pickOrigin(id: string): void {

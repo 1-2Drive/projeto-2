@@ -4,7 +4,7 @@ export type NodeKind = 'city' | 'junction';
 export type RoadKind = 'motorway' | 'primary' | 'secondary';
 export type TrafficStatus = 'free' | 'slow' | 'jam';
 export type RouteLabel = 'fastest' | 'balanced' | 'relaxed';
-export type IncidentKind = 'accident' | 'roadworks';
+export type IncidentKind = 'accident' | 'roadworks' | 'congestion';
 
 export type KmPoint = [number, number];
 
@@ -55,6 +55,7 @@ export interface TripPlan {
   trip_id: string;
   routes: TripRoute[];
   selected: string;
+  clock: string;
 }
 
 export interface CarState {
@@ -94,12 +95,14 @@ export interface RerouteOffer {
 
 export interface TripSummary {
   minutes: number;
+  planned_min: number;
   accepted: number;
   declined: number;
 }
 
 export interface TripState {
   t_s: number;
+  clock: string;
   arrived: boolean;
   car: CarState;
   route_id: string;
@@ -114,6 +117,7 @@ export interface TripState {
 
 export interface TrafficMetrics {
   model: string;
+  dataset: string;
   samples: number;
   mae_kmh: number;
   baseline_mae_kmh: number;

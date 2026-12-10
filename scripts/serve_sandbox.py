@@ -39,7 +39,7 @@ from src.models.pedestrian_models import train_pedestrian_models  # noqa: E402
 from src.models.stop_sign_model import train_stop_sign_model
 from src.sandbox.live_decision import decide  # noqa: E402
 from src.routing.api import add_routes  # noqa: E402
-from src.routing.traffic_model import train_traffic_model  # noqa: E402
+from src.routing.real_traffic import load_real_traffic  # noqa: E402
 from src.sandbox.pedestrians import predict_pedestrians  # noqa: E402
 
 SAMPLES_CSV = ROOT / "data" / "processed" / "predict_to_plan_samples.csv"
@@ -114,7 +114,7 @@ def main():
     cyclist_models = train_pedestrian_models(pd.read_csv(CYCLISTS_CSV, dtype={"scenario_id": str})) if CYCLISTS_CSV.exists() else None
     info["pedestrian_threshold"] = round(ped_models.threshold, 2)
     stop_model = train_stop_sign_model(pd.read_csv(STOP_SIGNS_CSV, dtype={"scenario_id": str})) if STOP_SIGNS_CSV.exists() else None
-    traffic = train_traffic_model(SAMPLES_CSV)
+    traffic = load_real_traffic()
     info["traffic_mae_kmh"] = round(traffic.metrics["mae_kmh"], 2)
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 

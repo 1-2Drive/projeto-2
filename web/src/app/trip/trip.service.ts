@@ -31,6 +31,8 @@ export class TripService {
   /** Message of the last failed request (backend offline, ...); `retry()` repeats it. */
   readonly error = signal<string | null>(null);
   readonly speedIndex = signal(0);
+  /** Wall clock of the replayed data ("Tue 18:25"). */
+  readonly clock = signal<string | null>(null);
 
   readonly selectedRoute = computed(() => this.routes().find((r) => r.id === this.selectedId()) ?? null);
   readonly simSeconds = computed(() => TRIP_SPEEDS[this.speedIndex()].seconds);
@@ -70,6 +72,7 @@ export class TripService {
       this.tripId = plan.trip_id;
       this.routes.set(plan.routes);
       this.selectedId.set(plan.selected);
+      this.clock.set(plan.clock);
       this.state.set(null);
       this.offer.set(null);
       this.status.set('planned');
@@ -120,6 +123,7 @@ export class TripService {
     this.selectedId.set(null);
     this.state.set(null);
     this.offer.set(null);
+    this.clock.set(null);
     this.error.set(null);
     this.status.set('idle');
   }
@@ -148,6 +152,7 @@ export class TripService {
 
   private apply(state: TripState): void {
     this.state.set(state);
+    this.clock.set(state.clock);
     if (state.arrived) {
       this.stopPolling();
       this.status.set('arrived');
