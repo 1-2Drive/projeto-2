@@ -155,3 +155,22 @@ export const JAM_RATIO = 0.4;
 export const TRIP_STEP_SECONDS = 1;
 
 export const TRIP_POLL_MS = 1000;
+
+export interface StreetPath {
+  points: KmPoint[];
+  cum_m: number[];
+  length_m: number;
+  streets: { from_m: number; name: string; ref: string }[];
+}
+
+export interface Building {
+  height: number | null;
+  ring: KmPoint[];
+}
+
+export interface SideRoad {
+  kind: string;
+  ring: KmPoint[];
+}
+
+export const BUILDING_CHUNK_M = 1500;

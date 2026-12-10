@@ -107,11 +107,5 @@ export class World {
   curvature(V: SimVehicle, ahead?: number, d?: number): number;
   pathPoint(V: SimVehicle, offset: number): SimPoint;
   desiredSpeed(V: SimVehicle): number;
-  dest: { lane: number; s: number } | null;
-  /** Aims the ego at the road point nearest to (x, y), in metres; `go()` then drives there. */
-  setDestination(x: number, y: number): { ok: boolean; reason?: string; length?: number };
-  go(): boolean;
-  cancel(): void;
-  distToDest(V?: SimVehicle): number | null;
   egoStopTarget(V: SimVehicle, options?: { lights?: boolean }): StopTarget | null;
 }

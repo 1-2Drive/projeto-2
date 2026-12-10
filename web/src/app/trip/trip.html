@@ -1,8 +1,7 @@
 @if (show3d() && trip.network(); as network) {
   <app-trip-scene
-    [network]="network"
-    [traffic]="traffic()"
-    [routeEdges]="trip.state()?.route_edges ?? []"
+    [nodes]="routeNodes()"
+    [fraction]="fraction()"
     [incidents]="trip.state()?.incidents ?? []"
     [car]="car()"
   />
@@ -113,12 +112,7 @@
           <button type="button" [attr.aria-pressed]="driveView() === '3d'" (click)="driveView.set('3d')">3D drive</button>
           <button type="button" [attr.aria-pressed]="driveView() === 'map'" (click)="driveView.set('map')">Map</button>
         </div>
-        <div class="speeds layers" role="group" aria-label="Road colour layer">
-          @for (l of layers; track l.id) {
-            <button type="button" [attr.aria-pressed]="layer() === l.id" (click)="layer.set(l.id)">{{ l.label }}</button>
-          }
-        </div>
-        <div class="legend">Roads: {{ layer() === 'predicted' ? 'predicted +15 min' : 'observed now' }} <i class="free"></i>free <i class="slow"></i>slow <i class="jam"></i>jam</div>
+        <div class="legend">Roads, as measured now: <i class="free"></i>free <i class="slow"></i>slow <i class="jam"></i>jam</div>
       </section>
 
       @if (s.insight; as insight) {

@@ -2,6 +2,9 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 
 import { serverUrl } from '../sandbox/sandbox.service';
 import {
+  Building,
+  SideRoad,
+  StreetPath,
   RoadNetwork,
   RerouteOffer,
   TRIP_POLL_MS,
@@ -174,6 +177,16 @@ export class TripService {
     const detail = err instanceof Error ? err.message : String(err);
     this.error.set(`Cannot reach the trip server at ${this.base} (${detail}).`);
     this.retryAction = retry;
+  }
+
+  /** The real street path (OpenStreetMap, via the backend) of a route given by its sensor nodes. */
+  streets(nodes: string[]): Promise<StreetPath> {
+    return this.request<StreetPath>('POST', '/route/streets', { nodes });
+  }
+
+  /** Building footprints along one ~1.5 km stretch of that route. */
+  buildings(nodes: string[], chunk: number): Promise<{ buildings: Building[]; roads: SideRoad[] }> {
+    return this.request<{ buildings: Building[]; roads: SideRoad[] }>('POST', '/route/buildings', { nodes, chunk });
   }
 
   private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {

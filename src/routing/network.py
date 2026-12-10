@@ -76,6 +76,7 @@ class Network:
     nodes: Dict[str, Node] = field(default_factory=dict)
     edges: Dict[str, Edge] = field(default_factory=dict)
     out: Dict[str, List[Tuple[str, str]]] = field(default_factory=dict)  # node -> [(edge id, neighbour)]
+    origin: Optional[Tuple[float, float]] = None  # (lat, lon) of the km plane's origin, for real-world look-ups
 
     def edge_between(self, a: str, b: str) -> Edge:
         for eid, nb in self.out[a]:
@@ -131,7 +132,7 @@ def build_real_network(sensor_ids: Sequence[str], lat: np.ndarray, lon: np.ndarr
         return min(place_xy, key=lambda p: math.hypot(p[1] - px, p[2] - py))[0]
 
     tertiles = np.quantile(free_flow_kmh[keep], [1 / 3, 2 / 3])
-    net, col = Network(), {}
+    net, col = Network(origin=(lat0, lon0)), {}
     for i in np.flatnonzero(keep):
         nid = str(sensor_ids[i])
         net.nodes[nid] = Node(nid, city_of.get(int(i), f"Sensor {nid}"), float(x[i]), float(y[i]), "city" if int(i) in city_of else "junction")

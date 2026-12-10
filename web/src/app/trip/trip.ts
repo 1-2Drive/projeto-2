@@ -5,7 +5,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, comput
 import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
 import { MapFocus, RouteOverlay, TripMap } from './trip-map';
 import { TripScene } from './trip-scene';
-import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficLayer, TrafficStatus } from './trip.model';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 
@@ -55,7 +55,18 @@ export class Trip {
 
   /** While driving: the 3D scene (the ego decided by the ML + A*) or the full 2D map. A reroute offer always uses the map. */
   protected readonly driveView = signal<'3d' | 'map'>('3d');
-  protected readonly show3d = computed(() => this.active() && this.trip.status() === 'driving' && this.driveView() === '3d');
+  /**
+   * The route the 3D street is built for: sensor nodes and its length when the drive (or a reroute) began.
+   * The backend's route_edges only hold what is still ahead, so the base is kept until the route changes.
+   */
+  private readonly base = signal<{ id: string; edges: Set<string>; nodes: string[]; km: number } | null>(null);
+  protected readonly routeNodes = computed(() => this.base()?.nodes ?? []);
+  protected readonly fraction = computed(() => {
+    const state = this.trip.state();
+    const base = this.base();
+    return state && base && base.km > 0 ? Math.min(Math.max(1 - state.remaining_km / base.km, 0), 1) : 0;
+  });
+  protected readonly show3d = computed(() => this.active() && ['driving', 'offer'].includes(this.trip.status()) && this.driveView() === '3d');
   protected readonly seeThrough = computed(() => !this.active() || this.show3d());
 
   /** Incidents on the rest of the route, nearest first, with the distance to them (km). */
@@ -77,18 +88,11 @@ export class Trip {
 
   protected readonly plannedMin = computed(() => this.trip.selectedRoute()?.eta_min ?? null);
 
-  protected readonly layers: { id: TrafficLayer; label: string }[] = [
-    { id: 'predicted', label: 'Predicted +15 min' },
-    { id: 'observed', label: 'Observed now' },
-  ];
-  protected readonly layer = signal<TrafficLayer>('predicted');
-
-  /** Edges coloured by the selected layer. */
+  /** Edges coloured by the speed the sensors measure now. */
   protected readonly traffic = computed<EdgeTraffic[] | null>(() => {
     const edges = this.trip.state()?.edges;
     if (!edges) return null;
-    const layer = this.layer();
-    return edges.map((e) => ({ ...e, status: layerStatus(layer === 'predicted' ? e.predicted_kmh : e.speed_kmh, e.free_kmh) }));
+    return edges.map((e) => ({ ...e, status: layerStatus(e.speed_kmh, e.free_kmh) }));
   });
 
   protected readonly overlays = computed<RouteOverlay[]>(() => {
@@ -183,6 +187,21 @@ export class Trip {
     effect(() => {
       if (this.trip.status() === 'driving') untracked(() => (this.introUntil ||= performance.now() + INTRO_MS));
       else untracked(() => (this.introUntil = 0));
+    });
+
+    effect(() => {
+      const state = this.trip.state();
+      const status = this.trip.status();
+      untracked(() => {
+        if (!state || !['driving', 'offer'].includes(status)) {
+          if (status === 'idle' || status === 'planned') this.base.set(null);
+          return;
+        }
+        const base = this.base();
+        const edges = state.route_edges;
+        if (!edges.length || (base && base.id === state.route_id && edges.every((id) => base.edges.has(id)))) return;
+        this.base.set({ id: state.route_id, edges: new Set(edges), nodes: [edges[0].split('>')[0], ...edges.map((id) => id.split('>')[1])], km: state.remaining_km });
+      });
     });
 
     if (typeof requestAnimationFrame === 'undefined') return;

@@ -12,7 +12,6 @@ import { FeedbackService } from './services/feedback.service';
 import { PlaybackService } from './services/playback.service';
 import { ViewStateService } from './services/view-state.service';
 import { Trip } from './trip/trip';
-import { TripService } from './trip/trip.service';
 
 /** Full-screen city sandbox (3D) with a minimal HUD, or the trip planner on top of it. The sandbox starts at once. */
 @Component({
@@ -27,16 +26,13 @@ export class App {
   protected readonly feedback = inject(FeedbackService);
   protected readonly view = inject(ViewStateService);
   private readonly playback = inject(PlaybackService);
-  private readonly tripService = inject(TripService);
 
   constructor() {
     inject(SandboxService).start();
-    // The sandbox waits behind the trip planner (and a reroute offer) and resumes where it was; while a trip
-    // is being driven it runs, because its ego is the one driving the route.
+    // The sandbox waits behind the trip screen and resumes where it was.
     let pausedByTrip = false;
     effect(() => {
-      const status = this.tripService.status();
-      const trip = (this.view.screen() === 'trip' && status !== 'driving') || status === 'offer';
+      const trip = this.view.screen() === 'trip';
       if (trip && this.playback.playing()) {
         this.playback.pause();
         pausedByTrip = true;

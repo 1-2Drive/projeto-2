@@ -87,8 +87,7 @@ describe('App', () => {
 
     switchButtons[0].click();
     await fixture.whenStable();
-    expect(el.querySelector('app-trip .panel, app-trip .main-map')).toBeNull();
-    expect(el.querySelector('app-toolbar')).toBeTruthy();
+    expect(el.querySelector('app-trip')).toBeNull();
     expect(playback.playing()).toBe(true);
   });
 

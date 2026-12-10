@@ -8,16 +8,32 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .real_traffic import RealTraffic
+from .streets import Streets
 from .traffic_sim import TripManager
 
 
 def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
     trips = TripManager(traffic)
     network_json = trips.net.to_json()
+    streets = Streets(trips.net)
 
     @app.get("/route/network")
     def network() -> JSONResponse:
         return JSONResponse(network_json)
+
+    @app.post("/route/streets")
+    def street_path(request: Request, body: Dict[str, Any] = Body(...)) -> JSONResponse:
+        try:
+            return JSONResponse(streets.road([str(n) for n in body["nodes"]]))
+        except Exception as err:  # public OSM services can be down or slow
+            return bad_request(request, err)
+
+    @app.post("/route/buildings")
+    def street_buildings(request: Request, body: Dict[str, Any] = Body(...)) -> JSONResponse:
+        try:
+            return JSONResponse(streets.buildings([str(n) for n in body["nodes"]], int(body["chunk"])))
+        except Exception as err:
+            return bad_request(request, err)
 
     @app.get("/route/metrics")
     def metrics() -> JSONResponse:

@@ -54,6 +54,13 @@ class LiveTraffic:
         self.idx = idx
         self.observed_s = self.ds.X[idx]
         lag = int(15 * 60 // STEP_S)
+        if self.err_n == 0 and not self.pending:
+            # Back-test the hour before the trip starts, so the live check is meaningful from the first second.
+            for p in range(idx - lag - 11, idx - lag + 1):
+                old = self.rt.forecaster.predict(self.ds, p)[15]
+                self.err_n += 1
+                self.err_model += float(np.mean(np.abs(old - self.ds.X[p + lag])))
+                self.err_base += float(np.mean(np.abs(self.ds.X[p] - self.ds.X[p + lag])))
         if idx - lag in self.pending:  # score the forecast made 15 min ago against what the sensors now read
             old = self.pending.pop(idx - lag)
             self.err_n += 1
