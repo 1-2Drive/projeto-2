@@ -13,6 +13,7 @@ Dataset: [Waymo Open Motion Dataset](https://waymo.com/open/) (uso não comercia
 | Modelos ML | `src/models` | HistGB/RF de trajetória (ultraleves, CPU), classificador de manobra, intervalos conformais |
 | Planeador | `src/planning` | `SpeedPlanner` (A* espaço-tempo), A* 2D Frenet, avaliação em malha fechada |
 | Servidor | `scripts/serve_sandbox.py`, `src/sandbox` | FastAPI: treina os modelos no arranque e responde a `POST /decide` |
+| Trip (Waze) | `src/routing`, `web/src/app/trip` | Repete o METR-LA real (207 sensores de Los Angeles): HistGB prevê a velocidade a +15 min, A* com penalização gera rotas alternativas e propõe desvios; cartão "Model & planner" na UI. Sem dados sintéticos (`docs/real_traffic_dataset.md`). Limites: LA 2012, arestas em linha reta, ofertas de desvio raras |
 | UI 3D | `web/` | Angular + Three.js; o ego conduz com as decisões do servidor |
 | Artigo | `artigo_final/`, `docs/` | Relatório e documentação |
 

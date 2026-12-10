@@ -9,7 +9,7 @@ Este painel apresenta a estrutura, contratos de dados, estatísticas e amostras 
 | `data/processed/train.csv` | **8,767** | 292 | 7.3 MB | Afinação por cenário e treino dos modelos |
 | `data/processed/val.csv` | **2,467** | 73 | 2.0 MB | Treino final e validação cruzada, em conjunto com o treino |
 | `data/processed/test.csv` | **3,610** | 122 | 3.0 MB | Avaliação cega e métricas finais |
-| `data/processed/predict_to_plan_samples.csv` | **6,142** | 178 | 4.5 MB | Dataset total consolidado |
+| `data/processed/predict_to_plan_samples.csv` | **14,844** | 487 | 4.5 MB | Dataset total consolidado |
 
 O comando `python scripts/run_predict_to_plan.py` usa as três partições fixas e verifica que os IDs de cenário são exclusivos de cada uma. A afinação corre em `train.csv`, o treino final usa `train.csv` e `val.csv`, e a avaliação final usa `test.csv`. As partições derivam de `predict_to_plan_samples.csv` (14 844 amostras, 487 cenas) com `python scripts/make_splits.py` (teste 25 % das cenas, semente 42; validação 20 % do resto), pelo que somam exatamente o ficheiro de amostras. Para avaliar outras partições já preparadas, usar `--splits-dir CAMINHO`.
 
