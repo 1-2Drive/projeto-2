@@ -5,7 +5,7 @@ import {
   RoadNetwork,
   RerouteOffer,
   TRIP_POLL_MS,
-  TRIP_SPEEDS,
+  TRIP_STEP_SECONDS,
   TrafficMetrics,
   TripPlan,
   TripRoute,
@@ -30,12 +30,10 @@ export class TripService {
   readonly offer = signal<RerouteOffer | null>(null);
   /** Message of the last failed request (backend offline, ...); `retry()` repeats it. */
   readonly error = signal<string | null>(null);
-  readonly speedIndex = signal(0);
   /** Wall clock of the replayed data ("Tue 18:25"). */
   readonly clock = signal<string | null>(null);
 
   readonly selectedRoute = computed(() => this.routes().find((r) => r.id === this.selectedId()) ?? null);
-  readonly simSeconds = computed(() => TRIP_SPEEDS[this.speedIndex()].seconds);
 
   private readonly base = serverUrl();
   private tripId: string | null = null;
@@ -99,10 +97,6 @@ export class TripService {
     this.startPolling();
   }
 
-  setSpeed(index: number): void {
-    if (index >= 0 && index < TRIP_SPEEDS.length) this.speedIndex.set(index);
-  }
-
   async answerOffer(accept: boolean): Promise<void> {
     const offer = this.offer();
     if (!offer || !this.tripId) return;
@@ -140,7 +134,7 @@ export class TripService {
     if (this.status() !== 'driving' || !this.tripId || this.inFlight) return;
     this.inFlight = true;
     try {
-      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: this.simSeconds() });
+      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: TRIP_STEP_SECONDS });
       if (this.status() === 'driving') this.apply(state);
     } catch (err) {
       this.stopPolling();

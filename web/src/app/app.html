@@ -3,9 +3,9 @@
 <app-mode-switch />
 <app-credits />
 
-@if (view.screen() === 'trip') {
-  <app-trip />
-} @else {
+<app-trip [active]="view.screen() === 'trip'" />
+
+@if (view.screen() !== 'trip') {
   <div class="right-col">
     <app-hud />
     <app-planning-panel />

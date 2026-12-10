@@ -1,9 +1,11 @@
 import { DecimalPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, computed, effect, inject, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, computed, effect, inject, input, signal, untracked } from '@angular/core';
+
 
 import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
 import { MapFocus, RouteOverlay, TripMap } from './trip-map';
-import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TRIP_SPEEDS, TrafficLayer, TrafficStatus } from './trip.model';
+import { TripScene } from './trip-scene';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficLayer, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 
@@ -18,6 +20,8 @@ const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', ro
 /** The camera is settled when it is this close to its target (km, and zoom ratio). */
 const SETTLED_KM = 1e-3;
 const SETTLED_RATIO = 1e-3;
+const INTRO_MS = 4000;
+/** The ego's next waypoint is this fraction of the route ahead of the trip's progress. */
 
 function layerStatus(kmh: number, free: number): TrafficStatus {
   const ratio = free > 0 ? kmh / free : 1;
@@ -28,13 +32,15 @@ function layerStatus(kmh: number, free: number): TrafficStatus {
 @Component({
   selector: 'app-trip',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, TripMap, TripInsights],
+  imports: [DecimalPipe, TripMap, TripScene, TripInsights],
   templateUrl: './trip.html',
   styleUrl: './trip.scss',
+  host: { '[class.see-through]': 'seeThrough()' },
 })
 export class Trip {
   protected readonly trip = inject(TripService);
-  protected readonly speeds = TRIP_SPEEDS;
+  /** False on the City screen, where only the minimap of a trip in progress stays. */
+  readonly active = input(true);
 
   private readonly originPick = signal<string | null>(null);
   private readonly destinationPick = signal<string | null>(null);
@@ -46,6 +52,28 @@ export class Trip {
 
   protected readonly planning = computed(() => ['idle', 'planning', 'planned'].includes(this.trip.status()));
   protected readonly driving = computed(() => ['driving', 'offer', 'arrived'].includes(this.trip.status()));
+
+  /** While driving: the 3D scene (the ego decided by the ML + A*) or the full 2D map. A reroute offer always uses the map. */
+  protected readonly driveView = signal<'3d' | 'map'>('3d');
+  protected readonly show3d = computed(() => this.active() && this.trip.status() === 'driving' && this.driveView() === '3d');
+  protected readonly seeThrough = computed(() => !this.active() || this.show3d());
+
+  /** Incidents on the rest of the route, nearest first, with the distance to them (km). */
+  protected readonly ahead = computed(() => {
+    const state = this.trip.state();
+    const edges = this.trip.network()?.edges;
+    if (!state || !edges) return [];
+    const length = new Map(edges.map((e) => [e.id, e.length_km]));
+    const name = new Map(edges.map((e) => [e.id, e.name]));
+    const from = Math.max(state.route_edges.indexOf(state.car.edge), 0);
+    const out: { id: string; kind: IncidentKind; name: string; km: number }[] = [];
+    let km = 0;
+    for (const id of state.route_edges.slice(from)) {
+      for (const i of state.incidents.filter((x) => x.edge === id)) out.push({ id: i.id, kind: i.kind, name: name.get(id) ?? id, km });
+      km += length.get(id) ?? 0;
+    }
+    return out.slice(0, 3);
+  });
 
   protected readonly plannedMin = computed(() => this.trip.selectedRoute()?.eta_min ?? null);
 
@@ -118,6 +146,7 @@ export class Trip {
   protected readonly offerIncidentLabel = computed(() => INCIDENT_LABELS[this.offerIncident()[0]?.kind ?? 'accident']);
 
   protected readonly routeColors = ROUTE_COLORS;
+  protected readonly incidentLabels = INCIDENT_LABELS;
 
   /** Camera (eased every frame) and car (interpolated between the 1 s polls). */
   protected readonly camera = signal<MapFocus | null>(null);
@@ -130,6 +159,7 @@ export class Trip {
   }
   private readonly viewWidth = signal(typeof innerWidth === 'undefined' ? 1200 : innerWidth);
 
+  private introUntil = 0;
   private segment: { from: CarState; to: CarState; t0: number } | null = null;
   private raf = 0;
   private last = 0;
@@ -147,6 +177,12 @@ export class Trip {
         }
         this.segment = { from: this.car() ?? state.car, to: state.car, t0: performance.now() };
       });
+    });
+
+    // The first seconds of a trip show the whole route with the car on it, then the camera closes in.
+    effect(() => {
+      if (this.trip.status() === 'driving') untracked(() => (this.introUntil ||= performance.now() + INTRO_MS));
+      else untracked(() => (this.introUntil = 0));
     });
 
     if (typeof requestAnimationFrame === 'undefined') return;
@@ -185,6 +221,7 @@ export class Trip {
     switch (this.trip.status()) {
       case 'driving': {
         const car = this.car();
+        if (performance.now() < this.introUntil) return overviewFocus(network, this.trip.state()?.route_edges, this.viewport());
         return car ? { x: car.x, y: car.y, radiusKm: FOLLOW_KM } : null;
       }
       case 'offer':

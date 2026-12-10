@@ -62,7 +62,7 @@ describe('TripService', () => {
 
   const steps = () => calls.filter((c) => c.path === '/route/t1/step');
 
-  it('polls /step every second with the seconds of the chosen speed', async () => {
+  it('polls /step every second one simulated second per second (real time)', async () => {
     const trip = TestBed.inject(TripService);
     await trip.plan('a', 'b', null);
     expect(trip.status()).toBe('planned');
@@ -71,10 +71,7 @@ describe('TripService', () => {
     trip.start();
     await vi.advanceTimersByTimeAsync(2000);
     expect(trip.clock()).toBe('Tue 18:25');
-    expect(steps().map((c) => c.body)).toEqual([{ seconds: 30 }, { seconds: 30 }]);
-    trip.setSpeed(2);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(steps()[2].body).toEqual({ seconds: 600 });
+    expect(steps().map((c) => c.body)).toEqual([{ seconds: 1 }, { seconds: 1 }]);
   });
 
   it('pauses the polling on an offer and resumes it after the answer', async () => {

@@ -85,6 +85,9 @@ export class SandboxService {
    */
   readonly simRate = signal<number | null>(null);
 
+  /** The ego's errand: where it is going (the trip's position mapped into the city) and how far is left (m). */
+  readonly nav = signal<{ status: string; distM: number | null } | null>(null);
+
   private world: World | null = null;
   private pilot: Autopilot | null = null;
   private scenario: Scenario | null = null;
@@ -135,6 +138,29 @@ export class SandboxService {
     this.rafId = requestAnimationFrame(this.frame);
   }
 
+  /** Extent of the city's roads (m), for mapping the trip's coordinates into it. */
+  cityBounds(): { minX: number; maxX: number; minY: number; maxY: number } | null {
+    const inters = this.world?.city.inters;
+    if (!inters?.length) return null;
+    const xs = inters.map((i) => i.x);
+    const ys = inters.map((i) => i.y);
+    return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  }
+
+  /** Sends the ego to the road point nearest to (x, y); the A* route over the lanes and the ML+A* speed plan do the rest. */
+  navigateTo(x: number, y: number): boolean {
+    const world = this.world;
+    if (!world) return false;
+    const res = world.setDestination(x, y);
+    if (res.ok && world.status === 'preview') world.go();
+    return res.ok;
+  }
+
+  cancelNavigation(): void {
+    this.world?.cancel();
+    this.nav.set(null);
+  }
+
   stop(): void {
     cancelAnimationFrame(this.rafId);
     this.rafId = 0;
@@ -148,6 +174,7 @@ export class SandboxService {
       this.playback.pause();
     }
     this.decision.set(null);
+    this.nav.set(null);
     this.summary.set(null);
     this.planAge.set(null);
     this.simRate.set(null);
@@ -262,6 +289,7 @@ export class SandboxService {
     if (this.summaryClock > 0.5) {
       this.summaryClock = 0;
       this.summary.set(pilot.summary());
+      this.nav.set(world.dest ? { status: world.status, distM: world.distToDest() } : null);
       this.planAge.set(pilot.plan ? Math.max(0, world.t - pilot.plan.t0) : null);
       this.simRate.set(this.rateReal > 0 ? this.rateSim / this.rateReal : null);
       this.rateSim = 0;

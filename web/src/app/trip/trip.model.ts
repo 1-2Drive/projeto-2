@@ -151,11 +151,7 @@ export type TrafficLayer = 'predicted' | 'observed';
 export const SLOW_RATIO = 0.7;
 export const JAM_RATIO = 0.4;
 
-/** Speed selector of the trip: simulated seconds that pass in each 1 s tick. */
-export const TRIP_SPEEDS = [
-  { label: '1×', seconds: 30 },
-  { label: '5×', seconds: 150 },
-  { label: '20×', seconds: 600 },
-] as const;
+/** The replay runs in real time: every 1 s poll advances the traffic data and the car by one second. */
+export const TRIP_STEP_SECONDS = 1;
 
 export const TRIP_POLL_MS = 1000;
