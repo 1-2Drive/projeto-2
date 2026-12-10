@@ -8,6 +8,7 @@ import { TripScene } from './trip-scene';
 import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, OFFER_TTL_S, Replan, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
+import type { WaymoStatus } from './scene-waymo';
 
 const ROUTE_COLORS: Record<RouteLabel, string> = { fastest: '#ff3d81', balanced: '#ffb02e', relaxed: '#a66bff' };
 const DRIVE_COLOR = '#ff3d81';
@@ -160,6 +161,8 @@ export class Trip {
   protected readonly incidentLabels = INCIDENT_LABELS;
   /** Name of the real street under the car, from the 3D scene. */
   protected readonly streetName = signal<string | null>(null);
+  /** What the Waymo decision models do with the ego in the 3D view. */
+  protected readonly waymo = signal<WaymoStatus | null>(null);
   /** Car eased between the 1 s polls (for the 3D scene). */
   protected readonly car = signal<CarState | null>(null);
 

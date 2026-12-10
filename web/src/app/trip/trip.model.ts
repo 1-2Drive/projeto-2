@@ -184,10 +184,8 @@ export type TrafficLayer = 'predicted' | 'observed';
 export const SLOW_RATIO = 0.7;
 export const JAM_RATIO = 0.4;
 
-/** The replay runs 5x faster than real time: every 1 s poll advances the data and the car by 5 s (backend REPLAY_STEP_S). */
-export const TRIP_STEP_SECONDS = 5;
-/** Real time while a reroute offer waits for an answer. */
-export const OFFER_STEP_SECONDS = 1;
+/** The trip runs in real time: every 1 s poll advances the data and the car by 1 s (backend REPLAY_STEP_S). */
+export const TRIP_STEP_SECONDS = 1;
 /** An unanswered offer keeps the current route after this many seconds (backend OFFER_TIMEOUT_S). */
 export const OFFER_TTL_S = 20;
 

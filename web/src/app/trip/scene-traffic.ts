@@ -62,6 +62,8 @@ export interface Ego {
   v: number;
   lane: number;
   len: number;
+  /** Speed the cars just ahead of the ego keep at least (the road's measured pace); its own speed otherwise. */
+  pace?: number;
 }
 
 export interface TrafficEnv {
@@ -166,7 +168,7 @@ export class TrafficSim {
     const ego = env.ego;
     if (ego && (c.lane === ego.lane || c.from === ego.lane) && dir === this.lanes[ego.lane].dir) {
       const gap = (c.s - ego.s) * dir - (c.len + ego.len) / 2;
-      if (gap > -1 && gap < 60) v0 = Math.max(v0, ego.v * 1.08 + 0.5);
+      if (gap > -1 && gap < 60) v0 = Math.max(v0, (ego.pace ?? ego.v) * 1.08 + 0.5);
     }
     return v0;
   }

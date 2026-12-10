@@ -1,3 +1,4 @@
+import type { Decision, Observation } from './scene-waymo';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 
 import { serverUrl } from '../sandbox/sandbox.service';
@@ -8,7 +9,6 @@ import {
   RoadNetwork,
   RerouteOffer,
   TRIP_POLL_MS,
-  OFFER_STEP_SECONDS,
   TRIP_STEP_SECONDS,
   TrafficMetrics,
   TripPlan,
@@ -138,9 +138,7 @@ export class TripService {
     if ((this.status() !== 'driving' && this.status() !== 'offer') || !this.tripId || this.inFlight) return;
     this.inFlight = true;
     try {
-      // While a reroute offer is open the replay slows to real time, so the driver has its full timeout to answer.
-      const seconds = this.offer() ? OFFER_STEP_SECONDS : TRIP_STEP_SECONDS;
-      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds });
+      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: TRIP_STEP_SECONDS });
       if (this.status() === 'driving' || this.status() === 'offer') this.apply(state);
     } catch (err) {
       this.stopPolling();
@@ -187,6 +185,11 @@ export class TripService {
   /** Building footprints along one ~1.5 km stretch of that route. */
   buildings(nodes: string[], chunk: number): Promise<{ buildings: Building[]; roads: SideRoad[] }> {
     return this.request<{ buildings: Building[]; roads: SideRoad[] }>('POST', '/route/buildings', { nodes, chunk });
+  }
+
+  /** Decision of the Waymo-trained models (closed-loop speed plan over their trajectory predictions), as in City. */
+  decide(obs: Observation): Promise<Decision> {
+    return this.request<Decision>('POST', '/decide', obs);
   }
 
   private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {

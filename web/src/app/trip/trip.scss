@@ -508,3 +508,15 @@ button {
     opacity: 0;
   }
 }
+
+.hud .waymo {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #9fe7c3;
+  &.brake {
+    color: #ffb27a;
+  }
+  &.off {
+    color: rgba(255, 255, 255, 0.5);
+  }
+}

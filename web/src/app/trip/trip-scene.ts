@@ -26,7 +26,8 @@ import {
   warningTriangle,
 } from './scene-props';
 import { CORRIDOR, Corridor, EGO_LANE, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath } from './scene-road';
-import { LC_TIME, TrafficEnv, TrafficSim } from './scene-traffic';
+import { LC_TIME, TrafficCar, TrafficEnv, TrafficSim } from './scene-traffic';
+import { AGENT_RANGE_M, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
 import { BUILDING_CHUNK_M, CarState, Incident, StreetPath } from './trip.model';
 import { TripService } from './trip.service';
 
@@ -56,6 +57,12 @@ const CAR_YAW_RATE = 12;
 const ZOOM_RATE = 1.5;
 const TREE_KINDS = 3;
 const MAX_SIM_DT = 0.2;
+/** Seconds between two decisions of the Waymo models, a plan's useful life, and the ego/replay gap that re-syncs it. */
+const DECIDE_EVERY_S = 0.3;
+const PLAN_TTL_S = 1.5;
+const RESYNC_M = 120;
+const EGO_WIDTH = 2.0;
+const KIND_WIDTH = [1.85, 2.0, 2.5];
 
 const angleTo = (a: number, b: number) => a + ((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -138,6 +145,8 @@ export class TripScene {
   readonly zoomOut = input(false);
   /** Name of the real street under the car (OpenStreetMap). */
   readonly street = output<string>();
+  /** What the Waymo decision models are doing with the ego (null while they have not answered). */
+  readonly waymo = output<WaymoStatus | null>();
 
   protected readonly ready = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -439,6 +448,7 @@ export class TripScene {
           const at = progress() ?? 0;
           clock.reset(st?.t_s ?? 0, at);
           sim.reset();
+          egoS = -1;
           // Only the first street of the trip gets the overview intro; a reroute continues the drive seamlessly.
           if (!placed) started = performance.now();
           placed = true;
@@ -550,6 +560,15 @@ export class TripScene {
       }
     };
 
+    /** Lateral offset of a car (m right of the path), easing across a lane change, and its yaw offset. */
+    const laneOf = (c: TrafficCar): { lat: number; yawOff: number } => {
+      const ln = LANES[c.lane];
+      if (c.change >= 1) return { lat: ln.off, yawOff: 0 };
+      const from = LANES[c.from].off;
+      const latRate = ((ln.off - from) * 6 * c.change * (1 - c.change)) / LC_TIME;
+      return { lat: from + (ln.off - from) * smooth(c.change), yawOff: Math.max(Math.min(Math.atan(latRate / Math.max(c.v, 2)), 0.25), -0.25) };
+    };
+
     const drawTraffic = (flash: boolean) => {
       for (const f of fleets) f.n = 0;
       const p = tmp;
@@ -557,14 +576,7 @@ export class TripScene {
         const f = fleets[Math.min(c.kind, 2)];
         if (f.n >= f.max) continue;
         const ln = LANES[c.lane];
-        let lat = ln.off;
-        let yawOff = 0;
-        if (c.change < 1) {
-          const from = LANES[c.from].off;
-          lat = from + (ln.off - from) * smooth(c.change);
-          const latRate = ((ln.off - from) * 6 * c.change * (1 - c.change)) / LC_TIME;
-          yawOff = Math.max(Math.min(Math.atan(latRate / Math.max(c.v, 2)), 0.25), -0.25);
-        }
+        const { lat, yawOff } = laneOf(c);
         const h = pointAt(P!, Math.min(Math.max(c.s, 0), P!.length), lat, p);
         p.y = Y.road;
         q.setFromAxisAngle(up, ln.dir > 0 ? h - yawOff : h + Math.PI + yawOff);
@@ -584,6 +596,69 @@ export class TripScene {
           if (m.instanceColor) m.instanceColor.needsUpdate = true;
         }
       }
+    };
+
+    // ------------------------------------------------------------------ Waymo driving
+    // The ego's own position along the street: it follows the speed plan of the Waymo models (/decide, as in City),
+    // whose speed to hold is the measured road speed plus what keeps it with the real replay's position.
+    const hist = new Histories();
+    const sizes = new Map<number, { len: number; width: number }>();
+    const wp = new THREE.Vector3();
+    let egoS = -1;
+    let egoV = 0;
+    let sampleT = 0;
+    let decideT = 0;
+    let inFlight = 0;
+    let gen = 0;
+    let plan: DecisionPlanPoint[] = [];
+    let planAt = -1e9;
+    let offlineUntil = 0;
+    const pose = (dist: number, lat: number, v: number, back: boolean): Pose => {
+      const h = pointAt(P!, Math.min(Math.max(dist, 0), P!.length), lat, wp) + (back ? Math.PI : 0);
+      return [wp.x, -wp.z, v * Math.cos(h), v * Math.sin(h), h];
+    };
+    const sample = () => {
+      const cars = new Map<number, Pose>();
+      for (const c of sim.cars) {
+        if (LANES[c.lane].dir < 0 || Math.abs(c.s - egoS) > AGENT_RANGE_M) continue;
+        cars.set(c.id, pose(c.s, laneOf(c).lat, c.v, false));
+        sizes.set(c.id, { len: c.len, width: KIND_WIDTH[Math.min(c.kind, 2)] });
+      }
+      hist.push(pose(egoS, EGO_LAT, egoV, false), cars);
+    };
+    const decide = (now: number, hold: number, roadV: number) => {
+      const ahead = Math.max(90, egoV * 5 + 40);
+      const lane: [number, number][] = [];
+      for (let d = 0; d <= ahead; d += 2) {
+        pointAt(P!, Math.min(egoS + d, P!.length), EGO_LAT, wp);
+        lane.push([wp.x, -wp.z]);
+      }
+      const obs = observation(hist, sizes, { len: EGO_LENGTH, width: EGO_WIDTH }, lane, hold);
+      const mine = gen;
+      inFlight = now;
+      this.service
+        .decide(obs)
+        .then((d) => {
+          inFlight = 0;
+          if (mine !== gen || disposed) return;
+          plan = d.plan;
+          planAt = now;
+          const v = planSpeed(plan, 0) ?? egoV;
+          this.waymo.emit({
+            planKmh: Math.round(Math.max(...plan.map((p) => p.v).slice(0, 11)) * 3.6),
+            roadKmh: Math.round(roadV * 3.6),
+            mlAgents: d.ml_agents,
+            minDistance: d.min_distance,
+            braking: plan.length > 1 && plan[Math.min(10, plan.length - 1)].v < v - 0.5,
+            ms: Math.round(Object.values(d.timing_ms).reduce((a, b) => a + b, 0)),
+          });
+        })
+        .catch(() => {
+          inFlight = 0;
+          offlineUntil = now + 3000;
+          plan = [];
+          this.waymo.emit(null);
+        });
     };
 
     // ------------------------------------------------------------------ frame loop
@@ -629,7 +704,32 @@ export class TripScene {
           }
         }
         const tripDt = Math.min(clock.update(dt), 0.6);
-        const s = Math.min(Math.max(clock.s, 0), P.length);
+        const replayS = Math.min(Math.max(clock.s, 0), P.length);
+        if (egoS < 0 || Math.abs(egoS - replayS) > RESYNC_M) {
+          egoS = replayS;
+          egoV = clock.tripSpeed;
+          hist.clear();
+          plan = [];
+          gen++;
+        }
+        const road = speedAt(egoS);
+        const hold = speedToHold(road.v, road.free, replayS, egoS);
+        const age = (now - planAt) / 1000;
+        const target = age < PLAN_TTL_S ? (planSpeed(plan, age) ?? hold) : hold;
+        egoV = Math.max(egoV + Math.min(Math.max(target - egoV, -8 * tripDt), 4 * tripDt), 0);
+        egoS = Math.min(egoS + egoV * tripDt, P.length);
+        const s = egoS;
+        sampleT += tripDt;
+        if (sampleT >= SAMPLE_S) {
+          sampleT = Math.min(sampleT - SAMPLE_S, SAMPLE_S);
+          sample();
+        }
+        decideT += tripDt;
+        if (inFlight && now - inFlight > 4000) inFlight = 0;
+        if (decideT >= DECIDE_EVERY_S && !inFlight && now > offlineUntil && hist.ready() && tripDt > 0) {
+          decideT = 0;
+          decide(now, hold, road.v);
+        }
         placeIncidents();
         emitStreet(s);
         const c = Math.floor(s / BUILDING_CHUNK_M);
@@ -640,7 +740,7 @@ export class TripScene {
         buildChunks();
 
         // Traffic in trip time (the replay may run faster than real time), sub-stepped for stability.
-        env.ego = { s, v: clock.tripSpeed, lane: EGO_LANE, len: EGO_LENGTH };
+        env.ego = { s, v: egoV, lane: EGO_LANE, len: EGO_LENGTH, pace: hold };
         env.lo = Math.max(s - WINDOW_BACK_M, 0);
         env.hi = Math.min(s + WINDOW_AHEAD_M, P.length);
         env.hazards = hazards;
@@ -658,7 +758,7 @@ export class TripScene {
         carYaw += (h - carYaw) * Math.min(CAR_YAW_RATE * dt, 1);
         carRoot.position.copy(p);
         carRoot.rotation.y = carYaw;
-        updateDrive(drive, curvatureAt(P, s), clock.v, dt, dt, 3.0);
+        updateDrive(drive, curvatureAt(P, s), egoV, dt, dt, 3.0);
         if (rig) poseRig(rig, drive);
         else poseLowPolyWheels(low, drive);
         followWithSun(sun, p);
@@ -667,7 +767,7 @@ export class TripScene {
         zoom += ((this.zoomOut() ? 1 : 0) - zoom) * Math.min(ZOOM_RATE * dt, 1);
         camYaw = angleTo(camYaw, carYaw);
         camYaw += (carYaw - camYaw) * Math.min(CAMERA_YAW_RATE * dt, 1);
-        const back = CHASE_BACK + Math.min(clock.v, 60) * 0.05 + zoom * 70;
+        const back = CHASE_BACK + Math.min(egoV, 60) * 0.05 + zoom * 70;
         chaseEye.set(p.x - Math.cos(camYaw) * back, CHASE_UP + zoom * 60, p.z + Math.sin(camYaw) * back);
         pointAt(P, Math.min(s + CHASE_AHEAD + zoom * 90, P.length), EGO_LAT * 0.5, ahead);
         ahead.y = 1.3;

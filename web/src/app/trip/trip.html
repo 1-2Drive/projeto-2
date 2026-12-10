@@ -6,6 +6,7 @@
     [car]="car()"
     [zoomOut]="miniBig()"
     (street)="streetName.set($event)"
+    (waymo)="waymo.set($event)"
   />
 } @else if (active() && trip.network(); as network) {
   @if (planning()) {
@@ -115,7 +116,16 @@
         }
         <div class="speed">{{ s.car.speed_kmh | number: '1.0-0' }}<small>km/h</small></div>
         <div class="eta"><b>{{ s.eta_min | number: '1.0-0' }} min</b> · {{ s.remaining_km | number: '1.1-1' }} km</div>
-        <div class="clock">{{ s.clock }} · real data · {{ trip.offer() ? '1×' : '5×' }} replay</div>
+        <div class="clock">{{ s.clock }} · real data · real time</div>
+        @if (driveView() === '3d') {
+          @if (waymo(); as w) {
+            <div class="waymo" [class.brake]="w.braking" title="The ego's speed and distance keeping come from the Waymo-trained models (/decide): HistGB trajectory predictions of the cars around + the closed-loop speed planner. The speed to hold is the measured road speed.">
+              Waymo models · {{ w.braking ? 'braking' : 'holding ' + w.planKmh + ' km/h' }} · {{ w.mlAgents }} cars predicted@if (w.minDistance !== null) { · nearest car {{ w.minDistance | number: '1.0-0' }} m}
+            </div>
+          } @else {
+            <div class="waymo off">Waymo models · waiting for the decision server</div>
+          }
+        }
         <div class="views" role="group" aria-label="View">
           <button type="button" [attr.aria-pressed]="driveView() === '3d'" (click)="driveView.set('3d')">3D</button>
           <button type="button" [attr.aria-pressed]="driveView() === 'map'" (click)="driveView.set('map')">Map</button>
