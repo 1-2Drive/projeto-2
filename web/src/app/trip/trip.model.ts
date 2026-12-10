@@ -1,0 +1,131 @@
+/** Trip-planner contract of the Python backend (/route/*). Coordinates are km on a local plane (x east, y north). */
+
+export type NodeKind = 'city' | 'junction';
+export type RoadKind = 'motorway' | 'primary' | 'secondary';
+export type TrafficStatus = 'free' | 'slow' | 'jam';
+export type RouteLabel = 'fastest' | 'balanced' | 'relaxed';
+export type IncidentKind = 'accident' | 'roadworks';
+
+export type KmPoint = [number, number];
+
+export interface RoadNode {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  kind: NodeKind;
+}
+
+export interface RoadEdge {
+  id: string;
+  a: string;
+  b: string;
+  name: string;
+  kind: RoadKind;
+  length_km: number;
+  speed_limit_kmh: number;
+  path: KmPoint[];
+}
+
+export interface Bounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface RoadNetwork {
+  nodes: RoadNode[];
+  edges: RoadEdge[];
+  coast: KmPoint[];
+  bounds: Bounds;
+}
+
+export interface TripRoute {
+  id: string;
+  label: RouteLabel;
+  nodes: string[];
+  edges: string[];
+  length_km: number;
+  eta_min: number;
+  on_time: boolean | null;
+}
+
+export interface TripPlan {
+  trip_id: string;
+  routes: TripRoute[];
+  selected: string;
+}
+
+export interface CarState {
+  x: number;
+  y: number;
+  edge: string;
+  heading_deg: number;
+  speed_kmh: number;
+}
+
+export interface EdgeTraffic {
+  id: string;
+  speed_kmh: number;
+  predicted_kmh: number;
+  free_kmh: number;
+  status: TrafficStatus;
+}
+
+export interface Incident {
+  id: string;
+  edge: string;
+  x: number;
+  y: number;
+  kind: IncidentKind;
+  minutes_active: number;
+}
+
+export interface RerouteOffer {
+  id: string;
+  saves_min: number;
+  reason: string;
+  incident_edge: string | null;
+  current_eta_min: number;
+  new_eta_min: number;
+  new_route: { id: string; nodes: string[]; edges: string[]; length_km: number; eta_min: number };
+}
+
+export interface TripSummary {
+  minutes: number;
+  accepted: number;
+  declined: number;
+}
+
+export interface TripState {
+  t_s: number;
+  arrived: boolean;
+  car: CarState;
+  route_id: string;
+  route_edges: string[];
+  remaining_km: number;
+  eta_min: number;
+  edges: EdgeTraffic[];
+  incidents: Incident[];
+  offer: RerouteOffer | null;
+  summary: TripSummary | null;
+}
+
+export interface TrafficMetrics {
+  model: string;
+  samples: number;
+  mae_kmh: number;
+  baseline_mae_kmh: number;
+  r2: number;
+  improvement_pct: number;
+}
+
+/** Speed selector of the trip: simulated seconds that pass in each 1 s tick. */
+export const TRIP_SPEEDS = [
+  { label: '1×', seconds: 30 },
+  { label: '5×', seconds: 150 },
+  { label: '20×', seconds: 600 },
+] as const;
+
+export const TRIP_POLL_MS = 1000;
