@@ -1,11 +1,9 @@
 \section{Resultados}
 \label{sec:resultados}
 
-Os valores de previsão vêm de validação cruzada em cinco partes, agrupada por cena (487 cenas).
-
 \subsection{Previsão}
 
-\begin{table}[tbp]
+\begin{table}[!htbp]
 \centering
 \caption{Erro final de posição (FDE), em metros, na validação cruzada. \aspas{(mapa)}: posição
   prevista em coordenadas do mapa. Os restantes modelos aprendidos usam o referencial do veículo e
@@ -19,7 +17,6 @@ Velocidade constante & 0,66 & 4,86 & 11,92 \\
 Aceleração constante & 0,43 & 3,32 & 9,47 \\
 \emph{Random forest} (mapa) & 0,80 & 4,01 & 9,49 \\
 \midrule
-Árvore de decisão & 0,43 & 2,81 & 7,39 \\
 \emph{Random forest} & 0,37 & 2,51 & 6,56 \\
 \emph{Gradient boosting} & 0,35 & 2,36 & 6,24 \\
 \bottomrule
@@ -28,17 +25,16 @@ Aceleração constante & 0,43 & 3,32 & 9,47 \\
 
 A representação conta mais do que o modelo: o \emph{random forest} em coordenadas do mapa perde para a aceleração
 constante, mas no referencial do veículo reduz o erro para metade. O \emph{gradient boosting} é o melhor
-(\un{2,36}{m} aos \un{3}{s}, $-51$\,\%); a variante com histogramas do sistema chega a \un{2,32}{m}. Os valores da
-velocidade constante coincidem com os publicados (\cref{tab:baselines}).
+(\un{2,36}{m} aos \un{3}{s}, $-51$\,\%); a variante com histogramas do sistema chega a \un{2,32}{m}.
 
-A aceleração estimada (0,50) e a taxa de viragem (0,19) dominam as variáveis. Para peões ainda fora da passadeira, o classificador
+Para peões ainda fora da passadeira, o classificador
 de intenção tem AUC de 0,988 e F1 de 0,73 (regra fixa: 0,66), e o erro aos \un{3}{s} desce de \un{0,80}{m} para \un{0,64}{m}.
 
 \subsection{Planeamento nas cenas críticas}
 
 Em 269 cenas críticas de teste, cada plano é avaliado contra o futuro real (\cref{tab:planeamento}).
 
-\begin{table}[tbp]
+\begin{table}[!htbp]
 \centering
 \caption{Planeamento nas 269 cenas críticas: colisões (IC 95\,\% de Wilson), passos com folga
   inferior a \un{3,5}{m}, travagens bruscas por execução e tempo de planeamento.}
@@ -58,13 +54,21 @@ ML, A* 2D (Frenet) & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0 & 221 \\
 Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a previsão aprendida e a velocidade constante a diferença
 \emph{não} é significativa. O A* 2D é o único sem travagens bruscas, com oito vezes mais tempo.
 
+\subsection{Modo Trip}
+
+No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é de \un{4,79}{km/h}, contra \un{5,57}{km/h} da
+persistência ($-14$\,\%), com $R^2=0{,}84$. Em 24 viagens de teste só houve um desvio proposto (poupança de \un{1,4}{min}).
+
+
 \subsection{Sistema de ponta a ponta}
 
-O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que esperam um tempo aleatório e atravessam
-\emph{independentemente} do tráfego. As previsões vêm dos modelos e o planeador decide. Compararam-se três fontes
+O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que atravessam
+\emph{independentemente} do tráfego. Compararam-se três fontes
 em 16 sementes de \un{300}{s} (\cref{tab:sandbox}): só posições (reativo), velocidade constante e modelos aprendidos.
 
-\begin{table}[tbp]
+Sem colisões em nenhuma fonte. O reativo passou 4 semáforos vermelhos; com ML houve um vermelho e um contacto com um peão. O ML travou menos bruscamente do que a velocidade constante (121 contra 148), mas sem significância emparelhada por semente (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações.
+
+\begin{table}[!htbp]
 \centering
 \caption{Ciclo fechado, 16 execuções de \un{300}{s} por fonte (totais ou média por execução).}
 \label{tab:sandbox}
@@ -81,6 +85,4 @@ Jerk RMS (m/s$^3$) & 7,0 & 7,8 & 8,4 \\
 \end{tabular*}
 \end{table}
 
-Sem colisões em nenhuma fonte. O reativo passou 4 semáforos vermelhos; com ML houve um vermelho e um contacto com um peão (um por fonte). O ML fez menos travagens bruscas do que a velocidade constante (121 contra 148), mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações. O ML é tão seguro como a velocidade constante, sem vantagem demonstrada em conforto.
 
-Cada modelo responde em menos de \un{0,1}{ms} por agente; uma decisão completa, em execuções sequenciais, leva ${\approx}\,$\un{135}{ms} com ML e \un{117}{ms} sem ele (previsão \un{12,7}{ms}, planeamento \un{15}{ms}).

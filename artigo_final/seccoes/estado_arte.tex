@@ -234,6 +234,16 @@ aconteceu, a simulação diverge e surgem colisões com veículos que, na
 realidade, teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}.
 
 % ---------------------------------------------------------------
+\subsection{Tráfego e escolha de rotas}
+\label{sec:trafego}
+
+A previsão de velocidades numa rede rodoviária usa sobretudo redes neuronais em grafos; o
+DCRNN compara-se, no METR-LA, com a média histórica e com modelos
+clássicos~\cite{li2018dcrnn}. Para oferecer alternativas, o método de penalização repete a pesquisa
+aumentando o custo das arestas já usadas~\cite{abraham2013alternative}. O modo Trip combina
+estas peças com um modelo clássico no lugar da rede neuronal.
+
+% ---------------------------------------------------------------
 \subsection{Síntese}
 \label{sec:sintese}
 

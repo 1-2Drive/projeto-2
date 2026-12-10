@@ -5,6 +5,8 @@ Este artigo avaliou, de ponta a ponta, uma arquitetura \aspas{prever para planea
 A previsão aprendida reduz para metade o erro da velocidade constante aos \un{3}{s} e, com o A*, baixa as colisões do
 \emph{baseline} sem previsão de 4,1\,\% para 1,1--1,5\,\%. Na cidade simulada, o veículo percorreu \un{15,6}{km} sem colisões, com um contacto com um peão e uma passagem em vermelho.
 
+No modo Trip, com tráfego real (METR-LA), o erro aos \un{15}{min} é 14\,\% menor que o da persistência, mas os desvios são raros.
+
 As ressalvas importam: a previsão aprendida não se distingue da velocidade constante nas colisões nem nas
 travagens bruscas, o reativo trava menos, e a cidade é sintética, com 16 execuções. Fica como trabalho futuro
-a avaliação em mais cenas reais e com dados de peões mais variados.
+a avaliação em mais cenas reais.
