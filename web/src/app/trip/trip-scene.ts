@@ -1,218 +1,99 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, inject, input, output, signal, viewChild } from '@angular/core';
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-import { EGO_LENGTH, NPC_LENGTH, NPC_WIDTH, loadCarModel, makeCar } from '../scene/look/vehicle-rig';
+import { buildingMaterials } from '../sandbox/city3d/facades.js';
+import { createLights, followWithSun } from '../scene/look/lights';
+import { FOG_FAR, FOG_NEAR, applySky } from '../scene/look/sky';
+import { createRoadMaterials } from '../scene/look/textures';
+import { DriveState, EGO_LENGTH, WheelRig, loadCarModel, makeCar, poseLowPolyWheels, poseRig, rigUrus, updateDrive } from '../scene/look/vehicle-rig';
 import { MODEL_URLS } from '../scene/vehicle-factory';
-import { BUILDING_CHUNK_M, Building, CarState, Incident, IncidentKind, SideRoad, StreetPath } from './trip.model';
+import { ChunkBuilder, ChunkMaterials, TreeSpot } from './scene-buildings';
+import { TripClock } from './scene-motion';
+import {
+  carGeometry,
+  concreteTexture,
+  groundTexture,
+  lampGeometry,
+  messageSign,
+  palmGeometry,
+  postGeometry,
+  rearLampGeometry,
+  shrubGeometry,
+  treeGeometry,
+  truckGeometry,
+  vergeTexture,
+  warningSign,
+  warningTriangle,
+} from './scene-props';
+import { CORRIDOR, Corridor, EGO_LANE, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath } from './scene-road';
+import { LC_TIME, TrafficEnv, TrafficSim } from './scene-traffic';
+import { BUILDING_CHUNK_M, CarState, Incident, StreetPath } from './trip.model';
 import { TripService } from './trip.service';
 
-const SKY = 0xf2b894;
-const INCIDENT_COLOR: Record<IncidentKind, number> = { accident: 0xff3b4e, roadworks: 0xffb020, congestion: 0xffd23f };
-const ROAD_W = 14;
-const LANE_W = ROAD_W / 4;
-/** Lane centres across the road, + is right of the travel direction. Lane 0 is the ego's. */
-const LANES = [
-  { off: LANE_W * 1.5, dir: 1 as const },
-  { off: LANE_W * 0.5, dir: 1 as const },
-  { off: -LANE_W * 0.5, dir: -1 as const },
-  { off: -LANE_W * 1.5, dir: -1 as const },
-];
-const EGO_LANE = 0;
-const WINDOW_BACK_M = 120;
-const WINDOW_AHEAD_M = 420;
-const NPC_GAP_S = 2.2;
-const NPC_MIN_GAP_M = 10;
-const NPC_BUMPER_M = 7;
-const SIDEWALK_W = 2.6;
-const CHASE_BACK = 9;
-const CHASE_UP = 3.4;
-const CHASE_AHEAD = 30;
+/** How each incident kind is announced on the roadside message sign; unknown kinds show their name. */
+const INCIDENT_TEXT: Record<string, string[]> = {
+  congestion: ['CONGESTION'],
+  slowdown: ['SUDDEN', 'SLOWDOWN'],
+  accident: ['ACCIDENT'],
+  roadworks: ['ROADWORK'],
+};
+/** Plausible LA car colours (white, black, silver and grey dominate), linear RGB. */
+const NPC_PAINT = [0xe9e9e6, 0xf2f1ec, 0x1b1c1f, 0x26282c, 0xa9adb1, 0xc4c7ca, 0x6c7176, 0x4a4f55, 0x1d3557, 0x2f5d8a, 0x8c1c13, 0xb02a24, 0x5b6b4e, 0xc9b99a, 0x7a2e3b, 0x3a4a5c];
+const TRUCK_PAINT = [0xf4f4f2, 0xeeeeea, 0xd9dcdf, 0x1f4e8c, 0xb22f25, 0x2b6b3f];
+const EGO_LAT = LANES[EGO_LANE].off;
+const NPC_MAX = 320;
+const TRUCK_MAX = 48;
+const WINDOW_BACK_M = 150;
+const WINDOW_AHEAD_M = 650;
+const HAZARD_BEFORE_M = 220;
+const HAZARD_AFTER_M = 30;
+const CHASE_BACK = 7.6;
+const CHASE_UP = 2.7;
+const CHASE_AHEAD = 22;
 const INTRO_S = 5;
-const STEP_M = 2;
-const DEFAULT_BUILDING_M = 9;
-const CATCH_UP_PER_S = 1.2;
-const MAX_CATCH_MPS = 6;
-const SNAP_M = 250;
-const HEADING_SPAN_M = 5;
-const YAW_RATE = 6;
-const CAMERA_RATE = 5;
+const CAMERA_YAW_RATE = 4;
+const CAR_YAW_RATE = 12;
 const ZOOM_RATE = 1.5;
-const NPC_MAX = 90;
-const NPC_PAINT = [0xe8e6e1, 0x2f3237, 0x8c1c13, 0x2f5d8a, 0x9aa1a6, 0x1f6f5c, 0xc9a227];
-const WALLS = [0xd8cbb8, 0xc9b79c, 0xb9aea1, 0xe0d4c0, 0xa89c92, 0xcfc2ae];
+const TREE_KINDS = 3;
+const MAX_SIM_DT = 0.2;
 
-interface Npc {
-  s: number;
-  lane: number;
-  color: number;
+const angleTo = (a: number, b: number) => a + ((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+function instanced(geo: THREE.BufferGeometry, mat: THREE.Material, max: number, shadow = true): THREE.InstancedMesh {
+  const m = new THREE.InstancedMesh(geo, mat, max);
+  m.count = 0;
+  m.frustumCulled = false;
+  m.castShadow = shadow;
+  m.receiveShadow = true;
+  return m;
 }
 
-interface Samples {
-  x: Float32Array;
-  z: Float32Array;
+interface Chunk {
+  builder: ChunkBuilder | null;
+  group: THREE.Group;
+}
+
+interface Fleet {
+  len: number;
+  paint: THREE.InstancedMesh;
+  rest: THREE.InstancedMesh;
+  lamps: THREE.InstancedMesh;
   n: number;
+  max: number;
 }
 
-/** The path resampled every STEP_M metres, in scene coordinates (x east, z south). */
-function resample(path: StreetPath): Samples {
-  const n = Math.max(2, Math.floor(path.length_m / STEP_M) + 1);
-  const x = new Float32Array(n);
-  const z = new Float32Array(n);
-  let j = 0;
-  for (let i = 0; i < n; i++) {
-    const s = Math.min(i * STEP_M, path.length_m);
-    while (j < path.cum_m.length - 2 && path.cum_m[j + 1] < s) j++;
-    const span = path.cum_m[j + 1] - path.cum_m[j] || 1;
-    const t = Math.min(Math.max((s - path.cum_m[j]) / span, 0), 1);
-    x[i] = (path.points[j][0] + (path.points[j + 1][0] - path.points[j][0]) * t) * 1000;
-    z[i] = -(path.points[j][1] + (path.points[j + 1][1] - path.points[j][1]) * t) * 1000;
-  }
-  return { x, z, n };
-}
-
-function ribbon(smp: Samples, offset: number, width: number, y: number, material: THREE.Material, dash?: [number, number]): THREE.Mesh {
-  const pos: number[] = [];
-  const idx: number[] = [];
-  for (let i = 0; i < smp.n; i++) {
-    const a = Math.max(i - 1, 0);
-    const b = Math.min(i + 1, smp.n - 1);
-    const dx = smp.x[b] - smp.x[a];
-    const dz = smp.z[b] - smp.z[a];
-    const len = Math.hypot(dx, dz) || 1;
-    const nx = -dz / len;
-    const nz = dx / len;
-    const lo = offset - width / 2;
-    const hi = offset + width / 2;
-    pos.push(smp.x[i] + nx * lo, y, smp.z[i] + nz * lo, smp.x[i] + nx * hi, y, smp.z[i] + nz * hi);
-    if (i > 0 && (!dash || (i - 1) % (dash[0] + dash[1]) < dash[0])) idx.push(2 * i - 2, 2 * i, 2 * i - 1, 2 * i - 1, 2 * i, 2 * i + 1);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return new THREE.Mesh(geo, material);
-}
-
-function labelSprite(text: string): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const g = canvas.getContext('2d');
-  if (g) {
-    g.font = '800 60px Nunito, system-ui, sans-serif';
-    g.textAlign = 'center';
-    g.lineWidth = 12;
-    g.strokeStyle = '#2a0b3a';
-    g.strokeText(text, 256, 84);
-    g.fillStyle = '#fff';
-    g.fillText(text, 256, 84);
-  }
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false, transparent: true }));
-  sprite.scale.set(36, 9, 1);
-  sprite.renderOrder = 10;
-  return sprite;
-}
-
-const SIDE_ROAD_W: Record<string, number> = { motorway: 12, trunk: 11, primary: 10, secondary: 8, tertiary: 7, minor: 6, service: 4 };
-
-/** A street beside the route: a flat ribbon along the polyline (scene coordinates, no resampling needed). */
-function sideRoadMesh(r: SideRoad, material: THREE.Material): THREE.Mesh | null {
-  const n = r.ring.length;
-  if (n < 2) return null;
-  const smp: Samples = { x: new Float32Array(n), z: new Float32Array(n), n };
-  r.ring.forEach(([x, y], i) => {
-    smp.x[i] = x * 1000;
-    smp.z[i] = -y * 1000;
-  });
-  return ribbon(smp, 0, SIDE_ROAD_W[r.kind] ?? 6, 0.01, material);
-}
-
-/** A roadside warning sign (orange diamond with an exclamation mark) on a pole. */
-function warningSign(): THREE.Group {
-  const g = new THREE.Group();
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 128;
-  const c = canvas.getContext('2d');
-  if (c) {
-    c.translate(64, 64);
-    c.rotate(Math.PI / 4);
-    c.fillStyle = '#ff8a00';
-    c.fillRect(-42, -42, 84, 84);
-    c.strokeStyle = '#111';
-    c.lineWidth = 6;
-    c.strokeRect(-42, -42, 84, 84);
-    c.rotate(-Math.PI / 4);
-    c.fillStyle = '#111';
-    c.font = '900 64px sans-serif';
-    c.textAlign = 'center';
-    c.fillText('!', 0, 22);
-  }
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 2.4), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, side: THREE.DoubleSide }));
-  board.position.y = 3.4;
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 8), new THREE.MeshLambertMaterial({ color: 0x777777 }));
-  pole.position.y = 1.7;
-  g.add(pole, board);
-  return g;
-}
-
-/** All the buildings of one chunk as a single mesh (one draw call), each with its own wall colour. */
-function buildingsMesh(bs: Building[], material: THREE.Material): THREE.Mesh | null {
-  const geos: THREE.BufferGeometry[] = [];
-  const c = new THREE.Color();
-  bs.forEach((b, i) => {
-    if (b.ring.length < 4) return;
-    const shape = new THREE.Shape(b.ring.map(([x, y]) => new THREE.Vector2(x * 1000, y * 1000)));
-    let geo: THREE.BufferGeometry = new THREE.ExtrudeGeometry(shape, { depth: b.height ?? DEFAULT_BUILDING_M, bevelEnabled: false });
-    geo.rotateX(-Math.PI / 2);
-    geo = plain(geo);
-    paintGeometry(geo, c.setHex(WALLS[i % WALLS.length]));
-    geos.push(geo);
-  });
-  if (!geos.length) return null;
-  const merged = mergeGeometries(geos);
-  geos.forEach((g) => g.dispose());
-  return merged ? new THREE.Mesh(merged, material) : null;
-}
-
-/** Non-indexed copy with only positions and normals, so different geometries can be merged. */
-function plain(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const out = geo.index ? geo.toNonIndexed() : geo;
-  for (const k of Object.keys(out.attributes)) if (k !== 'position' && k !== 'normal') out.deleteAttribute(k);
-  out.clearGroups();
-  return out;
-}
-
-function paintGeometry(geo: THREE.BufferGeometry, c: THREE.Color): void {
-  const n = geo.getAttribute('position').count;
-  const col = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-}
-
-/** The low-poly car split into its paint (coloured per instance) and the rest (glass, wheels, lamps in vertex colours). */
-function npcGeometries(): { body: THREE.BufferGeometry; rest: THREE.BufferGeometry } {
-  const car = makeCar(NPC_LENGTH, NPC_WIDTH, 0);
-  car.updateMatrixWorld(true);
-  const body: THREE.BufferGeometry[] = [];
-  const rest: THREE.BufferGeometry[] = [];
-  car.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh) return;
-    const geo = plain(m.geometry.clone().applyMatrix4(m.matrixWorld));
-    if (m === car.children[0]) body.push(geo);
-    else {
-      paintGeometry(geo, (m.material as THREE.MeshBasicMaterial).color);
-      rest.push(geo);
-    }
-  });
-  return { body: mergeGeometries(body)!, rest: mergeGeometries(rest)! };
+interface IncidentProps {
+  group: THREE.Group;
+  beacon: THREE.Mesh;
+  at: number;
 }
 
 /**
- * The trip in 3D on the real street: the route's actual road path and the buildings beside it come from
- * OpenStreetMap (through the backend), the car drives along that path and the camera follows it.
- * It shares nothing with the City sandbox.
+ * The trip in 3D on the real street: the route's actual road (OpenStreetMap, matched through the sensors), the real
+ * building footprints and side streets beside it, the car placed where the backend says it is, and traffic whose
+ * speed is the speed the sensors measure there (Intelligent Driver Model per lane). Trees, lamps, rails and facade
+ * textures are decoration only.
  */
 @Component({
   selector: 'app-trip-scene',
@@ -272,31 +153,77 @@ export class TripScene {
     const canvas = this.canvas().nativeElement;
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.AgXToneMapping;
+    renderer.toneMappingExposure = 1.25;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(SKY);
-    const fog = new THREE.Fog(SKY, 120, 560);
-    scene.fog = fog;
-    const camera = new THREE.PerspectiveCamera(62, 1, 1, 2500);
-    scene.add(new THREE.HemisphereLight(0xfff1e0, 0x6d5560, 1.6));
-    const sun = new THREE.DirectionalLight(0xffe2c0, 2.4);
-    sun.position.set(-300, 500, 200);
-    scene.add(sun);
+    applySky(scene, renderer);
+    const fog = scene.fog as THREE.Fog;
+    const camera = new THREE.PerspectiveCamera(60, 1, 1, 2500);
+    const { sun } = createLights(scene);
 
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(80000, 80000), new THREE.MeshLambertMaterial({ color: 0x6f7468 }));
+    const disposables: { dispose(): void }[] = [];
+    const keep = <T extends { dispose(): void }>(d: T): T => {
+      disposables.push(d);
+      return d;
+    };
+
+    // Ground: dry grass and dust, tiled every 40 m.
+    const groundTex = keep(groundTexture(renderer));
+    groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
+    groundTex.repeat.set(2000, 2000);
+    const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(80000, 80000)), keep(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 })));
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.05;
+    ground.position.y = Y.ground;
+    ground.receiveShadow = true;
     scene.add(ground);
 
+    // Materials shared by the road and the chunks (City's asphalt, paving, kerbs, markings and facades).
+    const roadMats = createRoadMaterials(renderer);
+    const concreteTex = keep(concreteTexture(renderer));
+    concreteTex.wrapS = concreteTex.wrapT = THREE.RepeatWrapping;
+    const vergeTex = keep(vergeTexture(renderer));
+    vergeTex.wrapS = vergeTex.wrapT = THREE.RepeatWrapping;
+    for (const t of [roadMats.asphalt.map, roadMats.paving.map, roadMats.paving.normalMap, roadMats.kerb.map]) {
+      if (t) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    }
+    const mats = {
+      asphalt: roadMats.asphalt,
+      white: roadMats.markWhite,
+      yellow: roadMats.markYellow,
+      concrete: keep(new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.85 })),
+      steel: keep(new THREE.MeshStandardMaterial({ color: '#b5bbc0', roughness: 0.35, metalness: 0.6 })),
+      paving: roadMats.paving,
+      kerb: roadMats.kerb,
+      verge: keep(new THREE.MeshStandardMaterial({ map: vergeTex, roughness: 1 })),
+    };
+    for (const m of Object.values(roadMats)) keep(m);
+    const sideAsphalt = keep(roadMats.asphalt.clone());
+    sideAsphalt.color.set('#cfcfcf');
+    const chunkMats: ChunkMaterials = { facades: buildingMaterials(renderer), sideAsphalt, paving: roadMats.paving, yellow: roadMats.markYellow };
+    for (const m of Object.values(chunkMats.facades)) keep(m);
+    const propMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }));
+    const foliageMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }));
+    const treeGeos = [keep(palmGeometry()), keep(treeGeometry()), keep(shrubGeometry())];
+
+    // The ego: the low-poly car until the Urus model arrives.
     const carRoot = new THREE.Group();
     const low = makeCar(EGO_LENGTH, 2, 3);
     carRoot.add(low);
     scene.add(carRoot);
+    let rig: WheelRig | null = null;
+    const drive: DriveState = {};
     let disposed = false;
     void loadCarModel(MODEL_URLS.ego, EGO_LENGTH, () => undefined)
       .then((m) => {
         if (disposed) return;
+        const g = new THREE.Group();
+        g.add(m.group);
+        rig = rigUrus(g);
         carRoot.remove(low);
-        carRoot.add(m.group);
+        carRoot.add(g);
       })
       .catch(() => undefined);
 
@@ -309,34 +236,28 @@ export class TripScene {
     });
     resize.observe(canvas);
 
-    const asphalt = new THREE.MeshLambertMaterial({ color: 0x34343b, side: THREE.DoubleSide });
-    const curb = new THREE.MeshLambertMaterial({ color: 0xb9b4ad, side: THREE.DoubleSide });
-    const paintMat = new THREE.MeshBasicMaterial({ color: 0xf6f1e4, side: THREE.DoubleSide });
-    const sideAsphalt = new THREE.MeshLambertMaterial({ color: 0x3f3f46, side: THREE.DoubleSide });
-    const yellow = new THREE.MeshBasicMaterial({ color: 0xf1b72b, side: THREE.DoubleSide });
-    const walls = new THREE.MeshLambertMaterial({ vertexColors: true });
-
+    // ------------------------------------------------------------------ the street
     const street = new THREE.Group();
     scene.add(street);
-    const chunks = new Map<number, THREE.Group>();
-    let samples: Samples | null = null;
+    const postGeo = keep(postGeometry());
+    const lampGeos = [keep(lampGeometry(false)), keep(lampGeometry(true))];
+    const chunks = new Map<number, Chunk>();
+    let P: Path | null = null;
+    let corridor: Corridor | null = null;
+    let path: StreetPath | null = null;
     let nodesKey = '';
     let nodesLoaded: string[] = [];
-    let path: StreetPath | null = null;
-    let s = 0;
-    let started = 0;
     let loadToken = 0;
-    const incidentGroup = new THREE.Group();
-    scene.add(incidentGroup);
-    let incidentKey = '';
     let overview = { c: new THREE.Vector3(), r: 500 };
+    const clock = new TripClock();
 
     // Each sensor node of the route is anchored to its point on the real street, so the backend's progress
     // (edge + fraction between two sensors) maps exactly onto the street path.
     let edgeIds: string[] = [];
     let edgeLenM: number[] = [];
     let anchors: number[] = [];
-    const anchorRoute = (nodes: string[], sm: Samples) => {
+    let edgeScale: number[] = [];
+    const anchorRoute = (nodes: string[], sm: Path) => {
       const net = this.service.network();
       const pos = new Map((net?.nodes ?? []).map((n) => [n.id, n]));
       const lens = new Map((net?.edges ?? []).map((e) => [e.id, e.length_km * 1000]));
@@ -363,132 +284,113 @@ export class TripScene {
         anchors.push(best * STEP_M);
         from = best;
       }
-      anchors.push((sm.n - 1) * STEP_M);
+      anchors.push(sm.length);
+      edgeScale = edgeIds.map((_, k) => {
+        const span = anchors[k + 1] - anchors[k];
+        return edgeLenM[k] > 0 ? Math.min(Math.max(span / edgeLenM[k], 0.3), 3) : 1;
+      });
     };
     const edgeAt = (dist: number): number => {
       let k = 0;
       while (k < anchors.length - 2 && anchors[k + 1] <= dist) k++;
       return k;
     };
-    /** Street distance of the backend's position, and how many street metres one sensor metre is there. */
-    const progress = (): { at: number; scale: number } | null => {
+    /** Street distance of the backend's position (null while the shown street is not the route being driven). */
+    const progress = (): number | null => {
       const st = this.service.state();
-      if (!st || !path || anchors.length < 2) return null;
+      if (!st || !path || !P || anchors.length < 2 || this.nodes().join(',') !== nodesLoaded.join(',')) return null;
       const k = edgeIds.indexOf(st.car.edge);
-      if (k < 0) return { at: Math.min(Math.max(this.fraction(), 0), 1) * path.length_m, scale: 1 };
-      const span = anchors[k + 1] - anchors[k];
-      const f = st.edge_frac ?? 0;
-      return { at: anchors[k] + f * span, scale: edgeLenM[k] > 0 ? Math.min(Math.max(span / edgeLenM[k], 0.3), 3) : 1 };
+      if (k < 0) return Math.min(Math.max(this.fraction(), 0), 1) * P.length;
+      return anchors[k] + (st.edge_frac ?? 0) * (anchors[k + 1] - anchors[k]);
     };
-
-    // Ambient traffic: vehicles on the street, each driving at the speed the real sensor reports for its road
-    // segment (headway grows with that speed, so slow sensors show up as dense, slow traffic). Drawn as two
-    // instanced meshes (paint + the rest), so a hundred cars cost two draw calls.
-    const npcs: Npc[] = [];
-    let spawned = 0;
-    let speedOf = new Map<string, number>();
+    let speedOf = new Map<string, { v: number; free: number }>();
     let speedSrc: unknown = null;
-    const npcGeo = npcGeometries();
-    const npcBody = new THREE.InstancedMesh(npcGeo.body, new THREE.MeshLambertMaterial({ color: 0xffffff }), NPC_MAX);
-    const npcRest = new THREE.InstancedMesh(npcGeo.rest, new THREE.MeshLambertMaterial({ vertexColors: true }), NPC_MAX);
-    npcBody.frustumCulled = npcRest.frustumCulled = false;
-    npcBody.count = npcRest.count = 0;
-    scene.add(npcBody, npcRest);
-    const paletteColors = NPC_PAINT.map((c) => new THREE.Color(c));
-    const spawnNpc = (lane: number, dist: number) => {
-      if (npcs.length >= NPC_MAX) return;
-      npcs.push({ s: dist, lane, color: spawned++ % paletteColors.length });
-    };
-    const removeNpc = (n: Npc) => npcs.splice(npcs.indexOf(n), 1);
-    const speedAt = (dist: number): number => {
-      const state = this.service.state();
-      if (!path || !state || !edgeIds.length) return 0;
-      if (speedSrc !== state.edges) {
-        speedSrc = state.edges;
-        speedOf = new Map(state.edges.map((e) => [e.id, e.speed_kmh]));
+    /** Measured speed (street m per trip second) at `dist`, and free-flow speed there. */
+    const speedAt = (dist: number): { v: number; free: number } => {
+      const st = this.service.state();
+      if (st && speedSrc !== st.edges) {
+        speedSrc = st.edges;
+        speedOf = new Map(st.edges.map((e) => [e.id, { v: e.speed_kmh / 3.6, free: e.free_kmh / 3.6 }]));
       }
-      return Math.max(speedOf.get(edgeIds[edgeAt(dist)]) ?? 0, 3);
-    };
-    const headway = (dist: number, jitter: number): number => Math.max((speedAt(dist) / 3.6) * NPC_GAP_S, NPC_MIN_GAP_M) * (0.8 + 0.7 * jitter);
-    const jitterOf = (): number => {
-      const v = Math.sin((spawned + 1) * 12.9898) * 43758.5453;
-      return v - Math.floor(v);
+      if (!edgeIds.length) return { v: 25, free: 28 };
+      const k = edgeAt(dist);
+      const e = speedOf.get(edgeIds[k]);
+      const sc = edgeScale[k] ?? 1;
+      return e ? { v: e.v * sc, free: e.free * sc } : { v: 25, free: 28 };
     };
 
-    const stepTraffic = (egoS: number, egoMps: number, dt: number) => {
-      if (!path) return;
-      const len = path.length_m;
-      LANES.forEach((ln, li) => {
-        const inLane = npcs.filter((n) => n.lane === li).sort((a, b) => a.s - b.s);
-        const forward = ln.dir === 1;
-        const lo = Math.max(egoS - WINDOW_BACK_M, 0);
-        const hi = Math.min(egoS + WINDOW_AHEAD_M, len);
-        // Cars in the ego's own lane only keep their distance behind it; they never overlap it.
-        for (let i = 0; i < inLane.length; i++) {
-          const n = inLane[i];
-          let v = speedAt(n.s) / 3.6;
-          const leader = forward ? inLane[i + 1] : inLane[i - 1];
-          const leaderS = leader ? leader.s : li === EGO_LANE && n.s < egoS ? egoS : null;
-          if (leaderS !== null) {
-            const gap = forward ? leaderS - n.s : n.s - leaderS;
-            v = Math.min(v, Math.max(gap - NPC_BUMPER_M - 4.1, 0));
-          }
-          n.s += (forward ? v : -v) * dt;
-        }
-        for (const n of inLane) {
-          const tooClose = li === EGO_LANE && n.s > egoS - 9 && n.s < egoS + 14;
-          if (n.s < lo - 40 || n.s > hi + 40 || n.s < 0 || n.s > len || tooClose) removeNpc(n);
-        }
-        const live = npcs.filter((n) => n.lane === li).sort((a, b) => a.s - b.s);
-        const empty = live.length === 0;
-        const front = empty ? lo : live[live.length - 1].s;
-        const back = empty ? hi : live[0].s;
-        if (empty) {
-          for (let d = lo + 25; d < hi; d += headway(d, jitterOf())) {
-            if (li !== EGO_LANE || d < egoS - 20 || d > egoS + 40) spawnNpc(li, d);
-          }
-          return;
-        }
-        // New traffic enters at the end the lane flows from (or the trailing end when the ego outruns it).
-        const frontD = front + headway(front, jitterOf());
-        const egoClear = (d: number) => li !== EGO_LANE || d < egoS - 20 || d > egoS + 40;
-        if (frontD <= hi && egoClear(frontD)) spawnNpc(li, frontD);
-        else if (forward && speedAt(back) / 3.6 >= egoMps) {
-          const backD = back - headway(back, jitterOf());
-          if (backD >= lo && egoClear(backD)) spawnNpc(li, backD);
+    // ------------------------------------------------------------------ traffic
+    const sim = new TrafficSim(LANES, NPC_MAX + TRUCK_MAX, 11);
+    const truckColors = TRUCK_PAINT.map((c) => new THREE.Color(c));
+    // Three fleets (sedans, SUVs, trucks), each drawn as paint + rest + rear lamps instanced meshes.
+    const paintMat = keep(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.15 }));
+    const lampMat = keep(new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, side: THREE.DoubleSide }));
+    const fleet = (geo: { paint: THREE.BufferGeometry; rest: THREE.BufferGeometry; len: number }, lamps: THREE.BufferGeometry, max: number): Fleet => {
+      const f: Fleet = {
+        len: geo.len,
+        paint: instanced(keep(geo.paint), paintMat, max),
+        rest: instanced(keep(geo.rest), propMat, max),
+        lamps: instanced(keep(lamps), lampMat, max, false),
+        n: 0,
+        max,
+      };
+      scene.add(f.paint, f.rest, f.lamps);
+      return f;
+    };
+    const sedan = carGeometry('sedan');
+    const suv = carGeometry('suv');
+    const fleets = [
+      fleet(sedan, rearLampGeometry(sedan.len + 0.14, 0.72, 0.6), NPC_MAX),
+      fleet(suv, rearLampGeometry(suv.len + 0.14, 0.9, 0.66), NPC_MAX / 2),
+      fleet({ ...truckGeometry(), len: 14 }, rearLampGeometry(14.1, 1.0, 1.05), TRUCK_MAX),
+    ];
+    const npcColors = NPC_PAINT.map((c) => new THREE.Color(c));
+    const LAMP_TAIL = new THREE.Color(0.45, 0.02, 0.01);
+    const LAMP_BRAKE = new THREE.Color(1.6, 0.05, 0.02);
+    const LAMP_HAZARD = new THREE.Color(1.8, 0.75, 0.05);
+
+    // ------------------------------------------------------------------ incidents
+    const incidentGroup = new THREE.Group();
+    scene.add(incidentGroup);
+    let incidentKey = '';
+    let incidentProps: IncidentProps[] = [];
+    let hazards: [number, number][] = [];
+
+    const disposeTree = (g: THREE.Object3D) =>
+      g.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry && !m.geometry.userData['shared']) m.geometry.dispose();
+        if ((m as unknown as THREE.InstancedMesh).isInstancedMesh) (m as unknown as THREE.InstancedMesh).dispose();
+        const mat = m.material as THREE.Material | undefined;
+        if (mat && g === incidentGroup) {
+          (mat as THREE.MeshBasicMaterial).map?.dispose();
+          mat.dispose();
         }
       });
+    const clearIncidents = () => {
+      disposeTree(incidentGroup);
+      incidentGroup.clear();
+      incidentProps = [];
+      hazards = [];
     };
-
-    const m4 = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const one = new THREE.Vector3(1, 1, 1);
-    const tmp = new THREE.Vector3();
-    const drawNpcs = () => {
-      npcs.forEach((n, i) => {
-        const ln = LANES[n.lane];
-        const h = pose(n.s, tmp, ln.off);
-        q.setFromAxisAngle(up, ln.dir === 1 ? h : h + Math.PI);
-        m4.compose(tmp, q, one);
-        npcBody.setMatrixAt(i, m4);
-        npcRest.setMatrixAt(i, m4);
-        npcBody.setColorAt(i, paletteColors[n.color]);
-      });
-      npcBody.count = npcRest.count = npcs.length;
-      npcBody.instanceMatrix.needsUpdate = npcRest.instanceMatrix.needsUpdate = true;
-      if (npcBody.instanceColor) npcBody.instanceColor.needsUpdate = true;
+    const dropChunk = (k: number) => {
+      const c = chunks.get(k);
+      if (!c) return;
+      c.builder?.dispose();
+      disposeTree(c.group);
+      street.remove(c.group);
+      chunks.delete(k);
     };
-
-    const disposeGroup = (g: THREE.Object3D) => g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
     const clearStreet = () => {
-      disposeGroup(street);
-      street.clear();
-      chunks.clear();
+      for (const k of [...chunks.keys()]) dropChunk(k);
+      for (const o of [...street.children]) {
+        disposeTree(o);
+        street.remove(o);
+      }
     };
 
     let streetName = '';
-    const emitStreet = () => {
+    const emitStreet = (s: number) => {
       if (!path?.streets.length) return;
       let name = '';
       for (const st of path.streets) {
@@ -501,7 +403,17 @@ export class TripScene {
       }
     };
 
+    const fillInstances = (geo: THREE.BufferGeometry, ms: THREE.Matrix4[]): THREE.InstancedMesh => {
+      const out = new THREE.InstancedMesh(geo, propMat, Math.max(ms.length, 1));
+      ms.forEach((m, i) => out.setMatrixAt(i, m));
+      out.count = ms.length;
+      out.frustumCulled = false;
+      out.receiveShadow = true;
+      return out;
+    };
+
     let placed = false;
+    let started = 0;
     const loadStreet = (nodes: string[]) => {
       const token = ++loadToken;
       this.error.set(null);
@@ -510,25 +422,26 @@ export class TripScene {
         .then((p) => {
           if (disposed || token !== loadToken) return;
           clearStreet();
+          clearIncidents();
           path = p;
-          samples = resample(p);
+          P = samplePath(p);
+          corridor = new Corridor(P);
           nodesLoaded = nodes;
-          anchorRoute(nodes, samples);
-          street.add(ribbon(samples, 0, ROAD_W + 1.2, 0.02, curb));
-          street.add(ribbon(samples, 0, ROAD_W, 0.06, asphalt));
-          for (const side of [-1, 1]) street.add(ribbon(samples, side * (ROAD_W / 2 + SIDEWALK_W / 2), SIDEWALK_W, 0.18, curb));
-          for (const side of [-1, 1]) street.add(ribbon(samples, side * (ROAD_W / 2 - 0.35), 0.18, 0.09, paintMat));
-          street.add(ribbon(samples, -0.14, 0.12, 0.09, yellow));
-          street.add(ribbon(samples, 0.14, 0.12, 0.09, yellow));
-          for (const side of [-1, 1]) street.add(ribbon(samples, side * LANE_W, 0.14, 0.09, paintMat, [2, 4]));
+          anchorRoute(nodes, P);
+          const road = buildRoad(P, mats);
+          street.add(road.group);
+          street.add(fillInstances(postGeo, road.posts));
+          [false, true].forEach((d, i) => street.add(fillInstances(lampGeos[i], road.lamps.filter((l) => l.double === d).map((l) => l.m))));
           const box = new THREE.Box3();
-          for (let i = 0; i < samples.n; i += 20) box.expandByPoint(new THREE.Vector3(samples.x[i], 0, samples.z[i]));
+          for (let i = 0; i < P.n; i += 20) box.expandByPoint(new THREE.Vector3(P.x[i], 0, P.z[i]));
           overview = { c: box.getCenter(new THREE.Vector3()), r: Math.max(box.getSize(new THREE.Vector3()).length() * 0.6, 400) };
-          s = progress()?.at ?? 0;
+          const st = this.service.state();
+          const at = progress() ?? 0;
+          clock.reset(st?.t_s ?? 0, at);
+          sim.reset();
           // Only the first street of the trip gets the overview intro; a reroute continues the drive seamlessly.
           if (!placed) started = performance.now();
           placed = true;
-          npcs.length = 0;
           incidentKey = '';
           streetName = '';
           this.ready.set(true);
@@ -538,97 +451,163 @@ export class TripScene {
         });
     };
 
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const one = new THREE.Vector3(1, 1, 1);
+    const scl = new THREE.Vector3();
+    const tmp = new THREE.Vector3();
+
+    const treeMeshes = (spots: TreeSpot[]): THREE.InstancedMesh[] => {
+      const out: THREE.InstancedMesh[] = [];
+      for (let k = 0; k < TREE_KINDS; k++) {
+        const mine = spots.filter((t) => t.kind === k);
+        if (!mine.length) continue;
+        const mesh = new THREE.InstancedMesh(treeGeos[k], foliageMat, mine.length);
+        mine.forEach((t, i) => {
+          q.setFromAxisAngle(up, t.yaw);
+          mesh.setMatrixAt(i, m4.compose(tmp.set(t.x, Y.ground, t.z), q, scl.setScalar(t.scale)));
+        });
+        mesh.castShadow = k !== 2;
+        mesh.receiveShadow = true;
+        mesh.computeBoundingSphere();
+        out.push(mesh);
+      }
+      return out;
+    };
+
     const loadChunk = (c: number) => {
-      if (chunks.has(c) || !path || c < 0 || c * BUILDING_CHUNK_M > path.length_m) return;
-      const group = new THREE.Group();
-      chunks.set(c, group);
-      street.add(group);
+      if (chunks.has(c) || !P || !corridor || c < 0 || c * BUILDING_CHUNK_M > P.length) return;
+      const chunk: Chunk = { builder: null, group: new THREE.Group() };
+      chunks.set(c, chunk);
+      street.add(chunk.group);
       const token = loadToken;
+      const sp = P;
+      const cor = corridor;
       this.service
         .buildings(nodesLoaded, c)
-        .then(({ buildings, roads }) => {
-          if (disposed || token !== loadToken || !chunks.has(c)) return;
-          const ribbons = roads.map((r) => sideRoadMesh(r, sideAsphalt)).filter((m): m is THREE.Mesh => m !== null);
-          if (ribbons.length) {
-            const merged = mergeGeometries(ribbons.map((m) => plain(m.geometry)));
-            ribbons.forEach((m) => m.geometry.dispose());
-            if (merged) group.add(new THREE.Mesh(merged, sideAsphalt));
-          }
-          const houses = buildingsMesh(buildings, walls);
-          if (houses) group.add(houses);
+        .then((data) => {
+          if (disposed || token !== loadToken || chunks.get(c) !== chunk) return;
+          chunk.builder = new ChunkBuilder(data, cor, sp, c, BUILDING_CHUNK_M, chunkMats);
         })
         .catch(() => undefined); // keep the (empty) chunk so a failed look-up is not retried every frame
     };
+    /** Builds one pending chunk a few milliseconds per frame (the nearest first). */
+    const buildChunks = () => {
+      const pending = [...chunks.entries()].filter(([, c]) => c.builder && !c.builder.done).sort((a, b) => a[0] - b[0]);
+      const next = pending[0]?.[1];
+      if (!next?.builder) return;
+      next.builder.step(5);
+      if (next.builder.done) {
+        next.group.add(next.builder.group, ...treeMeshes(next.builder.trees));
+      }
+    };
 
-    const p0 = new THREE.Vector3();
     const placeIncidents = () => {
       const incs = this.incidents();
-      const key = incs.map((i) => i.id).join(',');
-      if (!samples || key === incidentKey) return;
+      const key = incs.map((i) => `${i.id}:${i.kind}:${Math.round(i.speed_kmh ?? -1)}`).join(',');
+      if (!P || key === incidentKey) return;
       incidentKey = key;
-      incidentGroup.clear();
+      clearIncidents();
       for (const inc of incs) {
         let best = 0;
         let bestD = Infinity;
-        for (let i = 0; i < samples.n; i++) {
-          const d = Math.hypot(samples.x[i] - inc.x * 1000, samples.z[i] + inc.y * 1000);
+        const ix = inc.x * 1000;
+        const iz = -inc.y * 1000;
+        for (let i = 0; i < P.n; i++) {
+          const d = (P.x[i] - ix) ** 2 + (P.z[i] - iz) ** 2;
           if (d < bestD) {
             bestD = d;
             best = i;
           }
         }
-        if (bestD > 150) continue; // not on this route's street path
+        if (bestD > 150 * 150) continue; // not on this route's street path
         const at = best * STEP_M;
-        const label = `${inc.kind === 'accident' ? 'Accident' : inc.kind === 'roadworks' ? 'Roadworks' : 'Congestion'} · ${Math.round(speedAt(at))} km/h`;
-        // Warning signs on the right shoulder: one at the spot and one 250 m before it.
-        for (const back of [0, 250]) {
-          const sign = warningSign();
-          const h = pose(Math.max(at - back, 0), p0, ROAD_W / 2 + 1.6);
-          sign.position.copy(p0);
-          sign.rotation.y = h + Math.PI / 2;
-          incidentGroup.add(sign);
-        }
-        const tag = labelSprite(label);
-        pose(at, p0, ROAD_W / 2 + 1.6);
-        tag.position.set(p0.x, 9, p0.z);
-        incidentGroup.add(tag);
+        hazards.push([at - HAZARD_BEFORE_M, at + HAZARD_AFTER_M]);
+        const kmh = Math.round(inc.speed_kmh ?? (speedOf.get(inc.edge)?.v ?? speedAt(at).v / (edgeScale[edgeAt(at)] ?? 1)) * 3.6);
+        const text = INCIDENT_TEXT[inc.kind] ?? [String(inc.kind).toUpperCase()];
+        const group = new THREE.Group();
+        const fwy = P.fwy[best] === 1;
+        // A diamond warning sign well before, a message trailer on the shoulder, a triangle at the queue's tail.
+        const sign = warningSign(['SLOW', 'TRAFFIC', 'AHEAD']);
+        let h = pointAt(P, Math.max(at - HAZARD_BEFORE_M - 180, 0), fwy ? 12.5 : 11.6, sign.position);
+        sign.position.y = fwy ? Y.verge : 0.17;
+        sign.rotation.y = h - Math.PI / 2;
+        const cms = messageSign();
+        cms.draw([...text, `${kmh} KM/H`]);
+        h = pointAt(P, Math.max(at - HAZARD_BEFORE_M - 60, 0), fwy ? 13 : 12, cms.group.position);
+        cms.group.position.y = fwy ? Y.verge : 0.17;
+        cms.group.rotation.y = h + Math.PI - 0.3;
+        const tri = warningTriangle();
+        const triRoot = new THREE.Group();
+        triRoot.add(tri);
+        h = pointAt(P, Math.max(at - HAZARD_BEFORE_M + 10, 0), 8.7, triRoot.position);
+        triRoot.position.y = Y.road;
+        triRoot.rotation.y = h;
+        group.add(sign, cms.group, triRoot);
+        incidentGroup.add(group);
+        incidentProps.push({ group, beacon: cms.beacon, at });
       }
     };
 
-    /** Point `lat` metres right of the path at `dist` metres along it; returns the path heading. */
-    const pose = (dist: number, out: THREE.Vector3, lat = 0): number => {
-      const sm = samples!;
-      const f = Math.min(Math.max(dist / STEP_M, 0), sm.n - 1.001);
-      const i = Math.floor(f);
-      const t = f - i;
-      const dx = sm.x[i + 1] - sm.x[i];
-      const dz = sm.z[i + 1] - sm.z[i];
-      const len = Math.hypot(dx, dz) || 1;
-      out.set(sm.x[i] + dx * t - (dz / len) * lat, 0, sm.z[i] + dz * t + (dx / len) * lat);
-      return Math.atan2(-dz, dx);
+    const drawTraffic = (flash: boolean) => {
+      for (const f of fleets) f.n = 0;
+      const p = tmp;
+      for (const c of sim.cars) {
+        const f = fleets[Math.min(c.kind, 2)];
+        if (f.n >= f.max) continue;
+        const ln = LANES[c.lane];
+        let lat = ln.off;
+        let yawOff = 0;
+        if (c.change < 1) {
+          const from = LANES[c.from].off;
+          lat = from + (ln.off - from) * smooth(c.change);
+          const latRate = ((ln.off - from) * 6 * c.change * (1 - c.change)) / LC_TIME;
+          yawOff = Math.max(Math.min(Math.atan(latRate / Math.max(c.v, 2)), 0.25), -0.25);
+        }
+        const h = pointAt(P!, Math.min(Math.max(c.s, 0), P!.length), lat, p);
+        p.y = Y.road;
+        q.setFromAxisAngle(up, ln.dir > 0 ? h - yawOff : h + Math.PI + yawOff);
+        const lamp = c.hazard ? (flash ? LAMP_HAZARD : LAMP_TAIL) : c.acc < -1 || c.v < 0.8 ? LAMP_BRAKE : LAMP_TAIL;
+        m4.compose(p, q, scl.set(c.len / f.len, 1, 1));
+        f.paint.setMatrixAt(f.n, m4);
+        f.rest.setMatrixAt(f.n, m4);
+        f.lamps.setMatrixAt(f.n, m4);
+        f.paint.setColorAt(f.n, (c.kind === 2 ? truckColors : npcColors)[c.color % (c.kind === 2 ? truckColors.length : npcColors.length)]);
+        f.lamps.setColorAt(f.n, lamp);
+        f.n++;
+      }
+      for (const f of fleets) {
+        for (const m of [f.paint, f.rest, f.lamps]) {
+          m.count = f.n;
+          m.instanceMatrix.needsUpdate = true;
+          if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        }
+      }
     };
-    /** Heading of the road around `dist` (over HEADING_SPAN_M), so 2 m kinks of the street polyline don't jerk the car. */
-    const pa = new THREE.Vector3();
-    const pb = new THREE.Vector3();
-    const smoothHeading = (dist: number, lat: number): number => {
-      pose(dist - HEADING_SPAN_M, pa, lat);
-      pose(dist + HEADING_SPAN_M, pb, lat);
-      return Math.atan2(-(pb.z - pa.z), pb.x - pa.x);
-    };
-    const angleTo = (a: number, b: number) => a + ((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
 
+    // ------------------------------------------------------------------ frame loop
+    const env: TrafficEnv = {
+      ego: { s: 0, v: 0, lane: EGO_LANE, len: EGO_LENGTH },
+      lo: 0,
+      hi: 0,
+      desired: (s, dir) => {
+        const sp = speedAt(s);
+        return dir > 0 ? Math.max(sp.v, 1.2) : Math.max(sp.free * 0.9, 8);
+      },
+      hazards,
+    };
     const p = new THREE.Vector3();
     const ahead = new THREE.Vector3();
     const eye = new THREE.Vector3();
     const look = new THREE.Vector3();
-    const camEye = new THREE.Vector3();
-    const camLook = new THREE.Vector3();
     const top = new THREE.Vector3();
-    let yaw = 0;
+    const chaseEye = new THREE.Vector3();
+    let carYaw = 0;
+    let camYaw = 0;
     let zoom = 0;
     let camInit = false;
     let lastState: unknown = null;
-    let target = { at: 0, scale: 1, t: 0 };
     let last = performance.now();
     let raf = 0;
     const frame = (now: number) => {
@@ -640,70 +619,70 @@ export class TripScene {
         nodesKey = key;
         loadStreet(this.nodes());
       }
-      if (path && samples) {
-        const car = this.car();
-        const mps = (car?.speed_kmh ?? 0) / 3.6;
+      if (path && P) {
         const st = this.service.state();
-        if (st !== lastState) {
-          lastState = st;
-          const pr = progress();
-          if (pr) target = { ...pr, t: now };
+        if (st && st !== lastState) {
+          const at = progress();
+          if (at !== null) {
+            lastState = st;
+            clock.push(st.t_s, at, now / 1000);
+          }
         }
-        // Drive at the car's speed (in street metres) and ease toward where the backend says the car is, extrapolated
-        // since the last poll; never backwards, and a far-off position (new route) is jumped to at once.
-        const want = Math.min(target.at + mps * target.scale * Math.min((now - target.t) / 1000, 1.5), path.length_m);
-        const err = want - s;
-        if (Math.abs(err) > SNAP_M) s = want;
-        else s += Math.max(mps * target.scale * dt + Math.max(Math.min(err * CATCH_UP_PER_S, MAX_CATCH_MPS), -MAX_CATCH_MPS) * dt, 0);
-        s = Math.min(Math.max(s, 0), path.length_m);
+        const tripDt = Math.min(clock.update(dt), 0.6);
+        const s = Math.min(Math.max(clock.s, 0), P.length);
         placeIncidents();
-        emitStreet();
+        emitStreet(s);
         const c = Math.floor(s / BUILDING_CHUNK_M);
         loadChunk(c);
         loadChunk(c + 1);
-        for (const [k, g] of chunks) {
-          if (k < c - 1) {
-            disposeGroup(g);
-            street.remove(g);
-            chunks.delete(k);
-          }
-        }
-        const egoLat = LANES[EGO_LANE].off;
-        stepTraffic(s, mps * target.scale, dt);
-        drawNpcs();
-        pose(s, p, egoLat);
-        const h = smoothHeading(s, egoLat);
-        if (!camInit) yaw = h;
-        yaw += (angleTo(yaw, h) - yaw) * Math.min(YAW_RATE * dt, 1);
-        carRoot.position.copy(p);
-        carRoot.rotation.y = yaw;
+        if (s - c * BUILDING_CHUNK_M > BUILDING_CHUNK_M * 0.5) loadChunk(c + 2);
+        for (const k of [...chunks.keys()]) if (k < c - 1) dropChunk(k);
+        buildChunks();
 
+        // Traffic in trip time (the replay may run faster than real time), sub-stepped for stability.
+        env.ego = { s, v: clock.tripSpeed, lane: EGO_LANE, len: EGO_LENGTH };
+        env.lo = Math.max(s - WINDOW_BACK_M, 0);
+        env.hi = Math.min(s + WINDOW_AHEAD_M, P.length);
+        env.hazards = hazards;
+        const n = Math.ceil(tripDt / MAX_SIM_DT);
+        for (let i = 0; i < n; i++) sim.step(tripDt / n, env);
+        const flash = Math.floor(now / 400) % 2 === 0;
+        drawTraffic(flash);
+        for (const ip of incidentProps) ((ip.beacon.material as THREE.MeshBasicMaterial).color as THREE.Color).setRGB(flash ? 2 : 0.15, flash ? 1.1 : 0.08, 0);
+
+        // The ego sits in its lane on the smoothed street centre line; its yaw follows the lane's tangent.
+        const h = pointAt(P, s, EGO_LAT, p);
+        p.y = Y.road;
+        if (!camInit) carYaw = camYaw = h;
+        carYaw = angleTo(carYaw, h);
+        carYaw += (h - carYaw) * Math.min(CAR_YAW_RATE * dt, 1);
+        carRoot.position.copy(p);
+        carRoot.rotation.y = carYaw;
+        updateDrive(drive, curvatureAt(P, s), clock.v, dt, dt, 3.0);
+        if (rig) poseRig(rig, drive);
+        else poseLowPolyWheels(low, drive);
+        followWithSun(sun, p);
+
+        // GTA-style chase camera: behind the car on a lazily turning yaw, looking at the road ahead.
         zoom += ((this.zoomOut() ? 1 : 0) - zoom) * Math.min(ZOOM_RATE * dt, 1);
-        const back = CHASE_BACK + zoom * 70;
-        const dir = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-        const chaseEye = p.clone().addScaledVector(dir, -back).setY(CHASE_UP + zoom * 60);
-        pose(Math.min(s + CHASE_AHEAD + zoom * 90, path.length_m), ahead, egoLat);
-        const chaseLook = ahead.setY(1.6);
+        camYaw = angleTo(camYaw, carYaw);
+        camYaw += (carYaw - camYaw) * Math.min(CAMERA_YAW_RATE * dt, 1);
+        const back = CHASE_BACK + Math.min(clock.v, 60) * 0.05 + zoom * 70;
+        chaseEye.set(p.x - Math.cos(camYaw) * back, CHASE_UP + zoom * 60, p.z + Math.sin(camYaw) * back);
+        pointAt(P, Math.min(s + CHASE_AHEAD + zoom * 90, P.length), EGO_LAT * 0.5, ahead);
+        ahead.y = 1.3;
         const k = Math.min((now - started) / 1000 / INTRO_S, 1);
-        const e = k * k * (3 - 2 * k);
+        const e = smooth(k);
         top.copy(overview.c).add(tmp.set(0, overview.r, overview.r * 0.6));
         eye.lerpVectors(top, chaseEye, e);
-        look.lerpVectors(overview.c, chaseLook, e);
-        if (!camInit || e < 1) {
-          camEye.copy(eye);
-          camLook.copy(look);
-          camInit = true;
-        } else {
-          const a = Math.min(CAMERA_RATE * dt, 1);
-          camEye.lerp(eye, a);
-          camLook.lerp(look, a);
-        }
-        camera.position.copy(camEye);
-        camera.lookAt(camLook);
-        fog.near = 120 + 6000 * (1 - e) + zoom * 250;
-        fog.far = 560 + 30000 * (1 - e) + zoom * 700;
+        look.lerpVectors(overview.c, ahead, e);
+        camInit = true;
+        camera.position.copy(eye);
+        camera.lookAt(look);
+        fog.near = FOG_NEAR + 6000 * (1 - e) + zoom * 250;
+        fog.far = FOG_FAR + 150 + 30000 * (1 - e) + zoom * 700;
         const far = fog.far + 200;
-        const near = e < 1 ? Math.max(1, (1 - e) * 20) : 1;
+        const near = e < 1 ? Math.max(0.5, (1 - e) * 20) : 0.5;
         if (Math.abs(camera.far - far) > 1 || camera.near !== near) {
           camera.far = far;
           camera.near = near;
@@ -719,8 +698,11 @@ export class TripScene {
       cancelAnimationFrame(raf);
       resize.disconnect();
       clearStreet();
-      npcGeo.body.dispose();
-      npcGeo.rest.dispose();
+      clearIncidents();
+      for (const f of fleets) for (const m of [f.paint, f.rest, f.lamps]) m.dispose();
+      for (const d of disposables) d.dispose();
+      scene.environment?.dispose();
+      (scene.background as THREE.Texture | null)?.dispose();
       renderer.dispose();
     };
   }

@@ -8,6 +8,7 @@ import {
   RoadNetwork,
   RerouteOffer,
   TRIP_POLL_MS,
+  OFFER_STEP_SECONDS,
   TRIP_STEP_SECONDS,
   TrafficMetrics,
   TripPlan,
@@ -137,7 +138,9 @@ export class TripService {
     if ((this.status() !== 'driving' && this.status() !== 'offer') || !this.tripId || this.inFlight) return;
     this.inFlight = true;
     try {
-      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: TRIP_STEP_SECONDS });
+      // While a reroute offer is open the replay slows to real time, so the driver has its full timeout to answer.
+      const seconds = this.offer() ? OFFER_STEP_SECONDS : TRIP_STEP_SECONDS;
+      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds });
       if (this.status() === 'driving' || this.status() === 'offer') this.apply(state);
     } catch (err) {
       this.stopPolling();

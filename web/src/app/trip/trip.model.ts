@@ -4,7 +4,8 @@ export type NodeKind = 'city' | 'junction';
 export type RoadKind = 'motorway' | 'primary' | 'secondary';
 export type TrafficStatus = 'free' | 'slow' | 'jam';
 export type RouteLabel = 'fastest' | 'balanced' | 'relaxed';
-export type IncidentKind = 'accident' | 'roadworks' | 'congestion';
+/** 'slowdown': a sudden speed drop measured by a sensor (METR-LA has no accident labels). */
+export type IncidentKind = 'accident' | 'roadworks' | 'congestion' | 'slowdown';
 
 export type KmPoint = [number, number];
 
@@ -39,6 +40,8 @@ export interface RoadNetwork {
   edges: RoadEdge[];
   coast: KmPoint[];
   bounds: Bounds;
+  /** Latitude/longitude of the km plane's origin (x = east, y = north of it). */
+  origin?: { lat: number; lon: number };
 }
 
 export interface TripRoute {
@@ -82,6 +85,9 @@ export interface Incident {
   y: number;
   kind: IncidentKind;
   minutes_active: number;
+  /** Speed the sensor measures now, and 15 min before (slowdowns). */
+  speed_kmh?: number;
+  before_kmh?: number;
 }
 
 export interface RerouteOffer {
@@ -129,6 +135,8 @@ export interface TripInsight {
     edges: number;
     worst: { name: string; observed_kmh: number; free_kmh: number; in_km: number } | null;
   };
+  /** Next ~8 km of the route: harmonic-mean speed measured now and forecast by the ML for +15 min. */
+  ml?: { km: number; now_kmh: number; forecast_kmh: number };
   forecast_check: { samples: number; mae_kmh: number | null; persistence_mae_kmh: number | null };
   planner: {
     nodes: number;
@@ -176,8 +184,12 @@ export type TrafficLayer = 'predicted' | 'observed';
 export const SLOW_RATIO = 0.7;
 export const JAM_RATIO = 0.4;
 
-/** The replay runs in real time: every 1 s poll advances the traffic data and the car by one second. */
-export const TRIP_STEP_SECONDS = 1;
+/** The replay runs 5x faster than real time: every 1 s poll advances the data and the car by 5 s (backend REPLAY_STEP_S). */
+export const TRIP_STEP_SECONDS = 5;
+/** Real time while a reroute offer waits for an answer. */
+export const OFFER_STEP_SECONDS = 1;
+/** An unanswered offer keeps the current route after this many seconds (backend OFFER_TIMEOUT_S). */
+export const OFFER_TTL_S = 20;
 
 export const TRIP_POLL_MS = 1000;
 

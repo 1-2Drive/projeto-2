@@ -7,9 +7,9 @@ const STORAGE_KEY = 'trip.insights.open';
 
 function readOpen(): boolean {
   try {
-    return localStorage.getItem(STORAGE_KEY) !== '0';
+    return localStorage.getItem(STORAGE_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 

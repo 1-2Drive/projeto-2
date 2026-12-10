@@ -12,6 +12,7 @@ const insight = (mae: number | null, persistence: number | null): TripInsight =>
 
 function render(i: TripInsight): HTMLElement {
   localStorage.clear();
+  localStorage.setItem('trip.insights.open', '1');
   const fixture = TestBed.createComponent(TripInsights);
   fixture.componentRef.setInput('insight', i);
   fixture.componentRef.setInput('etaMin', 44);

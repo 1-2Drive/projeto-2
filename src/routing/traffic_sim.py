@@ -25,7 +25,10 @@ SLOW_RATIO, JAM_RATIO = 0.7, 0.4
 CONGESTION_RATIO = 0.4
 MAX_STEP_S = 30.0
 OFFER_TIMEOUT_S = 20.0  # like Waze, an unanswered offer keeps the current route
-FIRST_REPLAN_S = 20.0  # the replay starts this long before the next 5-minute sample, so the first re-plan comes soon
+FIRST_REPLAN_S = 60.0  # the replay starts this long before the next 5-minute sample, so the first re-plan comes soon
+REPLAY_STEP_S = 5.0  # trip seconds the app advances per poll (TRIP_STEP_SECONDS in the web app): a 5x replay
+SLOWDOWN_LOOKBACK = 3  # samples (15 min): a sudden real drop, the speed-only analogue of incident detection
+SLOWDOWN_RATIO, SLOWDOWN_KMH, SLOWDOWN_FREE = 0.5, 30.0, 0.5
 MINE_CANDIDATES = 250
 RUSH_HOURS = (range(7, 10), range(16, 19))
 LABELS = ["fastest", "balanced", "relaxed"]
@@ -51,7 +54,7 @@ class LiveTraffic:
         return self.refresh()
 
     def refresh(self) -> bool:
-        idx = int(self.t)
+        idx = int(self.t + 1e-9)  # summed steps must not miss a sample by float rounding
         if idx == self.idx:
             return False
         self.idx = idx
@@ -102,6 +105,15 @@ class LiveTraffic:
                 k += 1
             out.append((float(ratio[s]), int(s), k))
         return [{"sensor": s, "ratio": r, "minutes": k * STEP_S / 60.0} for r, s, k in sorted(out)[:limit]]
+
+    def slowdowns(self) -> List[dict]:
+        """Sensors whose measured speed suddenly collapsed in the last 15 min (halved, by 30+ km/h, now under half of
+        free flow): the signature incident-detection algorithms look for. Only measured data, no labels invented."""
+        if self.idx < SLOWDOWN_LOOKBACK:
+            return []
+        before, now = self.ds.X[self.idx - SLOWDOWN_LOOKBACK], self.observed_s
+        hit = (now <= SLOWDOWN_RATIO * before) & (before - now >= SLOWDOWN_KMH) & (now < SLOWDOWN_FREE * self.ds.free_flow)
+        return [{"sensor": int(s), "before_kmh": float(before[s]), "now_kmh": float(now[s])} for s in np.flatnonzero(hit)]
 
 
 @dataclass
@@ -185,10 +197,11 @@ class TripManager:
         return max(OFFER_MIN_SAVING_MIN, OFFER_MIN_SAVING_PCT * cur_min)
 
     def _pick_start(self, origin: str, destination: str, arrive_by: Optional[float]):
-        """A real moment of the test period at which, within the next one or two 5-minute samples, the forecasts make
-        another route clearly better than the one the planner picks now. Nothing is altered: the replay just starts
-        there, so the re-planning has something real to react to. Falls back to any congested rush hour."""
-        fallback = None
+        """A real moment of the test period at which, at the next 5-minute sample, the forecasts make another route
+        clearly better than the one the planner picks now; among those, the one with the biggest real saving. Each
+        candidate is confirmed by a dry run of the replay itself. Nothing is altered: the replay just starts there,
+        so the re-planning has something real to react to. Falls back to any congested rush hour."""
+        scored = []
         for idx in self.rng.permutation(self.starts)[:MINE_CANDIDATES]:
             idx = int(idx)
             found = diverse_routes(self.net, origin, destination, self._minutes_fn(self.forecast(idx)))
@@ -201,18 +214,16 @@ class TripManager:
             if len(nodes) < 3:
                 continue
             first = self.net.edge_between(nodes[0], nodes[1])
-            for k in (1, 2):
-                # same question _replan will ask once the car is on the first edge: is there a clearly faster way on
-                fk = self._minutes_fn(self.forecast(idx + k))
-                cur = path_minutes(self.net, nodes[1:], fk)
-                best = astar(self.net, nodes[1], destination, fk, banned_nodes={origin})
-                if best is not None and cur - best[0] - gap >= self._needed(cur + fk(first)):
-                    if k == 1 and self._offers_first(origin, destination, arrive_by, idx):
-                        return idx, k
-                    fallback = fallback or (idx, k)
-                    break
-        if fallback:
-            return fallback
+            f1 = self._minutes_fn(self.forecast(idx + 1))
+            cur = path_minutes(self.net, nodes[1:], f1)
+            best = astar(self.net, nodes[1], destination, f1, banned_nodes={origin})
+            if best is not None:
+                saving = cur - best[0] - gap
+                if saving >= self._needed(cur + f1(first)):
+                    scored.append((saving, idx))
+        for _, idx in sorted(scored, reverse=True)[:12]:
+            if self._offers_first(origin, destination, arrive_by, idx):
+                return idx, 1
         return int(self.rng.choice(self.starts)), 0
 
     def _offers_first(self, origin: str, destination: str, arrive_by: Optional[float], idx: int) -> bool:
@@ -220,8 +231,8 @@ class TripManager:
         trip = self._build(origin, destination, arrive_by, idx, 1)
         if trip is None:
             return False
-        for _ in range(int(FIRST_REPLAN_S) + 2):  # the app advances the replay 1 s per poll
-            self._advance(trip, 1.0)
+        for _ in range(int(FIRST_REPLAN_S / REPLAY_STEP_S) + 2):  # exactly as the app polls
+            self._advance(trip, REPLAY_STEP_S)
             if trip.replan is not None:
                 break
         return trip.offer is not None
@@ -407,13 +418,22 @@ class TripManager:
             ratio = obs / free
             edges.append({"id": eid, "speed_kmh": round(obs, 1), "predicted_kmh": round(live.forecast[eid], 1),
                           "free_kmh": round(free, 1), "status": "jam" if ratio < JAM_RATIO else "slow" if ratio < SLOW_RATIO else "free"})
-        incidents = []
-        for c in live.congestion():
+        incidents, seen = [], set()
+        for c in live.slowdowns():
             sid = live.ds.sensor_ids[c["sensor"]]
             if sid in net.nodes and net.out[sid]:
                 n = net.nodes[sid]
-                incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y,
-                                  "kind": "congestion", "minutes_active": round(c["minutes"], 1)})
+                seen.add(sid)
+                incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y, "kind": "slowdown",
+                                  "speed_kmh": round(c["now_kmh"]), "before_kmh": round(c["before_kmh"]),
+                                  "minutes_active": SLOWDOWN_LOOKBACK * STEP_S / 60.0})
+        for c in live.congestion():
+            sid = live.ds.sensor_ids[c["sensor"]]
+            if sid in net.nodes and net.out[sid] and sid not in seen:
+                n = net.nodes[sid]
+                incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y, "kind": "congestion",
+                                  "speed_kmh": round(float(live.observed_s[c["sensor"]])),
+                                  "minutes_active": round(c["minutes"], 1)})
         offer = None
         if trip.offer:
             offer = {k: v for k, v in trip.offer.items() if k not in ("t_s", "idx")}
@@ -423,9 +443,19 @@ class TripManager:
             ahead.append((live.observed[r.id] / r.speed_limit_kmh, r, dist))
             dist += r.length_km
         worst = min(ahead, key=lambda t: t[0]) if ahead else None
+        near, km = [e] + [t[1] for t in ahead], 0.0
+        horizon = []
+        for r in near:
+            horizon.append(r)
+            km += r.length_km
+            if km >= 8.0:
+                break
+        hours_now = sum(r.length_km / live.observed[r.id] for r in horizon)
+        hours_fc = sum(r.length_km / live.forecast[r.id] for r in horizon)
         insight = {
             "edge": {"name": e.name, "observed_kmh": round(live.observed[e.id], 1), "predicted_kmh": round(live.forecast[e.id], 1),
                      "free_kmh": round(e.speed_limit_kmh, 1)},
+            "ml": {"km": round(km, 1), "now_kmh": round(km / hours_now, 1), "forecast_kmh": round(km / hours_fc, 1)},
             "ahead": {"slow_edges": sum(1 for t in ahead if t[0] < SLOW_RATIO), "jam_edges": sum(1 for t in ahead if t[0] < JAM_RATIO),
                       "edges": len(ahead),
                       "worst": None if worst is None else {"name": worst[1].name, "observed_kmh": round(live.observed[worst[1].id], 1),

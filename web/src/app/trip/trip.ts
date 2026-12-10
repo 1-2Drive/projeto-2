@@ -1,41 +1,36 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, computed, effect, inject, input, signal, untracked } from '@angular/core';
 
-
-import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
-import { MapFocus, RouteOverlay, TripMap } from './trip-map';
+import { lerpCar } from './trip-camera';
+import { MapFocus, RouteOverlay, routePoint } from './trip-geo';
+import { TripGeoMap } from './trip-geo-map';
 import { TripScene } from './trip-scene';
-import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, Replan, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, OFFER_TTL_S, Replan, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 
 const ROUTE_COLORS: Record<RouteLabel, string> = { fastest: '#ff3d81', balanced: '#ffb02e', relaxed: '#a66bff' };
-const DRIVE_COLOR = '#ff5fa8';
-const OFFER_CURRENT_COLOR = '#b9a1b8';
-const OFFER_NEW_COLOR = '#00e5ff';
-/** Visible radius of the radar minimap and of the follow camera (km). */
-const RADAR_KM = 3;
+const DRIVE_COLOR = '#ff3d81';
+const ALT_COLORS = ['#00e5ff', '#a66bff'];
+/** Visible radius of the minimap and of the 2D follow view (km). */
+const MINI_KM = 2.5;
 const FOLLOW_KM = 4;
-const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', roadworks: 'Roadworks', congestion: 'Congestion' };
-/** The camera is settled when it is this close to its target (km, and zoom ratio). */
-const SETTLED_KM = 1e-3;
-const SETTLED_RATIO = 1e-3;
-const INTRO_MS = 4000;
-/** How long the "Recalculating routes" card stays after a re-plan that keeps the route (ms). */
-const REPLAN_CARD_MS = 7000;
-/** Colours of the re-plan candidates: the current route, then the alternatives. */
-const CANDIDATE_COLORS = { current: '#ff5fa8', others: ['#00e5ff', '#a66bff'] };
+const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', roadworks: 'Roadworks', congestion: 'Congestion', slowdown: 'Sudden slowdown' };
+/** How long the minimap stays expanded after a re-plan that keeps the route (ms). */
+const REPLAN_SHOW_MS = 6000;
+/** Default trip: the city pair whose alternative routes differ the most in the METR-LA data (largest real savings). */
+const DEFAULT_PAIR = ['Downtown LA', 'Van Nuys'];
 
 function layerStatus(kmh: number, free: number): TrafficStatus {
   const ratio = free > 0 ? kmh / free : 1;
   return ratio < JAM_RATIO ? 'jam' : ratio < SLOW_RATIO ? 'slow' : 'free';
 }
 
-/** Trip mode: a full-screen stylised map, the planner, the drive with live traffic and the reroute offers. */
+/** Trip mode: real map planner, then a 3D drive with a minimap of every candidate route and Waze-like reroute offers. */
 @Component({
   selector: 'app-trip',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, TripMap, TripScene, TripInsights],
+  imports: [DecimalPipe, TripGeoMap, TripScene, TripInsights],
   templateUrl: './trip.html',
   styleUrl: './trip.scss',
   host: { '[class.see-through]': 'seeThrough()' },
@@ -47,27 +42,42 @@ export class Trip {
 
   private readonly originPick = signal<string | null>(null);
   private readonly destinationPick = signal<string | null>(null);
+  /** Which end the next click on the map sets. */
+  protected readonly pickNext = signal<'from' | 'to'>('from');
   protected readonly arriveBy = signal<number | null>(null);
 
   protected readonly cities = computed(() => this.trip.network()?.nodes.filter((n) => n.kind === 'city') ?? []);
-  protected readonly origin = computed(() => this.originPick() ?? this.defaultPlace('braga', 0));
-  protected readonly destination = computed(() => this.destinationPick() ?? this.defaultPlace('porto', 1));
+  protected readonly origin = computed(() => this.originPick() ?? this.defaultPlace(DEFAULT_PAIR[0], 0));
+  protected readonly destination = computed(() => this.destinationPick() ?? this.defaultPlace(DEFAULT_PAIR[1], 1));
+  /** Cities, plus any sensor picked on the map. */
+  protected readonly places = computed(() => {
+    const nodes = this.trip.network()?.nodes ?? [];
+    const extra = nodes.filter((n) => n.kind !== 'city' && (n.id === this.origin() || n.id === this.destination()));
+    return [...this.cities(), ...extra];
+  });
+  protected readonly endpoints = computed(() => ({ from: this.origin() || null, to: this.destination() || null }));
 
   protected readonly planning = computed(() => ['idle', 'planning', 'planned'].includes(this.trip.status()));
   protected readonly driving = computed(() => ['driving', 'offer', 'arrived'].includes(this.trip.status()));
 
-  /** While driving: the 3D scene (the ego decided by the ML + A*) or the full 2D map. A reroute offer always uses the map. */
   protected readonly driveView = signal<'3d' | 'map'>('3d');
   /**
-   * The route the 3D street is built for: sensor nodes and its length when the drive (or a reroute) began.
+   * The route the drive (or the last reroute) began with: its edges, sensor nodes and length.
    * The backend's route_edges only hold what is still ahead, so the base is kept until the route changes.
    */
-  private readonly base = signal<{ id: string; edges: Set<string>; nodes: string[]; km: number } | null>(null);
+  private readonly base = signal<{ id: string; edges: string[]; nodes: string[]; km: number } | null>(null);
   protected readonly routeNodes = computed(() => this.base()?.nodes ?? []);
   protected readonly fraction = computed(() => {
     const state = this.trip.state();
     const base = this.base();
     return state && base && base.km > 0 ? Math.min(Math.max(1 - state.remaining_km / base.km, 0), 1) : 0;
+  });
+  /** `fraction` eased between the 1 s polls, and the car on the real road geometry at that point. */
+  private readonly smoothFraction = signal(0);
+  protected readonly geoCar = computed(() => {
+    const network = this.trip.network();
+    const base = this.base();
+    return network && base ? routePoint(network, base.edges, this.smoothFraction()) : null;
   });
   protected readonly show3d = computed(() => this.active() && ['driving', 'offer'].includes(this.trip.status()) && this.driveView() === '3d');
   protected readonly seeThrough = computed(() => !this.active() || this.show3d());
@@ -77,16 +87,20 @@ export class Trip {
     const state = this.trip.state();
     const edges = this.trip.network()?.edges;
     if (!state || !edges) return [];
-    const length = new Map(edges.map((e) => [e.id, e.length_km]));
-    const name = new Map(edges.map((e) => [e.id, e.name]));
+    const byId = new Map(edges.map((e) => [e.id, e]));
     const from = Math.max(state.route_edges.indexOf(state.car.edge), 0);
-    const out: { id: string; kind: IncidentKind; name: string; km: number }[] = [];
+    const out: { id: string; kind: IncidentKind; km: number; speed?: number; before?: number }[] = [];
     let km = 0;
-    for (const id of state.route_edges.slice(from)) {
-      for (const i of state.incidents.filter((x) => x.edge === id)) out.push({ id: i.id, kind: i.kind, name: name.get(id) ?? id, km });
-      km += length.get(id) ?? 0;
-    }
-    return out.slice(0, 3);
+    // An incident is measured at a sensor (its edge's start node): it is ahead if the route
+    // still goes through that sensor, whichever of the sensor's links the route uses.
+    state.route_edges.slice(from).forEach((id, n) => {
+      const sensor = n > 0 ? byId.get(id)?.a : undefined;
+      for (const i of state.incidents.filter((x) => x.edge === id || x.edge.split('>')[0] === sensor)) {
+        out.push({ id: i.id, kind: i.kind, km, speed: i.speed_kmh, before: i.before_kmh });
+      }
+      km += byId.get(id)?.length_km ?? 0;
+    });
+    return out;
   });
 
   protected readonly plannedMin = computed(() => this.trip.selectedRoute()?.eta_min ?? null);
@@ -98,94 +112,60 @@ export class Trip {
     return edges.map((e) => ({ ...e, status: layerStatus(e.speed_kmh, e.free_kmh) }));
   });
 
-  protected readonly overlays = computed<RouteOverlay[]>(() => {
-    if (this.trip.status() === 'offer') return this.offerOverlays();
-    if (this.driving()) {
-      const state = this.trip.state();
-      return state ? [{ id: 'drive', edges: state.route_edges, color: DRIVE_COLOR, width: 7, glow: true, opacity: 0.5 }] : [];
-    }
+  protected readonly planOverlays = computed<RouteOverlay[]>(() => {
     const selected = this.trip.selectedId();
     return this.trip
       .routes()
-      .map((r) => ({
-        id: r.id,
-        edges: r.edges,
-        color: ROUTE_COLORS[r.label] ?? DRIVE_COLOR,
-        width: r.id === selected ? 7 : 3,
-        glow: r.id === selected,
-        opacity: r.id === selected ? 1 : 0.7,
-      }))
+      .map((r) => ({ id: r.id, edges: r.edges, color: ROUTE_COLORS[r.label] ?? DRIVE_COLOR, width: r.id === selected ? 8 : 4, glow: r.id === selected, opacity: r.id === selected ? 1 : 0.75 }))
       .sort((a, b) => Number(a.glow) - Number(b.glow));
   });
+  protected readonly planFit = computed(() => this.trip.routes().flatMap((r) => r.edges));
 
-  protected readonly radar = computed<MapFocus | null>(() => {
-    const car = this.car();
-    return car ? { x: car.x, y: car.y, radiusKm: RADAR_KM } : null;
-  });
-
-  protected readonly offerOverlays = computed<RouteOverlay[]>(() => {
-    const offer = this.trip.offer();
-    const state = this.trip.state();
-    if (!offer || !state) return [];
-    return [
-      { id: 'current', edges: state.route_edges, color: OFFER_CURRENT_COLOR, width: 5, opacity: 0.8 },
-      { id: 'new', edges: offer.new_route.edges, color: OFFER_NEW_COLOR, width: 6, glow: true },
-    ];
-  });
-
-  protected readonly offerFocus = computed<MapFocus | null>(() => {
-    const offer = this.trip.offer();
-    const network = this.trip.network();
-    const state = this.trip.state();
-    return offer && network && state ? overviewFocus(network, [...state.route_edges, ...offer.new_route.edges], this.viewport()) : null;
-  });
-
-  /** The last re-plan, shown on the card for a few seconds (or as long as its reroute offer is open). */
+  /** The last re-plan: expands the minimap for a few seconds (or as long as its offer is open). */
   private readonly replanShown = signal<Replan | null>(null);
   private replanUntil = 0;
   private lastReplanN = 0;
-  protected readonly replanCard = computed(() => (this.active() && this.trip.status() !== 'arrived' ? this.replanShown() : null));
-  /** Name of the real street under the car, from the 3D scene. */
-  protected readonly streetName = signal<string | null>(null);
+  protected readonly replanNow = computed(() => (this.active() && this.trip.status() !== 'arrived' ? this.replanShown() : null));
+  protected readonly miniBig = computed(() => !!this.replanNow() || !!this.trip.offer());
 
-  protected readonly replanColors = computed(() => {
+  /** While driving: your route, plus the alternatives the planner compared at its last re-plan (all the way). */
+  protected readonly driveOverlays = computed<RouteOverlay[]>(() => {
+    const state = this.trip.state();
+    if (!state) return [];
+    const offer = this.trip.offer();
+    const alts = (state.replan?.candidates ?? []).filter((c) => !c.current).map((c) => c.edges);
+    const out: RouteOverlay[] = alts.map((edges, i) => ({ id: `alt${i}`, edges, color: ALT_COLORS[i % 2], width: 4, opacity: 0.85 }));
+    if (offer) out.push({ id: 'offer', edges: offer.new_route.edges, color: ALT_COLORS[0], width: 7, glow: true });
+    out.push({ id: 'drive', edges: state.route_edges, color: DRIVE_COLOR, width: 6, glow: !offer, opacity: offer ? 0.6 : 1 });
+    return out;
+  });
+  protected readonly driveFit = computed(() => this.driveOverlays().flatMap((o) => o.edges));
+  /** Small minimap: heading-up around the car; expanded: every candidate route. */
+  protected readonly miniFocus = computed<MapFocus | null>(() => {
+    const car = this.geoCar();
+    return car && !this.miniBig() ? { x: car.x, y: car.y, radiusKm: MINI_KM } : null;
+  });
+  protected readonly followFocus = computed<MapFocus | null>(() => {
+    const car = this.geoCar();
+    return car && this.trip.status() !== 'arrived' ? { x: car.x, y: car.y, radiusKm: FOLLOW_KM } : null;
+  });
+  protected readonly candidateList = computed(() => {
+    const rp = this.replanNow();
     let alt = 0;
-    return (this.replanCard()?.candidates ?? []).map((c) => (c.current ? CANDIDATE_COLORS.current : CANDIDATE_COLORS.others[alt++ % 2]));
+    return (rp?.candidates ?? []).map((c) => ({ ...c, color: c.current ? DRIVE_COLOR : ALT_COLORS[alt++ % 2] }));
   });
 
-  protected readonly replanOverlays = computed<RouteOverlay[]>(() => {
-    const rp = this.replanCard();
-    const colors = this.replanColors();
-    if (!rp) return [];
-    return rp.candidates
-      .map((c, i) => ({ id: `c${i}`, edges: c.edges, color: colors[i], width: c.current ? 5 : 6, glow: !c.current && i === 0, opacity: 0.95 }))
-      .sort((a, b) => Number(a.glow) - Number(b.glow));
-  });
-
-  protected readonly replanFocus = computed<MapFocus | null>(() => {
-    const rp = this.replanCard();
-    const network = this.trip.network();
-    return rp && network ? overviewFocus(network, rp.candidates.flatMap((c) => c.edges)) : null;
-  });
-
+  protected readonly offerTtl = OFFER_TTL_S;
   protected readonly routeColors = ROUTE_COLORS;
   protected readonly incidentLabels = INCIDENT_LABELS;
-
-  /** Camera (eased every frame) and car (interpolated between the 1 s polls). */
-  protected readonly camera = signal<MapFocus | null>(null);
+  /** Name of the real street under the car, from the 3D scene. */
+  protected readonly streetName = signal<string | null>(null);
+  /** Car eased between the 1 s polls (for the 3D scene). */
   protected readonly car = signal<CarState | null>(null);
-  /** Keeps the overview clear of the planner panel. */
-  protected readonly shift = computed(() => (this.planning() && this.viewWidth() > 700 ? 170 : 0));
-  private readonly viewHeight = signal(typeof innerHeight === 'undefined' ? 800 : innerHeight);
-  private viewport() {
-    return { w: this.viewWidth(), h: this.viewHeight(), shift: this.shift() };
-  }
-  private readonly viewWidth = signal(typeof innerWidth === 'undefined' ? 1200 : innerWidth);
 
-  private introUntil = 0;
   private segment: { from: CarState; to: CarState; t0: number } | null = null;
+  private fracSegment = { from: 0, to: 0, t0: 0 };
   private raf = 0;
-  private last = 0;
 
   constructor() {
     if (!this.trip.network()) void this.trip.load();
@@ -202,7 +182,16 @@ export class Trip {
       });
     });
 
-    // Once the driver answers (or the offer expires) the card has done its job.
+    effect(() => {
+      const f = this.fraction();
+      untracked(() => {
+        const cur = this.smoothFraction();
+        // A new route restarts at 0; otherwise ease from where the car is drawn now.
+        this.fracSegment = { from: f < cur ? f : cur, to: f, t0: performance.now() };
+      });
+    });
+
+    // Once the driver answers (or the offer expires) the expanded minimap has done its job.
     let hadOffer = false;
     effect(() => {
       const open = !!this.trip.offer();
@@ -220,15 +209,9 @@ export class Trip {
         if (rp.n !== this.lastReplanN) {
           this.lastReplanN = rp.n;
           this.replanShown.set(rp);
-          this.replanUntil = performance.now() + REPLAN_CARD_MS;
+          this.replanUntil = performance.now() + REPLAN_SHOW_MS;
         }
       });
-    });
-
-    // The first seconds of a trip show the whole route with the car on it, then the camera closes in.
-    effect(() => {
-      if (this.trip.status() === 'driving') untracked(() => (this.introUntil ||= performance.now() + INTRO_MS));
-      else untracked(() => (this.introUntil = 0));
     });
 
     effect(() => {
@@ -241,59 +224,26 @@ export class Trip {
         }
         const base = this.base();
         const edges = state.route_edges;
-        if (!edges.length || (base && base.id === state.route_id && edges.every((id) => base.edges.has(id)))) return;
-        this.base.set({ id: state.route_id, edges: new Set(edges), nodes: [edges[0].split('>')[0], ...edges.map((id) => id.split('>')[1])], km: state.remaining_km });
+        if (!edges.length || (base && base.id === state.route_id && edges.every((id) => base.edges.includes(id)))) return;
+        this.base.set({ id: state.route_id, edges, nodes: [edges[0].split('>')[0], ...edges.map((id) => id.split('>')[1])], km: state.remaining_km });
       });
     });
 
     if (typeof requestAnimationFrame === 'undefined') return;
-    afterNextRender(() => {
-      this.last = performance.now();
-      this.raf = requestAnimationFrame(this.frame);
-    });
+    afterNextRender(() => (this.raf = requestAnimationFrame(this.frame)));
     inject(DestroyRef).onDestroy(() => cancelAnimationFrame(this.raf));
   }
 
   private readonly frame = (now: number): void => {
-    const dt = Math.min((now - this.last) / 1000, 0.1);
-    this.last = now;
-    this.viewWidth.set(innerWidth);
-    this.viewHeight.set(innerHeight);
     if (this.replanShown() && now > this.replanUntil && !this.trip.offer()) this.replanShown.set(null);
     const seg = this.segment;
     if (seg) this.car.set(lerpCar(seg.from, seg.to, (now - seg.t0) / TRIP_POLL_MS));
-    const target = this.cameraTarget();
-    if (target) {
-      const cur = this.camera();
-      const next = cur ? easeFocus(cur, target, dt) : target;
-      const settled =
-        cur !== null &&
-        Math.hypot(next.x - target.x, next.y - target.y) < SETTLED_KM &&
-        Math.abs(next.radiusKm / target.radiusKm - 1) < SETTLED_RATIO;
-      // Follow mode moves with the car every frame; a settled overview does not need more renders.
-      if (!(settled && this.trip.status() !== 'driving')) this.camera.set(settled ? target : next);
-    }
+    const fs = this.fracSegment;
+    const t = Math.min(Math.max((now - fs.t0) / TRIP_POLL_MS, 0), 1);
+    const f = fs.from + (fs.to - fs.from) * t;
+    if (f !== this.smoothFraction()) this.smoothFraction.set(f);
     this.raf = requestAnimationFrame(this.frame);
   };
-
-  /** Planning: overview of the routes; driving: follow the car; offer: zoom out to current + alternative. */
-  private cameraTarget(): MapFocus | null {
-    const network = this.trip.network();
-    if (!network) return null;
-    switch (this.trip.status()) {
-      case 'driving': {
-        const car = this.car();
-        if (performance.now() < this.introUntil) return overviewFocus(network, this.trip.state()?.route_edges, this.viewport());
-        return car ? { x: car.x, y: car.y, radiusKm: FOLLOW_KM } : null;
-      }
-      case 'offer':
-        return this.offerFocus();
-      case 'arrived':
-        return overviewFocus(network, this.trip.state()?.route_edges, this.viewport());
-      default:
-        return overviewFocus(network, this.trip.routes().flatMap((r) => r.edges), this.viewport());
-    }
-  }
 
   protected pickOrigin(id: string): void {
     this.originPick.set(id);
@@ -301,6 +251,13 @@ export class Trip {
 
   protected pickDestination(id: string): void {
     this.destinationPick.set(id);
+  }
+
+  /** A click on the map sets the origin, then the destination, then the origin again… */
+  protected pickOnMap(id: string): void {
+    if (this.pickNext() === 'from') this.originPick.set(id);
+    else this.destinationPick.set(id);
+    this.pickNext.update((p) => (p === 'from' ? 'to' : 'from'));
   }
 
   protected setArriveBy(raw: string): void {
@@ -313,9 +270,8 @@ export class Trip {
     if (from && to) void this.trip.plan(from, to, this.arriveBy());
   }
 
-  /** The place whose name matches the default pair (Braga → Porto), else the n-th city. */
   private defaultPlace(name: string, fallbackIndex: number): string {
     const cities = this.cities();
-    return (cities.find((c) => c.name.toLowerCase().includes(name)) ?? cities[fallbackIndex])?.id ?? '';
+    return (cities.find((c) => c.name === name) ?? cities[fallbackIndex])?.id ?? '';
   }
 }

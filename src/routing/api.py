@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import Body, FastAPI, Request
@@ -11,10 +13,18 @@ from .real_traffic import RealTraffic
 from .streets import Streets
 from .traffic_sim import TripManager
 
+EDGE_PATHS = Path("data/processed/metr_la_edge_paths.json")
+
 
 def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
     trips = TripManager(traffic)
     network_json = trips.net.to_json()
+    network_json["origin"] = {"lat": trips.net.origin[0], "lon": trips.net.origin[1]}
+    if EDGE_PATHS.exists():  # real road geometry of the sensor links (scripts/build_edge_paths.py)
+        real = json.loads(EDGE_PATHS.read_text())
+        for e in network_json["edges"]:
+            if real.get(e["id"]):
+                e["path"] = real[e["id"]]
     streets = Streets(trips.net)
 
     @app.get("/route/network")

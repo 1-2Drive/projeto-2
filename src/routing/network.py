@@ -143,7 +143,7 @@ def build_real_network(sensor_ids: Sequence[str], lat: np.ndarray, lon: np.ndarr
         ff = float(0.5 * (free_flow_kmh[i] + free_flow_kmh[j]))
         kind = "motorway" if ff >= tertiles[1] else "primary" if ff >= tertiles[0] else "secondary"
         eid = f"{a}>{b}"
-        name = f"Via perto de {nearest_place(0.5 * (x[i] + x[j]), 0.5 * (y[i] + y[j]))}"
+        name = f"Road near {nearest_place(0.5 * (x[i] + x[j]), 0.5 * (y[i] + y[j]))}"
         edge = Edge(eid, a, b, name, kind, float(dist[i, j]), ff, ((float(x[i]), float(y[i])), (float(x[j]), float(y[j]))))
         net.edges[eid] = edge
         net.out[a].append((eid, b))

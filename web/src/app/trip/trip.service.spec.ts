@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { TripService } from './trip.service';
-import { TripState } from './trip.model';
+import { OFFER_STEP_SECONDS, TRIP_STEP_SECONDS, TripState } from './trip.model';
 
 function state(over: Partial<TripState> = {}): TripState {
   return {
@@ -63,7 +63,7 @@ describe('TripService', () => {
 
   const steps = () => calls.filter((c) => c.path === '/route/t1/step');
 
-  it('polls /step every second one simulated second per second (real time)', async () => {
+  it('polls /step every second, replaying TRIP_STEP_SECONDS of data per second', async () => {
     const trip = TestBed.inject(TripService);
     await trip.plan('a', 'b', null);
     expect(trip.status()).toBe('planned');
@@ -72,7 +72,7 @@ describe('TripService', () => {
     trip.start();
     await vi.advanceTimersByTimeAsync(2000);
     expect(trip.clock()).toBe('Tue 18:25');
-    expect(steps().map((c) => c.body)).toEqual([{ seconds: 1 }, { seconds: 1 }]);
+    expect(steps().map((c) => c.body)).toEqual([{ seconds: TRIP_STEP_SECONDS }, { seconds: TRIP_STEP_SECONDS }]);
   });
 
   it('keeps driving while an offer is shown and sends the answer', async () => {
@@ -87,6 +87,7 @@ describe('TripService', () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     expect(steps()).toHaveLength(2);
+    expect(steps()[1].body).toEqual({ seconds: OFFER_STEP_SECONDS });
     expect(trip.status()).toBe('offer');
 
     await trip.answerOffer(true);
