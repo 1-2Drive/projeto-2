@@ -256,7 +256,8 @@ export class TripMap {
     });
   }
 
-  private readonly edgeById = computed(() => new Map(this.network().edges.map((e) => [e.id, e])));
+  /** SVG path of every road, built once per network (the traffic polls only change colours). */
+  private readonly pathById = computed(() => new Map(this.network().edges.map((e) => [e.id, pathData(e.path)])));
 
   /** Scale (px per km), screen centre and world centre of the current view. */
   private readonly view = computed(() => {
@@ -289,7 +290,7 @@ export class TripMap {
       return {
         id: e.id,
         opacity: onRoute.size && !onRoute.has(e.id) ? 0.3 : 1,
-        d: pathData(e.path),
+        d: this.pathById().get(e.id) ?? '',
         width: ROAD_WIDTHS[e.kind],
         color: live ? TRAFFIC_COLORS[live] : ROAD_COLORS[e.kind],
         live: live !== undefined,
@@ -298,15 +299,8 @@ export class TripMap {
   });
 
   protected readonly overlayPaths = computed(() => {
-    const byId = this.edgeById();
-    return this.overlays().map((o) => ({
-      ...o,
-      d: o.edges
-        .map((id) => byId.get(id))
-        .filter((e) => e !== undefined)
-        .map((e) => pathData(e.path))
-        .join(''),
-    }));
+    const paths = this.pathById();
+    return this.overlays().map((o) => ({ ...o, d: o.edges.map((id) => paths.get(id) ?? '').join('') }));
   });
 
   protected readonly coastPath = computed(() => pathData(this.network().coast));

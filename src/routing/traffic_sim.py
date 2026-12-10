@@ -17,14 +17,16 @@ import numpy as np
 import pandas as pd
 
 from .network import MIN_SPEED_KMH, Edge, Network, astar, build_real_network, diverse_routes, path_minutes
-from .real_traffic import STEP_S, RealTraffic
+from .real_traffic import HORIZONS, STEP_S, RealTraffic
 
 OFFER_MIN_SAVING_MIN = 1.0
 OFFER_MIN_SAVING_PCT = 0.04
 SLOW_RATIO, JAM_RATIO = 0.7, 0.4
 CONGESTION_RATIO = 0.4
 MAX_STEP_S = 30.0
-OFFER_CHECK_S = 60.0  # the best alternative is looked for every simulated minute
+OFFER_TIMEOUT_S = 20.0  # like Waze, an unanswered offer keeps the current route
+FIRST_REPLAN_S = 20.0  # the replay starts this long before the next 5-minute sample, so the first re-plan comes soon
+MINE_CANDIDATES = 250
 RUSH_HOURS = (range(7, 10), range(16, 19))
 LABELS = ["fastest", "balanced", "relaxed"]
 
@@ -32,8 +34,9 @@ LABELS = ["fastest", "balanced", "relaxed"]
 class LiveTraffic:
     """The replay clock plus what the planner may know at that clock."""
 
-    def __init__(self, rt: RealTraffic, net: Network, col: Dict[str, int], start: float):
+    def __init__(self, rt: RealTraffic, net: Network, col: Dict[str, int], start: float, forecast=None):
         self.rt, self.net, self.ds = rt, net, rt.ds
+        self.forecast_at = forecast or (lambda i: self.rt.forecaster.predict(self.ds, i)[15])
         self.t = float(start)
         self.ia = {eid: col[e.a] for eid, e in net.edges.items()}
         self.ib = {eid: col[e.b] for eid, e in net.edges.items()}
@@ -57,7 +60,7 @@ class LiveTraffic:
         if self.err_n == 0 and not self.pending:
             # Back-test the hour before the trip starts, so the live check is meaningful from the first second.
             for p in range(idx - lag - 11, idx - lag + 1):
-                old = self.rt.forecaster.predict(self.ds, p)[15]
+                old = self.forecast_at(p)
                 self.err_n += 1
                 self.err_model += float(np.mean(np.abs(old - self.ds.X[p + lag])))
                 self.err_base += float(np.mean(np.abs(self.ds.X[p] - self.ds.X[p + lag])))
@@ -66,7 +69,7 @@ class LiveTraffic:
             self.err_n += 1
             self.err_model += float(np.mean(np.abs(old - self.observed_s)))
             self.err_base += float(np.mean(np.abs(self.ds.X[idx - lag] - self.observed_s)))
-        pred = self.rt.forecaster.predict(self.ds, idx)[15]
+        pred = self.forecast_at(idx)
         self.pending[idx] = np.asarray(pred, dtype=float)
         self.forecast: Dict[str, float] = {}
         self.observed: Dict[str, float] = {}
@@ -119,9 +122,11 @@ class Trip:
     offer: Optional[dict] = None
     accepted: int = 0
     declined: int = 0
-    last_check_s: float = 0.0
-    alt: Optional[dict] = None
-    declined_sigs: set = field(default_factory=set)
+    gap: float = 0.0  # minutes the driver already accepted to lose against the best route (0 after a reroute)
+    replan: Optional[dict] = None
+    replans: int = 0
+    last_fc: Dict[str, float] = field(default_factory=dict)
+    replay: Optional[dict] = None
 
 
 class TripManager:
@@ -131,18 +136,95 @@ class TripManager:
         self.net, self.col = build_real_network(ds.sensor_ids, ds.lat, ds.lon, ds.adjacency, ds.free_flow)
         self.trips: Dict[str, Trip] = {}
         self.rng = np.random.default_rng()
+        self._eids = list(self.net.edges)
+        self._ia = np.array([self.col[self.net.edges[e].a] for e in self._eids])
+        self._ib = np.array([self.col[self.net.edges[e].b] for e in self._eids])
+        self._len = np.array([self.net.edges[e].length_km for e in self._eids])
+        self._fc: Dict[int, np.ndarray] = {}
+        self.starts = self._congested_starts()
+        self.prefetch(np.concatenate([self.starts + k for k in range(3)]))
 
-    def start_step(self, start: Optional[str]) -> float:
-        """Replay start: the given timestamp, or a random weekday rush hour of the test period."""
+    # ---- forecasts (+15 min, batched and cached per 5-minute sample) ---------------
+    def prefetch(self, idxs) -> None:
         ds = self.rt.ds
-        if start is not None:
-            return float(ds.index.get_indexer([pd.Timestamp(start)], method="nearest")[0])
+        need = np.array(sorted({int(i) for i in idxs if int(i) not in self._fc and 0 <= int(i) < ds.T}), dtype=int)
+        model = self.rt.forecaster.models[15]
+        for part in np.array_split(need, max(1, len(need) // 300)) if need.size else []:
+            pred = np.clip(model.predict(ds.features(part, HORIZONS[15])), 2.0, 130.0).reshape(len(part), ds.S)
+            self._fc.update({int(i): row for i, row in zip(part, pred)})
+
+    def forecast(self, idx: int) -> np.ndarray:
+        if idx not in self._fc:
+            self.prefetch([idx])
+        return self._fc[idx]
+
+    def _minutes_fn(self, sensor_kmh: np.ndarray):
+        v = np.maximum(MIN_SPEED_KMH, 2.0 / (1.0 / sensor_kmh[self._ia] + 1.0 / sensor_kmh[self._ib]))
+        table = dict(zip(self._eids, self._len / v * 60.0))
+        return lambda e: table[e.id]
+
+    def _congested_starts(self) -> np.ndarray:
+        """Weekday rush hours of the test period where the network really is congested (top quartile of slow sensors)."""
+        ds = self.rt.ds
         test = np.arange(ds.t_val, ds.T - 24 * 12)
         hours = ds.index[test].hour
-        ok = test[(ds.index[test].dayofweek < 5) & (np.isin(hours, list(RUSH_HOURS[0]) + list(RUSH_HOURS[1])))]
-        # among the rush hours, the ones where the network really is congested (top quartile of the share of slow sensors)
+        ok = test[(ds.index[test].day_of_week < 5) & (np.isin(hours, list(RUSH_HOURS[0]) + list(RUSH_HOURS[1])))]
         slow = (ds.X[ok] / ds.free_flow < CONGESTION_RATIO).mean(axis=1)
-        return float(self.rng.choice(ok[slow >= np.quantile(slow, 0.75)]))
+        return ok[slow >= np.quantile(slow, 0.75)]
+
+    @staticmethod
+    def _choose(etas: List[float], arrive_by: Optional[float]) -> int:
+        """Index of the route the planner picks: the fastest, or with a deadline the slowest one still on time."""
+        if arrive_by is None:
+            return int(np.argmin(etas))
+        on_time = [i for i, e in enumerate(etas) if e <= arrive_by]
+        return max(on_time, key=lambda i: etas[i]) if on_time else int(np.argmin(etas))
+
+    @staticmethod
+    def _needed(cur_min: float) -> float:
+        return max(OFFER_MIN_SAVING_MIN, OFFER_MIN_SAVING_PCT * cur_min)
+
+    def _pick_start(self, origin: str, destination: str, arrive_by: Optional[float]):
+        """A real moment of the test period at which, within the next one or two 5-minute samples, the forecasts make
+        another route clearly better than the one the planner picks now. Nothing is altered: the replay just starts
+        there, so the re-planning has something real to react to. Falls back to any congested rush hour."""
+        fallback = None
+        for idx in self.rng.permutation(self.starts)[:MINE_CANDIDATES]:
+            idx = int(idx)
+            found = diverse_routes(self.net, origin, destination, self._minutes_fn(self.forecast(idx)))
+            if len(found) < 2:
+                continue
+            etas = [c for c, _ in found]
+            k_sel = self._choose(etas, arrive_by)
+            gap = etas[k_sel] - min(etas)
+            nodes = found[k_sel][1]
+            if len(nodes) < 3:
+                continue
+            first = self.net.edge_between(nodes[0], nodes[1])
+            for k in (1, 2):
+                # same question _replan will ask once the car is on the first edge: is there a clearly faster way on
+                fk = self._minutes_fn(self.forecast(idx + k))
+                cur = path_minutes(self.net, nodes[1:], fk)
+                best = astar(self.net, nodes[1], destination, fk, banned_nodes={origin})
+                if best is not None and cur - best[0] - gap >= self._needed(cur + fk(first)):
+                    if k == 1 and self._offers_first(origin, destination, arrive_by, idx):
+                        return idx, k
+                    fallback = fallback or (idx, k)
+                    break
+        if fallback:
+            return fallback
+        return int(self.rng.choice(self.starts)), 0
+
+    def _offers_first(self, origin: str, destination: str, arrive_by: Optional[float], idx: int) -> bool:
+        """Dry run of the replay itself up to its first re-plan: does the real replanner offer a reroute there?"""
+        trip = self._build(origin, destination, arrive_by, idx, 1)
+        if trip is None:
+            return False
+        for _ in range(int(FIRST_REPLAN_S) + 2):  # the app advances the replay 1 s per poll
+            self._advance(trip, 1.0)
+            if trip.replan is not None:
+                break
+        return trip.offer is not None
 
     # ---- planning ---------------------------------------------------------------
     def _route_json(self, live: LiveTraffic, rid: str, nodes: List[str]) -> dict:
@@ -154,10 +236,25 @@ class TripManager:
     def plan(self, origin: str, destination: str, arrive_by: Optional[float], start: Optional[str] = None) -> dict:
         if origin not in self.net.nodes or destination not in self.net.nodes or origin == destination:
             raise ValueError("origem/destino inválidos")
-        live = LiveTraffic(self.rt, self.net, self.col, self.start_step(start))
+        ds = self.rt.ds
+        if start is not None:
+            idx, k = int(ds.index.get_indexer([pd.Timestamp(start)], method="nearest")[0]), 0
+        else:
+            idx, k = self._pick_start(origin, destination, arrive_by)
+        trip = self._build(origin, destination, arrive_by, idx, k)
+        if trip is None:
+            raise ValueError("sem rota entre origem e destino")
+        self.trips[trip.id] = trip
+        return {"trip_id": trip.id, "routes": trip.routes, "selected": trip.selected, "clock": trip.live.clock(),
+                "replay": trip.replay}
+
+    def _build(self, origin: str, destination: str, arrive_by: Optional[float], idx: int, k: int) -> Optional[Trip]:
+        lag = int(15 * 60 // STEP_S)
+        self.prefetch(range(idx - lag - 11, idx + 8))
+        live = LiveTraffic(self.rt, self.net, self.col, idx + 1 - FIRST_REPLAN_S / STEP_S, self.forecast)
         found = diverse_routes(self.net, origin, destination, live.minutes)
         if not found:
-            raise ValueError("sem rota entre origem e destino")
+            return None
         routes = []
         for _, nodes in found:
             r = self._route_json(live, "", nodes)
@@ -166,25 +263,34 @@ class TripManager:
         routes.sort(key=lambda r: r["eta_min"])
         for i, r in enumerate(routes):
             r["id"] = r["label"] = LABELS[0] if i == 0 else LABELS[2] if i == len(routes) - 1 else LABELS[1]
-        on_time = [r for r in routes if r["on_time"]]
-        selected = (on_time[-1] if on_time else routes[0]) if arrive_by is not None else routes[0]
+        selected = routes[self._choose([r["eta_min"] for r in routes], arrive_by)]
         tid = uuid.uuid4().hex[:10]
-        self.trips[tid] = Trip(tid, origin, destination, arrive_by, routes, selected["id"], list(selected["nodes"]), live, selected["eta_min"])
-        return {"trip_id": tid, "routes": routes, "selected": selected["id"], "clock": live.clock()}
+        replay = {"start": live.clock(),
+                  "reason": (f"Real moment of the test period: the sensors' data changes the best route within {5 * k} min"
+                             if k else "Real congested rush hour of the test period")}
+        return Trip(tid, origin, destination, arrive_by, routes, selected["id"], list(selected["nodes"]), live,
+                    selected["eta_min"], gap=selected["eta_min"] - routes[0]["eta_min"], replay=replay)
 
     def select(self, tid: str, rid: str) -> dict:
         trip = self.trips[tid]
         route = next(r for r in trip.routes if r["id"] == rid)
         trip.selected, trip.nodes, trip.idx, trip.frac, trip.planned_min = rid, list(route["nodes"]), 0, 0.0, route["eta_min"]
+        trip.gap = route["eta_min"] - min(r["eta_min"] for r in trip.routes)
         return {"selected": rid}
 
     # ---- replay -----------------------------------------------------------------
     def step(self, tid: str, seconds: float) -> dict:
-        trip, live = self.trips[tid], self.trips[tid].live
-        if trip.arrived or trip.offer is not None:
-            return self._state(trip)
+        """Advance the replay; the car keeps driving while an offer waits for an answer (it expires like in Waze)."""
+        trip = self.trips[tid]
+        if not trip.arrived:
+            self._advance(trip, seconds)
+        return self._state(trip)
+
+    def _advance(self, trip: Trip, seconds: float) -> None:
+        live = trip.live
         remaining = float(min(max(seconds, 1.0), 1800.0))
-        while remaining > 0 and not trip.arrived and trip.offer is None:
+        had_offer = trip.offer is not None
+        while remaining > 0 and not trip.arrived:
             dt = min(MAX_STEP_S, remaining)
             trip.t_s += dt
             remaining -= dt
@@ -200,55 +306,91 @@ class TripManager:
                     trip.arrived, trip.frac = True, 1.0
                 else:
                     trip.idx, trip.frac = trip.idx + 1, 0.0
-            live.advance(dt)
-            if not trip.arrived and trip.t_s - trip.last_check_s >= OFFER_CHECK_S:
-                trip.last_check_s = trip.t_s
-                trip.offer = self._maybe_offer(trip)
-        return self._state(trip)
+            if trip.offer is not None and (trip.t_s - trip.offer["t_s"] > OFFER_TIMEOUT_S or trip.idx != trip.offer["idx"]):
+                self._close_offer(trip, accept=False)
+            if live.advance(dt) and not trip.arrived:
+                self._replan(trip)
+            if trip.offer is not None and not had_offer:
+                break  # hand the new offer to the driver now
 
     def _remaining(self, live: LiveTraffic, nodes: List[str], idx: int, frac: float) -> float:
         first = self.net.edge_between(nodes[idx], nodes[idx + 1])
         return live.minutes(first) * (1 - frac) + path_minutes(self.net, nodes[idx + 1:], live.minutes)
 
-    def _maybe_offer(self, trip: Trip) -> Optional[dict]:
-        live = trip.live
-        end = trip.nodes[trip.idx + 1]
-        cur_edge = self.net.edge_between(trip.nodes[trip.idx], end)
-        cur = self._remaining(live, trip.nodes, trip.idx, trip.frac)
-        best = astar(self.net, end, trip.destination, live.minutes, banned_nodes=frozenset(trip.nodes[: trip.idx + 1]))
-        if best is None:
-            return None
-        new_nodes = trip.nodes[: trip.idx + 1] + best[1]
-        sig = tuple(new_nodes)
-        new = live.minutes(cur_edge) * (1 - trip.frac) + best[0]
-        saving = cur - new
-        trip.alt = {"eta_min": round(new, 1), "saves_min": round(saving, 1), "same_route": new_nodes == trip.nodes}
-        if new_nodes == trip.nodes or saving < max(OFFER_MIN_SAVING_MIN, OFFER_MIN_SAVING_PCT * cur) or sig in trip.declined_sigs:
-            return None
-        keep = {self.net.edge_between(a, b).id for a, b in zip(new_nodes[trip.idx + 1:], new_nodes[trip.idx + 2:])}
-        ahead = [e for e in (self.net.edge_between(a, b) for a, b in zip(trip.nodes[trip.idx + 1:], trip.nodes[trip.idx + 2:])) if e.id not in keep]
-        culprit = min(ahead, key=lambda e: live.forecast[e.id] / e.speed_limit_kmh) if ahead else cur_edge
-        edges = [self.net.edge_between(a, b) for a, b in zip(new_nodes[trip.idx:], new_nodes[trip.idx + 1:])]
-        return {
-            "id": uuid.uuid4().hex[:8], "saves_min": round(saving, 1),
-            "reason": f"Trânsito lento · {culprit.name} · {live.forecast[culprit.id]:.0f} km/h previstos",
-            "incident_edge": culprit.id, "current_eta_min": round(cur, 1), "new_eta_min": round(new, 1),
-            "sig": sig,
-            "new_route": {"id": "alternative", "nodes": new_nodes[trip.idx:], "edges": [e.id for e in edges],
-                          "length_km": round(sum(e.length_km for e in edges), 2), "eta_min": round(new, 1)},
+    def _replan(self, trip: Trip) -> None:
+        """Every new 5-minute sample: the forecaster refreshes every road, and A* (penalty method) recomputes up to three
+        routes from the next sensor to the destination. A reroute is offered when one beats the current route by more
+        than the driver already accepted plus a minimum saving."""
+        net, live, i = self.net, trip.live, trip.idx
+        cur_edge = net.edge_between(trip.nodes[i], trip.nodes[i + 1])
+        head = live.minutes(cur_edge) * (1 - trip.frac)
+        rest = trip.nodes[i + 1:]
+        cur = head + path_minutes(net, rest, live.minutes)
+        behind = set(trip.nodes[: i + 1])
+        cands = [{"nodes": rest, "eta": cur, "current": True}]
+        if len(rest) > 1:
+            found = diverse_routes(net, rest[0], trip.destination, live.minutes)
+            fwd = astar(net, rest[0], trip.destination, live.minutes, banned_nodes=behind)
+            for c, nodes in ([fwd] if fwd else []) + found:
+                if nodes != rest and not behind & set(nodes) and all(nodes != c2["nodes"] for c2 in cands):
+                    cands.append({"nodes": nodes, "eta": head + c, "current": False})
+            cands = cands[:3]
+        cands.sort(key=lambda c: c["eta"])
+        best = cands[0]
+        saving = cur - best["eta"]
+        need = trip.gap + self._needed(cur)
+        offer = not best["current"] and saving >= need and trip.offer is None
+        trip.replans += 1
+
+        def edges_of(nodes):
+            return [cur_edge] + [net.edge_between(a, b) for a, b in zip(nodes, nodes[1:])]
+
+        if offer:
+            keep = {e.id for e in edges_of(best["nodes"])}
+            ahead = [e for e in edges_of(rest)[1:] if e.id not in keep] or [cur_edge]
+            culprit = min(ahead, key=lambda e: live.forecast[e.id] / e.speed_limit_kmh)
+            was = trip.last_fc.get(culprit.id)
+            now = live.forecast[culprit.id]
+            change = f"fell from {was:.0f} to {now:.0f} km/h" if was is not None and was - now >= 1 else f"is {now:.0f} km/h"
+            why = f"The +15 min forecast on {culprit.name} {change} (free flow {culprit.speed_limit_kmh:.0f})."
+            new_nodes = trip.nodes[: i + 1] + best["nodes"]
+            new_edges = edges_of(best["nodes"])
+            trip.offer = {
+                "id": uuid.uuid4().hex[:8], "saves_min": round(saving, 1), "reason": why,
+                "incident_edge": culprit.id, "current_eta_min": round(cur, 1), "new_eta_min": round(best["eta"], 1),
+                "t_s": trip.t_s, "idx": i,
+                "new_route": {"id": "alternative", "nodes": new_nodes[i:], "edges": [e.id for e in new_edges],
+                              "length_km": round(sum(e.length_km for e in new_edges), 2), "eta_min": round(best["eta"], 1)},
+            }
+        elif best["current"]:
+            nxt = cands[1]["eta"] - cur if len(cands) > 1 else None
+            why = "Your route is still the fastest" + (f" (next best +{nxt:.1f} min)." if nxt is not None else ".")
+        else:
+            why = f"Another route saves {saving:.1f} min, less than the {need:.1f} min needed to switch."
+        trip.last_fc = dict(live.forecast)
+        trip.replan = {
+            "n": trip.replans, "clock": live.clock(), "decision": "offer" if offer else "keep", "why": why,
+            "saves_min": round(saving, 1), "needed_min": round(need, 1),
+            "candidates": [{"edges": [e.id for e in edges_of(c["nodes"])], "eta_min": round(c["eta"], 1),
+                            "length_km": round(sum(e.length_km for e in edges_of(c["nodes"])) - cur_edge.length_km * trip.frac, 1),
+                            "current": c["current"]} for c in cands],
         }
+
+    def _close_offer(self, trip: Trip, accept: bool) -> None:
+        o = trip.offer
+        if accept:
+            trip.nodes = trip.nodes[: trip.idx] + o["new_route"]["nodes"]
+            trip.accepted += 1
+            trip.gap = 0.0
+        else:
+            trip.declined += 1
+            trip.gap = o["saves_min"]  # only offer again if the alternative gets even better
+        trip.offer = None
 
     def respond(self, tid: str, offer_id: str, accept: bool) -> dict:
         trip = self.trips[tid]
-        o = trip.offer
-        if o is not None and o["id"] == offer_id:
-            if accept:
-                trip.nodes = trip.nodes[: trip.idx] + o["new_route"]["nodes"]
-                trip.accepted += 1
-            else:
-                trip.declined_sigs.add(o["sig"])
-                trip.declined += 1
-            trip.offer = None
+        if trip.offer is not None and trip.offer["id"] == offer_id:
+            self._close_offer(trip, accept)
         return self._state(trip)
 
     # ---- state ------------------------------------------------------------------
@@ -261,9 +403,9 @@ class TripManager:
         remaining_km = e.length_km * (1 - trip.frac) + sum(r.length_km for r in route_edges[1:])
         edges = []
         for eid, ed in net.edges.items():
-            pred, free = live.forecast[eid], ed.speed_limit_kmh
-            ratio = pred / free
-            edges.append({"id": eid, "speed_kmh": round(live.observed[eid], 1), "predicted_kmh": round(pred, 1),
+            obs, free = live.observed[eid], ed.speed_limit_kmh
+            ratio = obs / free
+            edges.append({"id": eid, "speed_kmh": round(obs, 1), "predicted_kmh": round(live.forecast[eid], 1),
                           "free_kmh": round(free, 1), "status": "jam" if ratio < JAM_RATIO else "slow" if ratio < SLOW_RATIO else "free"})
         incidents = []
         for c in live.congestion():
@@ -272,10 +414,13 @@ class TripManager:
                 n = net.nodes[sid]
                 incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y,
                                   "kind": "congestion", "minutes_active": round(c["minutes"], 1)})
-        offer = {k: v for k, v in trip.offer.items() if k != "sig"} if trip.offer else None
+        offer = None
+        if trip.offer:
+            offer = {k: v for k, v in trip.offer.items() if k not in ("t_s", "idx")}
+            offer["expires_in_s"] = round(max(OFFER_TIMEOUT_S - (trip.t_s - trip.offer["t_s"]), 0.0))
         ahead, dist = [], e.length_km * (1 - trip.frac)
         for r in route_edges[1:]:
-            ahead.append((live.forecast[r.id] / r.speed_limit_kmh, r, dist))
+            ahead.append((live.observed[r.id] / r.speed_limit_kmh, r, dist))
             dist += r.length_km
         worst = min(ahead, key=lambda t: t[0]) if ahead else None
         insight = {
@@ -283,20 +428,22 @@ class TripManager:
                      "free_kmh": round(e.speed_limit_kmh, 1)},
             "ahead": {"slow_edges": sum(1 for t in ahead if t[0] < SLOW_RATIO), "jam_edges": sum(1 for t in ahead if t[0] < JAM_RATIO),
                       "edges": len(ahead),
-                      "worst": None if worst is None else {"name": worst[1].name, "predicted_kmh": round(live.forecast[worst[1].id], 1),
+                      "worst": None if worst is None else {"name": worst[1].name, "observed_kmh": round(live.observed[worst[1].id], 1),
                                                           "free_kmh": round(worst[1].speed_limit_kmh, 1), "in_km": round(worst[2], 1)}},
             "forecast_check": {"samples": live.err_n,
                                "mae_kmh": round(live.err_model / live.err_n, 2) if live.err_n else None,
                                "persistence_mae_kmh": round(live.err_base / live.err_n, 2) if live.err_n else None},
-            "planner": {"nodes": len(net.nodes), "edges": len(net.edges), "alternatives": len(trip.routes),
-                        "best_alternative": trip.alt, "checks_every_s": OFFER_CHECK_S},
+            "planner": {"nodes": len(net.nodes), "edges": len(net.edges), "replans": trip.replans,
+                        "next_replan_s": round((live.idx + 1 - live.t) * STEP_S),
+                        "last": None if trip.replan is None else {k: trip.replan[k] for k in ("clock", "decision", "why", "saves_min")}},
         }
         return {
-            "insight": insight,
+            "insight": insight, "replan": trip.replan, "replay": trip.replay,
             "t_s": round(trip.t_s, 1), "arrived": trip.arrived, "clock": live.clock(),
             "car": {"x": x, "y": y, "edge": e.id, "heading_deg": h,
                     "speed_kmh": 0.0 if trip.arrived else round(live.truth_kmh(e.id), 1)},
             "route_id": trip.selected, "route_edges": [r.id for r in route_edges],
+            "edge_frac": round(trip.frac, 4),
             "remaining_km": round(0.0 if trip.arrived else remaining_km, 2),
             "eta_min": 0.0 if trip.arrived else round(self._remaining(live, trip.nodes, i, trip.frac), 1),
             "edges": edges, "incidents": incidents, "offer": offer,

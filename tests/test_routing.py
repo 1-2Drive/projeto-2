@@ -49,3 +49,22 @@ def test_trip_endpoints_end_to_end(traffic):
         if s["arrived"]:
             break
     assert s["arrived"] and s["summary"]["minutes"] > 5
+
+
+def test_replan_on_new_sample_and_offer_expires_without_stopping_the_car(traffic):
+    from src.routing.traffic_sim import FIRST_REPLAN_S, OFFER_TIMEOUT_S, TripManager
+
+    tm = TripManager(traffic)
+    cities = [n for n, v in tm.net.nodes.items() if v.kind == "city"]
+    for o, d in [(a, b) for a in cities for b in cities if a != b][:12]:
+        tid = tm.plan(o, d, None)["trip_id"]
+        s = tm.step(tid, FIRST_REPLAN_S)
+        assert s["replan"] is not None and s["replan"]["n"] == 1
+        assert any(c["current"] for c in s["replan"]["candidates"])
+        if s["offer"]:
+            km = s["remaining_km"]
+            s = tm.step(tid, OFFER_TIMEOUT_S + 1)
+            assert s["offer"] is None and s["remaining_km"] < km
+            assert tm.trips[tid].declined == 1
+            return
+    pytest.fail("no reroute offer in any mined real moment")

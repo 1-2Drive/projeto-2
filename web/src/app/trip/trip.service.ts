@@ -19,8 +19,8 @@ export type TripStatus = 'idle' | 'planning' | 'planned' | 'driving' | 'offer' |
 
 /**
  * State machine of a trip: plan (alternatives) → pick one → drive (poll /step every second) →
- * a reroute offer pauses the polling until the user answers → arrival. Every number comes from
- * the backend.
+ * a reroute offer is shown while the car keeps driving (it expires on the server, like Waze) →
+ * arrival. Every number comes from the backend.
  */
 @Injectable({ providedIn: 'root' })
 export class TripService {
@@ -134,11 +134,11 @@ export class TripService {
 
   /** One polling tick; public so the timer and the tests share it. */
   async tick(): Promise<void> {
-    if (this.status() !== 'driving' || !this.tripId || this.inFlight) return;
+    if ((this.status() !== 'driving' && this.status() !== 'offer') || !this.tripId || this.inFlight) return;
     this.inFlight = true;
     try {
       const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: TRIP_STEP_SECONDS });
-      if (this.status() === 'driving') this.apply(state);
+      if (this.status() === 'driving' || this.status() === 'offer') this.apply(state);
     } catch (err) {
       this.stopPolling();
       this.fail(err, () => this.startPolling());
@@ -153,12 +153,9 @@ export class TripService {
     if (state.arrived) {
       this.stopPolling();
       this.status.set('arrived');
-    } else if (state.offer) {
-      this.stopPolling();
-      this.offer.set(state.offer);
-      this.status.set('offer');
     } else {
-      this.status.set('driving');
+      this.offer.set(state.offer);
+      this.status.set(state.offer ? 'offer' : 'driving');
       if (!this.timer) this.startPolling();
     }
   }

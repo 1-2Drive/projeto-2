@@ -17,7 +17,7 @@
 
       <p>
         @if (i.ahead.worst; as w) {
-          Worst ahead: <b>{{ w.name }}</b> in {{ w.in_km | number: '1.0-0' }} km, predicted {{ w.predicted_kmh | number: '1.0-0' }} km/h.
+          Slowest ahead: <b>{{ w.name }}</b> in {{ w.in_km | number: '1.0-0' }} km, {{ w.observed_kmh | number: '1.0-0' }} km/h now.
         } @else {
           Clear road ahead.
         }
@@ -35,16 +35,11 @@
       </p>
 
       <p>
-        A* on +15 min forecasts · {{ i.planner.alternatives }} alternatives
-        @if (i.planner.best_alternative; as best) {
-          · best alternative ETA {{ best.eta_min | number: '1.0-0' }} min
-          @if (best.same_route) {
-            (same route)
-          } @else {
-            (saves {{ best.saves_min | number: '1.0-0' }})
-          }
+        A* re-plans on every new 5-min sample · {{ i.planner.replans }} so far
+        <span class="muted line">next in {{ i.planner.next_replan_s }} s</span>
+        @if (i.planner.last; as last) {
+          <span class="muted line">{{ last.clock }}: {{ last.why }}</span>
         }
-        <span class="muted">re-checked every {{ i.planner.checks_every_s }} s</span>
       </p>
 
       @if (etaMin() !== null && plannedMin() !== null) {

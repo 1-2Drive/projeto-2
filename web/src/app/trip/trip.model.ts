@@ -56,6 +56,7 @@ export interface TripPlan {
   routes: TripRoute[];
   selected: string;
   clock: string;
+  replay?: { start: string; reason: string } | null;
 }
 
 export interface CarState {
@@ -91,6 +92,26 @@ export interface RerouteOffer {
   current_eta_min: number;
   new_eta_min: number;
   new_route: { id: string; nodes: string[]; edges: string[]; length_km: number; eta_min: number };
+  /** Seconds left before an unanswered offer expires (the current route is kept). */
+  expires_in_s: number;
+}
+
+/** One re-plan: done at every new 5-minute sample, over the fresh +15 min forecasts. */
+export interface ReplanCandidate {
+  edges: string[];
+  eta_min: number;
+  length_km: number;
+  current: boolean;
+}
+
+export interface Replan {
+  n: number;
+  clock: string;
+  decision: 'keep' | 'offer';
+  why: string;
+  saves_min: number;
+  needed_min: number;
+  candidates: ReplanCandidate[];
 }
 
 export interface TripSummary {
@@ -106,15 +127,15 @@ export interface TripInsight {
     slow_edges: number;
     jam_edges: number;
     edges: number;
-    worst: { name: string; predicted_kmh: number; free_kmh: number; in_km: number } | null;
+    worst: { name: string; observed_kmh: number; free_kmh: number; in_km: number } | null;
   };
   forecast_check: { samples: number; mae_kmh: number | null; persistence_mae_kmh: number | null };
   planner: {
     nodes: number;
     edges: number;
-    alternatives: number;
-    best_alternative: { eta_min: number; saves_min: number; same_route: boolean } | null;
-    checks_every_s: number;
+    replans: number;
+    next_replan_s: number;
+    last: { clock: string; decision: 'keep' | 'offer'; why: string; saves_min: number } | null;
   };
 }
 
@@ -125,6 +146,8 @@ export interface TripState {
   car: CarState;
   route_id: string;
   route_edges: string[];
+  /** 0..1 along the current edge (between two sensors). */
+  edge_frac?: number;
   remaining_km: number;
   eta_min: number;
   edges: EdgeTraffic[];
@@ -132,6 +155,8 @@ export interface TripState {
   offer: RerouteOffer | null;
   summary: TripSummary | null;
   insight?: TripInsight | null;
+  replan?: Replan | null;
+  replay?: { start: string; reason: string } | null;
 }
 
 export interface TrafficMetrics {

@@ -4,6 +4,8 @@
     [fraction]="fraction()"
     [incidents]="trip.state()?.incidents ?? []"
     [car]="car()"
+    [zoomOut]="!!replanCard()"
+    (street)="streetName.set($event)"
   />
 } @else if (active() && trip.network(); as network) {
   <app-trip-map
@@ -94,6 +96,9 @@
         @if (s.clock) {
           <div class="clock">{{ s.clock }} <small>replayed real data</small></div>
         }
+        @if (show3d() && streetName(); as street) {
+          <div class="street">{{ street }}</div>
+        }
         <div class="big">{{ s.car.speed_kmh | number: '1.0-0' }}<small> km/h</small></div>
         <dl>
           <dt>Remaining</dt>
@@ -132,26 +137,45 @@
   }
 }
 
-@if (active() && trip.offer(); as offer) {
-  <div class="recalc" role="status"><i class="spinner"></i>Recalculating routes…</div>
-  <div class="sheet" role="dialog" aria-labelledby="offer-title">
-    <h3 id="offer-title">
-      @if (offerEdgeName(); as name) {
-        {{ offerIncidentLabel() }} on {{ name }} ahead.
-      } @else {
-        {{ offer.reason }}
+@if (replanCard(); as rp) {
+  @let offer = trip.offer();
+  <section class="replan" [class.offer]="!!offer" [attr.role]="offer ? 'dialog' : 'status'" aria-labelledby="replan-title">
+    <header>
+      @if (!offer) {
+        <i class="spinner" aria-hidden="true"></i>
       }
-    </h3>
-    <p>
-      Save {{ offer.saves_min | number: '1.0-0' }} min by taking this route?
-      <span class="muted">ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</span>
-    </p>
-    <div class="actions">
-      <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
-      <button type="button" (click)="trip.answerOffer(false)">No, keep route</button>
-    </div>
-    <span class="key"><i class="cur"></i>current <i class="new"></i>proposed</span>
-  </div>
+      <h3 id="replan-title">{{ offer ? 'Faster route found' : 'Recalculating routes' }}</h3>
+      <small>{{ rp.clock }} · new sensor sample · +15 min forecast · A*</small>
+    </header>
+    @if (trip.network(); as network) {
+      <div class="replan-map">
+        <app-trip-map [network]="network" [overlays]="replanOverlays()" [traffic]="traffic()" [incidents]="trip.state()?.incidents ?? []" [car]="car()" [focus]="replanFocus()" [compact]="true" />
+      </div>
+    }
+    <ol class="cands" aria-label="Routes compared">
+      @for (c of rp.candidates; track $index) {
+        <li [class.current]="c.current">
+          <i [style.background]="replanColors()[$index]"></i>
+          <span>{{ c.current ? 'Your route' : 'Alternative' }}</span>
+          <b>{{ c.eta_min | number: '1.0-0' }} min</b>
+          <small>{{ c.length_km | number: '1.0-0' }} km</small>
+        </li>
+      }
+    </ol>
+    @if (offer) {
+      <p class="why">{{ offer.reason }}</p>
+      <p class="ask">
+        Save <b>{{ offer.saves_min | number: '1.0-1' }} min</b> by taking the new route?
+        <span class="muted">ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</span>
+      </p>
+      <div class="actions">
+        <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
+        <button type="button" (click)="trip.answerOffer(false)">No ({{ offer.expires_in_s }} s)</button>
+      </div>
+    } @else {
+      <p class="why" [class.keep]="rp.decision === 'keep'">{{ rp.why }}</p>
+    }
+  </section>
 }
 
 @if (active() && trip.status() === 'arrived') {

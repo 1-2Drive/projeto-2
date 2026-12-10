@@ -33,8 +33,7 @@ export class TripInsights {
     const free = edge.free_kmh || 1;
     const pct = (v: number) => Math.max(2, Math.min(100, (v / free) * 100));
     return [
-      { label: 'Observed', value: edge.observed_kmh, pct: pct(edge.observed_kmh), tone: 'obs' },
-      { label: 'Predicted +15', value: edge.predicted_kmh, pct: pct(edge.predicted_kmh), tone: 'pred' },
+      { label: 'Sensors now', value: edge.observed_kmh, pct: pct(edge.observed_kmh), tone: 'obs' },
       { label: 'Free flow', value: edge.free_kmh, pct: 100, tone: 'free' },
     ];
   });

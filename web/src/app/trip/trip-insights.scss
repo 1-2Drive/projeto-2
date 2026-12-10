@@ -112,6 +112,10 @@ p {
   opacity: 0.85;
 }
 
+.muted.line {
+  display: block;
+}
+
 @media (max-width: 700px) {
   :host {
     display: none;

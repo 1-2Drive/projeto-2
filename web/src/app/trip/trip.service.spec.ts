@@ -28,6 +28,7 @@ const OFFER = {
   incident_edge: 'e1',
   current_eta_min: 30,
   new_eta_min: 23,
+  expires_in_s: 20,
   new_route: { id: 'r2', nodes: [], edges: ['e2'], length_km: 50, eta_min: 23 },
 };
 
@@ -74,25 +75,38 @@ describe('TripService', () => {
     expect(steps().map((c) => c.body)).toEqual([{ seconds: 1 }, { seconds: 1 }]);
   });
 
-  it('pauses the polling on an offer and resumes it after the answer', async () => {
+  it('keeps driving while an offer is shown and sends the answer', async () => {
     const trip = TestBed.inject(TripService);
     await trip.plan('a', 'b', 40);
     expect(calls[0].body).toEqual({ origin: 'a', destination: 'b', arrive_by_min: 40 });
     trip.start();
-    stepReplies.push(state({ offer: OFFER }));
+    stepReplies.push(state({ offer: OFFER }), state({ offer: OFFER }));
     await vi.advanceTimersByTimeAsync(1000);
     expect(trip.status()).toBe('offer');
     expect(trip.offer()?.id).toBe('o1');
 
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(steps()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(steps()).toHaveLength(2);
+    expect(trip.status()).toBe('offer');
 
     await trip.answerOffer(true);
     expect(calls.at(-1)).toEqual({ path: '/route/t1/offer', body: { offer_id: 'o1', accept: true } });
     expect(trip.status()).toBe('driving');
     expect(trip.offer()).toBeNull();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(steps()).toHaveLength(2);
+    expect(steps()).toHaveLength(3);
+  });
+
+  it('drops an offer the server let expire', async () => {
+    const trip = TestBed.inject(TripService);
+    await trip.plan('a', 'b', null);
+    trip.start();
+    stepReplies.push(state({ offer: OFFER }), state());
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(trip.status()).toBe('offer');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(trip.status()).toBe('driving');
+    expect(trip.offer()).toBeNull();
   });
 
   it('stops at the arrival with the summary', async () => {

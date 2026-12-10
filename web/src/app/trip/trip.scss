@@ -170,6 +170,17 @@ button.primary:disabled {
 .drive {
   gap: 8px;
 
+  .street {
+    font-size: 15px;
+    font-weight: 900;
+    color: #fff;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: #1f6f3f;
+    border: 2px solid #fff;
+    align-self: flex-start;
+  }
+
   .big {
     font-size: 44px;
     font-weight: 900;
@@ -412,59 +423,123 @@ button.primary:disabled {
   }
 }
 
-// Reroute offer: the map zooms out behind it
-.recalc {
+// Re-plan card (right): the planner's candidates on a zoomed-out map, the decision and, for an offer, Yes / No
+.replan {
   position: absolute;
-  top: 56px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 6;
+  top: 60px;
+  right: 16px;
+  z-index: 10;
+  width: min(420px, calc(100vw - 32px));
+  padding: 14px;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-weight: 700;
-  background: rgba(46, 14, 62, 0.88);
-  border: 1px solid rgba(0, 229, 255, 0.6);
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+  background: rgba(46, 14, 62, 0.9);
+  border: 1px solid rgba(0, 229, 255, 0.45);
+  box-shadow: 0 8px 30px rgba(40, 0, 50, 0.45);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 18px;
+  animation: slide-in 0.35s ease-out;
+
+  &.offer {
+    border-color: #00e5ff;
+    box-shadow: 0 0 26px rgba(0, 229, 255, 0.45);
+  }
+
+  header {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: 8px;
+
+    small {
+      grid-column: 1 / -1;
+      color: #ffc6dc;
+      font-size: 11px;
+      font-weight: 700;
+    }
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 900;
+  }
 
   .spinner {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     border: 2px solid rgba(0, 229, 255, 0.3);
     border-top-color: #00e5ff;
     animation: spin 0.8s linear infinite;
   }
-}
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+  .replan-map {
+    position: relative;
+    height: 220px;
+    border-radius: 12px;
+    overflow: hidden;
+
+    app-trip-map {
+      position: absolute;
+      inset: 0;
+    }
   }
-}
 
-.sheet {
-  position: absolute;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 10;
-  width: min(440px, calc(100vw - 24px));
-  padding: 16px 16px 30px;
-  background: rgba(46, 14, 62, 0.95);
-  border: 1px solid rgba(0, 229, 255, 0.5);
-  box-shadow: 0 0 22px rgba(0, 229, 255, 0.3);
-  border-radius: 18px;
+  .cands {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
 
-  h3 {
-    margin: 0 0 4px;
-    font-size: 19px;
-    font-weight: 800;
+    li {
+      display: grid;
+      grid-template-columns: 16px 1fr auto auto;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    li.current span {
+      font-weight: 900;
+    }
+
+    i {
+      width: 16px;
+      height: 5px;
+      border-radius: 3px;
+    }
+
+    b {
+      font-variant-numeric: tabular-nums;
+    }
+
+    small {
+      color: #ffc6dc;
+      min-width: 44px;
+      text-align: right;
+    }
   }
 
   p {
     margin: 0;
+    font-size: 13px;
+  }
+
+  .why {
+    color: #ffe3ef;
+  }
+
+  .why.keep {
+    color: #5dffc7;
+  }
+
+  .ask {
+    font-size: 15px;
   }
 
   .muted {
@@ -477,36 +552,24 @@ button.primary:disabled {
   .actions {
     display: flex;
     gap: 8px;
-    margin-top: 14px;
-    flex-wrap: wrap;
+
+    button {
+      flex: 1;
+      padding: 10px;
+    }
   }
+}
 
-  .key {
-    position: absolute;
-    left: 16px;
-    bottom: 8px;
-    font-size: 11px;
-    font-weight: 700;
+@keyframes slide-in {
+  from {
+    transform: translateX(30px);
+    opacity: 0;
+  }
+}
 
-    i {
-      display: inline-block;
-      width: 14px;
-      height: 4px;
-      margin: 0 4px 2px 8px;
-      border-radius: 2px;
-    }
-
-    i:first-child {
-      margin-left: 0;
-    }
-
-    .cur {
-      background: #b9a1b8;
-    }
-
-    .new {
-      background: #00e5ff;
-    }
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 

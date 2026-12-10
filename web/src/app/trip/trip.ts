@@ -5,7 +5,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, comput
 import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
 import { MapFocus, RouteOverlay, TripMap } from './trip-map';
 import { TripScene } from './trip-scene';
-import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, Replan, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 
@@ -21,7 +21,10 @@ const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', ro
 const SETTLED_KM = 1e-3;
 const SETTLED_RATIO = 1e-3;
 const INTRO_MS = 4000;
-/** The ego's next waypoint is this fraction of the route ahead of the trip's progress. */
+/** How long the "Recalculating routes" card stays after a re-plan that keeps the route (ms). */
+const REPLAN_CARD_MS = 7000;
+/** Colours of the re-plan candidates: the current route, then the alternatives. */
+const CANDIDATE_COLORS = { current: '#ff5fa8', others: ['#00e5ff', '#a66bff'] };
 
 function layerStatus(kmh: number, free: number): TrafficStatus {
   const ratio = free > 0 ? kmh / free : 1;
@@ -137,17 +140,33 @@ export class Trip {
     return offer && network && state ? overviewFocus(network, [...state.route_edges, ...offer.new_route.edges], this.viewport()) : null;
   });
 
-  protected readonly offerEdgeName = computed(() => {
-    const id = this.trip.offer()?.incident_edge;
-    return this.trip.network()?.edges.find((e) => e.id === id)?.name ?? null;
+  /** The last re-plan, shown on the card for a few seconds (or as long as its reroute offer is open). */
+  private readonly replanShown = signal<Replan | null>(null);
+  private replanUntil = 0;
+  private lastReplanN = 0;
+  protected readonly replanCard = computed(() => (this.active() && this.trip.status() !== 'arrived' ? this.replanShown() : null));
+  /** Name of the real street under the car, from the 3D scene. */
+  protected readonly streetName = signal<string | null>(null);
+
+  protected readonly replanColors = computed(() => {
+    let alt = 0;
+    return (this.replanCard()?.candidates ?? []).map((c) => (c.current ? CANDIDATE_COLORS.current : CANDIDATE_COLORS.others[alt++ % 2]));
   });
 
-  protected readonly offerIncident = computed(() => {
-    const offer = this.trip.offer();
-    return this.trip.state()?.incidents.filter((i) => i.edge === offer?.incident_edge) ?? [];
+  protected readonly replanOverlays = computed<RouteOverlay[]>(() => {
+    const rp = this.replanCard();
+    const colors = this.replanColors();
+    if (!rp) return [];
+    return rp.candidates
+      .map((c, i) => ({ id: `c${i}`, edges: c.edges, color: colors[i], width: c.current ? 5 : 6, glow: !c.current && i === 0, opacity: 0.95 }))
+      .sort((a, b) => Number(a.glow) - Number(b.glow));
   });
 
-  protected readonly offerIncidentLabel = computed(() => INCIDENT_LABELS[this.offerIncident()[0]?.kind ?? 'accident']);
+  protected readonly replanFocus = computed<MapFocus | null>(() => {
+    const rp = this.replanCard();
+    const network = this.trip.network();
+    return rp && network ? overviewFocus(network, rp.candidates.flatMap((c) => c.edges)) : null;
+  });
 
   protected readonly routeColors = ROUTE_COLORS;
   protected readonly incidentLabels = INCIDENT_LABELS;
@@ -180,6 +199,29 @@ export class Trip {
           return;
         }
         this.segment = { from: this.car() ?? state.car, to: state.car, t0: performance.now() };
+      });
+    });
+
+    // Once the driver answers (or the offer expires) the card has done its job.
+    let hadOffer = false;
+    effect(() => {
+      const open = !!this.trip.offer();
+      if (hadOffer && !open) untracked(() => this.replanShown.set(null));
+      hadOffer = open;
+    });
+
+    effect(() => {
+      const rp = this.trip.state()?.replan ?? null;
+      untracked(() => {
+        if (!rp) {
+          this.lastReplanN = 0;
+          return this.replanShown.set(null);
+        }
+        if (rp.n !== this.lastReplanN) {
+          this.lastReplanN = rp.n;
+          this.replanShown.set(rp);
+          this.replanUntil = performance.now() + REPLAN_CARD_MS;
+        }
       });
     });
 
@@ -217,6 +259,7 @@ export class Trip {
     this.last = now;
     this.viewWidth.set(innerWidth);
     this.viewHeight.set(innerHeight);
+    if (this.replanShown() && now > this.replanUntil && !this.trip.offer()) this.replanShown.set(null);
     const seg = this.segment;
     if (seg) this.car.set(lerpCar(seg.from, seg.to, (now - seg.t0) / TRIP_POLL_MS));
     const target = this.cameraTarget();

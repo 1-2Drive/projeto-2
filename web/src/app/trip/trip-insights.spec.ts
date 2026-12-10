@@ -5,9 +5,9 @@ import { TripInsight } from './trip.model';
 
 const insight = (mae: number | null, persistence: number | null): TripInsight => ({
   edge: { name: 'I-405', observed_kmh: 40, predicted_kmh: 30, free_kmh: 100 },
-  ahead: { slow_edges: 2, jam_edges: 1, edges: 12, worst: { name: 'US-101', predicted_kmh: 18, free_kmh: 90, in_km: 6.4 } },
+  ahead: { slow_edges: 2, jam_edges: 1, edges: 12, worst: { name: 'US-101', observed_kmh: 18, free_kmh: 90, in_km: 6.4 } },
   forecast_check: { samples: 25, mae_kmh: mae, persistence_mae_kmh: persistence },
-  planner: { nodes: 193, edges: 849, alternatives: 3, best_alternative: { eta_min: 41, saves_min: 3, same_route: false }, checks_every_s: 60 },
+  planner: { nodes: 193, edges: 849, replans: 2, next_replan_s: 120, last: { clock: 'Tue 18:25', decision: 'keep', why: 'Your route is still the fastest.', saves_min: 0 } },
 });
 
 function render(i: TripInsight): HTMLElement {
@@ -26,7 +26,8 @@ describe('TripInsights', () => {
     expect(text).toContain('I-405');
     expect(text).toContain('US-101');
     expect(text).toContain('in 6 km');
-    expect(text).toContain('saves 3');
+    expect(text).toContain('next in 120 s');
+    expect(text).toContain('still the fastest');
     expect(text).toContain('planned 40 min');
   });
 
