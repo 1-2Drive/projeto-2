@@ -80,11 +80,10 @@ que para o planeador é mais um obstáculo.
 
 \subsection{Modo Trip: rotas em tráfego real}
 
-O modo Trip repete o METR-LA~\cite{li2018dcrnn} (207 sensores de Los Angeles, 2012), sem dados sintéticos. O
-pré-processamento converte mph em km/h, trata zeros como lacunas e interpola até \un{1}{h}; a divisão é temporal (70/10/20\,\%). Um \emph{HistGradientBoosting} prevê a velocidade de cada
-sensor aos \un{15}{min}. O grafo (193 nós, 849 arestas) vem da adjacência do DCRNN. O A* sobre os tempos previstos dá a rota mais
-rápida e o método de penalização~\cite{abraham2013alternative} as alternativas; a cada minuto simulado, um desvio que poupe
-pelo menos \un{1}{min} e 4\,\% é proposto.
+O modo Trip repete o METR-LA~\cite{li2018dcrnn} (207 sensores de Los Angeles, 2012), sem dados sintéticos: mph passa a km/h,
+zeros são lacunas interpoladas até \un{1}{h} e a divisão é temporal (70/10/20\,\%). Um \emph{HistGradientBoosting} prevê a velocidade
+de cada sensor aos \un{15}{min}; no grafo do DCRNN (193 nós, 849 arestas), o A* dá a rota mais rápida, a penalização~\cite{abraham2013alternative}
+as alternativas, e propõe-se o desvio que poupe \un{1}{min} e 4\,\%. Em tempo real, o ego 3D é conduzido pelos modelos do Waymo com um envelope IDM.
 
 \subsection{Planeador}
 
