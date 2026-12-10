@@ -1,0 +1,157 @@
+@if (trip.network(); as network) {
+  <app-trip-map
+    class="main-map"
+    [network]="network"
+    [overlays]="overlays()"
+    [traffic]="driving() ? (trip.state()?.edges ?? null) : null"
+    [incidents]="trip.state()?.incidents ?? []"
+    [car]="trip.state()?.car ?? null"
+    [insets]="insets()"
+    [smooth]="true"
+  />
+} @else if (!trip.error()) {
+  <p class="center-note">Loading the map…</p>
+}
+
+@if (trip.error(); as message) {
+  <div class="banner" role="alert">
+    <span>{{ message }}</span>
+    <button type="button" (click)="trip.retry()">Retry</button>
+  </div>
+}
+
+@if (trip.metrics(); as m) {
+  <div class="badge" title="Forecast quality of the traffic model on held-out data">
+    <b>Traffic model</b>
+    <span>{{ m.model }}</span>
+    <span>MAE {{ m.mae_kmh | number: '1.1-1' }} km/h vs {{ m.baseline_mae_kmh | number: '1.1-1' }} baseline</span>
+    <span class="gain">−{{ m.improvement_pct | number: '1.0-0' }}%</span>
+    <span>R² {{ m.r2 | number: '1.2-2' }}</span>
+  </div>
+}
+
+@if (trip.network() && planning()) {
+  <section class="panel planner" aria-label="Trip planner">
+    <h2>Plan a trip</h2>
+    <label>
+      From
+      <select [value]="origin()" (change)="pickOrigin($any($event.target).value)">
+        @for (c of cities(); track c.id) {
+          <option [value]="c.id" [selected]="c.id === origin()">{{ c.name }}</option>
+        }
+      </select>
+    </label>
+    <label>
+      To
+      <select [value]="destination()" (change)="pickDestination($any($event.target).value)">
+        @for (c of cities(); track c.id) {
+          <option [value]="c.id" [selected]="c.id === destination()">{{ c.name }}</option>
+        }
+      </select>
+    </label>
+    <label>
+      Arrive by (min, optional)
+      <input type="number" min="1" inputmode="numeric" placeholder="e.g. 60" [value]="arriveBy() ?? ''" (input)="setArriveBy($any($event.target).value)" />
+    </label>
+    <button type="button" class="primary" [disabled]="trip.status() === 'planning' || origin() === destination()" (click)="planTrip()">
+      {{ trip.status() === 'planning' ? 'Planning…' : 'Plan trip' }}
+    </button>
+
+    @if (trip.routes().length) {
+      <ul class="routes" aria-label="Routes">
+        @for (r of trip.routes(); track r.id) {
+          <li>
+            <button type="button" [attr.aria-pressed]="trip.selectedId() === r.id" (click)="trip.select(r.id)">
+              <i class="swatch" [style.background]="routeColors[r.label]"></i>
+              <span class="name">{{ r.label }}</span>
+              <span class="num">{{ r.length_km | number: '1.0-0' }} km · {{ r.eta_min | number: '1.0-0' }} min</span>
+              @if (r.on_time === true) {
+                <em class="ok">Arrives on time</em>
+              } @else if (r.on_time === false) {
+                <em class="late">Too late</em>
+              }
+            </button>
+          </li>
+        }
+      </ul>
+      <button type="button" class="primary go" (click)="trip.start()">Start trip</button>
+    }
+  </section>
+}
+
+@if (trip.state(); as s) {
+  @if (driving()) {
+    <section class="panel drive" aria-label="Trip progress">
+      <div class="big">{{ s.car.speed_kmh | number: '1.0-0' }}<small> km/h</small></div>
+      <dl>
+        <dt>Remaining</dt>
+        <dd>{{ s.remaining_km | number: '1.1-1' }} km</dd>
+        <dt>ETA</dt>
+        <dd>{{ s.eta_min | number: '1.0-0' }} min</dd>
+      </dl>
+      <div class="speeds" role="group" aria-label="Simulation speed">
+        @for (sp of speeds; track sp.seconds; let i = $index) {
+          <button type="button" [attr.aria-pressed]="trip.speedIndex() === i" (click)="trip.setSpeed(i)">{{ sp.label }}</button>
+        }
+      </div>
+      <div class="legend"><i class="free"></i>free <i class="slow"></i>slow <i class="jam"></i>jam</div>
+    </section>
+
+    <div class="radar" aria-label="Minimap">
+      @if (trip.network(); as network) {
+        <app-trip-map [network]="network" [overlays]="overlays()" [traffic]="s.edges" [incidents]="s.incidents" [car]="s.car" [focus]="radar()" [compact]="true" [smooth]="true" />
+      }
+      <span class="compass" aria-hidden="true">N</span>
+      <span class="ring" aria-hidden="true"></span>
+    </div>
+  }
+}
+
+@if (trip.offer(); as offer) {
+  <div class="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="offer-title">
+      <div class="mini">
+        @if (trip.network(); as network) {
+          <app-trip-map [network]="network" [overlays]="offerOverlays()" [incidents]="offerIncident()" [focus]="offerFocus()" [compact]="true" />
+        }
+        <span class="key"><i class="cur"></i>current <i class="new"></i>proposed</span>
+      </div>
+      <h3 id="offer-title">
+        @if (offerEdgeName(); as name) {
+          {{ offerIncidentLabel() }} on {{ name }} ahead.
+        } @else {
+          {{ offer.reason }}
+        }
+      </h3>
+      <p>
+        Save {{ offer.saves_min | number: '1.0-0' }} min by taking this route?
+        <span class="muted">ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</span>
+      </p>
+      <div class="actions">
+        <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
+        <button type="button" (click)="trip.answerOffer(false)">No, keep route</button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (trip.status() === 'arrived') {
+  <div class="modal-backdrop">
+    <div class="modal arrival" role="dialog" aria-modal="true" aria-labelledby="arrival-title">
+      <h3 id="arrival-title">You have arrived</h3>
+      @if (trip.state()?.summary; as sum) {
+        <dl>
+          <dt>Total time</dt>
+          <dd>{{ sum.minutes | number: '1.0-0' }} min</dd>
+          <dt>Reroutes accepted</dt>
+          <dd>{{ sum.accepted }}</dd>
+          <dt>Reroutes declined</dt>
+          <dd>{{ sum.declined }}</dd>
+        </dl>
+      }
+      <div class="actions">
+        <button type="button" class="primary" (click)="trip.newTrip()">New trip</button>
+      </div>
+    </div>
+  </div>
+}

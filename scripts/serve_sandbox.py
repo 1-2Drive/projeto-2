@@ -7,6 +7,7 @@ then answers on http://127.0.0.1:8770:
     GET  /health  -> {"ok": true, "model": ..., "samples": ...}
     POST /decide  -> the decision for one observation (see src/sandbox/live_decision.py)
     POST /pedestrians -> crossing probability of each pedestrian (src/sandbox/pedestrians.py)
+    GET  /route/network, POST /route/trip, /route/{id}/step ... -> trip mode (src/routing)
     GET  /docs    -> the interactive API documentation of FastAPI
 
 Usage (from the project root):
@@ -37,6 +38,8 @@ from src.models.benchmark_models import for_single_requests, train_benchmark_mod
 from src.models.pedestrian_models import train_pedestrian_models  # noqa: E402
 from src.models.stop_sign_model import train_stop_sign_model
 from src.sandbox.live_decision import decide  # noqa: E402
+from src.routing.api import add_routes  # noqa: E402
+from src.routing.traffic_model import train_traffic_model  # noqa: E402
 from src.sandbox.pedestrians import predict_pedestrians  # noqa: E402
 
 SAMPLES_CSV = ROOT / "data" / "processed" / "predict_to_plan_samples.csv"
@@ -46,7 +49,7 @@ CYCLISTS_CSV = ROOT / "data" / "processed" / "cyclist_samples.csv"
 log = logging.getLogger("uvicorn.error")
 
 
-def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=None, stop_model=None) -> FastAPI:
+def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=None, stop_model=None, traffic=None) -> FastAPI:
     app = FastAPI(title="Predict-to-Plan sandbox", description="Live decisions for the closed-loop sandbox.")
     # Local only (bound to 127.0.0.1): the Angular dev server is on another port.
     app.add_middleware(
@@ -90,6 +93,9 @@ def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=Non
             return bad_request(request, err)
         return JSONResponse({str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"], "target": p["target"]} for t, p in out.items()})
 
+    if traffic is not None:
+        add_routes(app, traffic, lock, bad_request)
+
     return app
 
 
@@ -108,11 +114,13 @@ def main():
     cyclist_models = train_pedestrian_models(pd.read_csv(CYCLISTS_CSV, dtype={"scenario_id": str})) if CYCLISTS_CSV.exists() else None
     info["pedestrian_threshold"] = round(ped_models.threshold, 2)
     stop_model = train_stop_sign_model(pd.read_csv(STOP_SIGNS_CSV, dtype={"scenario_id": str})) if STOP_SIGNS_CSV.exists() else None
+    traffic = train_traffic_model(SAMPLES_CSV)
+    info["traffic_mae_kmh"] = round(traffic.metrics["mae_kmh"], 2)
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 
     print(f"Sandbox decision server on http://{args.host}:{args.port} (docs at /docs; Ctrl+C to stop)")
     # Quiet: no line per request; 400s are logged above and 500s with their traceback.
-    uvicorn.run(create_app(models, info, ped_models, cyclist_models, stop_model), host=args.host, port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(create_app(models, info, ped_models, cyclist_models, stop_model, traffic), host=args.host, port=args.port, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

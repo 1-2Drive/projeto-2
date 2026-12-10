@@ -110,14 +110,11 @@ describe('SandboxService', () => {
     expect(TestBed.inject(FeedbackService).toastText()).toContain('serve_sandbox.py');
   });
 
-  it('uses the prediction chosen with the CV / ML buttons, and stops cleanly', () => {
+  it('always plans with the ML predictions, and stops cleanly', () => {
     serve(true);
     const sandbox = TestBed.inject(SandboxService);
-    const view = TestBed.inject(ViewStateService);
     sandbox.start();
-    view.setMode('cv');
-    TestBed.tick();
-    expect((sandbox as unknown as { pilot: { source: string } }).pilot.source).toBe('cv');
+    expect((sandbox as unknown as { pilot: { source: string } }).pilot.source).toBe('ml');
     sandbox.stop();
     expect(sandbox.active()).toBe(false);
     expect(TestBed.inject(PlaybackService).playing()).toBe(false);

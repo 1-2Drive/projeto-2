@@ -1,7 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 
-import { LAYERS, Layer, MODE_LABELS } from '../../models/view.model';
+import { LAYERS, Layer } from '../../models/view.model';
 import { SandboxService, ServerState } from '../../sandbox/sandbox.service';
 import { ViewStateService } from '../../services/view-state.service';
 
@@ -11,7 +11,7 @@ import { ViewStateService } from '../../services/view-state.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [DecimalPipe],
   template: `
-    <details class="card fold" [open]="!smallScreen">
+    <details class="card fold">
       <summary>
         Planning <span class="state">· server <b [class]="sandbox.server()">{{ serverLabels[sandbox.server()] }}</b></span>
       </summary>
@@ -21,7 +21,7 @@ import { ViewStateService } from '../../services/view-state.service';
           <dt>Driving with</dt>
           <dd>
             @if (sandbox.following() && sandbox.decision(); as d) {
-              A* plan, {{ modeLabels[d.source] }} predictions
+              A* plan, ML predictions
             } @else {
               IDM (no recent plan)
             }
@@ -114,10 +114,7 @@ import { ViewStateService } from '../../services/view-state.service';
 export class PlanningPanel {
   protected readonly view = inject(ViewStateService);
   protected readonly sandbox = inject(SandboxService);
-  protected readonly modeLabels = MODE_LABELS;
   protected readonly serverLabels: Record<ServerState, string> = { unknown: 'checking…', online: 'online', offline: 'offline' };
-  /** On small screens the panel starts folded (the server state stays in its title). */
-  protected readonly smallScreen = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 860px)').matches;
   protected readonly layers = LAYERS;
   protected readonly layerLabels: Record<Layer, string> = {
     plans: 'Plans',

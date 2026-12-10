@@ -1,9 +1,9 @@
 // Right column of panels (#rightCol in the prototype)
 .right-col {
   position: fixed;
-  top: 16px;
+  top: 56px;
   right: 16px;
-  width: 300px;
+  width: 260px;
   max-height: calc(100vh - 140px);
   overflow-y: auto;
   display: flex;
@@ -82,23 +82,8 @@
   }
 }
 
-// Medium screens: the toolbar (bottom centre) reaches the help (bottom left), so the help goes
-// above it.
-@media (max-width: 1100px) {
-  app-help {
-    bottom: 86px;
-  }
-}
-
-// Small screens: hide the help and the secondary panels, as the prototype does (the planning
-// panel stays, folded, for the server state, the restart and the layers)
+// Small screens: the panels go above the toolbar, which wraps to two rows at this width
 @media (max-width: 860px) {
-  app-help,
-  .secondary {
-    display: none;
-  }
-
-  // Above the toolbar, which wraps to two rows at this width
   .right-col {
     top: auto;
     bottom: 120px;

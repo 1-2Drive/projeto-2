@@ -1,18 +1,20 @@
 <app-viewer />
 
-<app-title-panel />
+<app-mode-switch />
+<app-credits />
 
-<div class="right-col">
-  <app-hud />
-  <app-planning-panel />
-  <app-sync-charts class="secondary" />
-</div>
+@if (view.screen() === 'trip') {
+  <app-trip />
+} @else {
+  <div class="right-col">
+    <app-hud />
+    <app-planning-panel />
+  </div>
 
-<app-help />
-
-<div class="bottom-bar">
-  <app-toolbar />
-</div>
+  <div class="bottom-bar">
+    <app-toolbar />
+  </div>
+}
 
 @if (feedback.loading(); as loading) {
   <div class="card loading" role="progressbar" [attr.aria-valuenow]="loading.progress === null ? null : loading.progress * 100">
