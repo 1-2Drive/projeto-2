@@ -23,7 +23,8 @@ def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
     if EDGE_PATHS.exists():  # real road geometry of the sensor links (scripts/build_edge_paths.py)
         real = json.loads(EDGE_PATHS.read_text())
         for e in network_json["edges"]:
-            if real.get(e["id"]):
+            e["matched"] = bool(real.get(e["id"]))  # False: no clean road geometry, drawn as a dashed connector
+            if e["matched"]:
                 e["path"] = real[e["id"]]
     streets = Streets(trips.net)
 

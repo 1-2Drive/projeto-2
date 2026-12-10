@@ -68,3 +68,13 @@ def test_replan_on_new_sample_and_offer_expires_without_stopping_the_car(traffic
             assert tm.trips[tid].declined == 1
             return
     pytest.fail("no reroute offer in any mined real moment")
+
+
+def test_edge_path_filter_rejects_block_corners_keeps_ramps():
+    import math
+    from scripts.build_edge_paths import sharp_turns, usable
+
+    box = [[0, 0], [0, 0.3], [0.4, 0.3], [0.4, 0.0], [0.8, 0.0]]  # round a city block
+    ramp = [[math.sin(t / 20 * math.pi / 2) * 0.3, (1 - math.cos(t / 20 * math.pi / 2)) * 0.3] for t in range(21)]
+    assert sharp_turns(box) >= 2 and not usable(box)
+    assert sharp_turns(ramp) == 0 and usable(ramp)

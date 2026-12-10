@@ -33,6 +33,7 @@ PAUSE_S = 1.1  # the public OSRM demo server asks for at most ~1 request per sec
 MAX_DETOUR = 1.5  # path length / straight link length above which a path is a detour
 MAX_ROUTED_DETOUR = 2.0  # a routed path may legitimately go round an interchange
 SPACING_KM = 0.4  # spacing of the extra points of the corridor match
+MAX_WIGGLE_DEG = 180.0  # turning that cancels out (zigzags, boxes round a block); a ramp's turn does not count
 
 Path2D = List[List[float]]
 
@@ -43,12 +44,43 @@ def u_turns(path: Sequence[Sequence[float]]) -> int:
     return sum(1 for u, v in zip(segs, segs[1:]) if (u[0] * v[0] + u[1] * v[1]) / (math.hypot(*u) * math.hypot(*v)) < -0.5)
 
 
+def wiggle(path: Sequence[Sequence[float]]) -> float:
+    """Degrees of turning that cancel out: total absolute turning minus the net turn (segments longer than 15 m)."""
+    pts = [path[0]]
+    for q in path[1:]:
+        if math.dist(q, pts[-1]) > 0.015:
+            pts.append(q)
+    ang = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:])]
+    turns = [(b - a + math.pi) % (2 * math.pi) - math.pi for a, b in zip(ang, ang[1:])]
+    return math.degrees(sum(abs(t) for t in turns) - abs(sum(turns)))
+
+
+def sharp_turns(path: Sequence[Sequence[float]], deg: float = 60.0) -> int:
+    """Corners sharper than `deg` once resampled every 40 m: a freeway ramp curves, a block corner does not."""
+    pts = [path[0]]
+    run = 0.0
+    for a, b in zip(path, path[1:]):
+        run += math.dist(a, b)
+        if run >= 0.04:
+            pts.append(b)
+            run = 0.0
+    if pts[-1] != path[-1]:
+        pts.append(path[-1])
+    ang = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:]) if math.dist(a, b) > 0.02]
+    return sum(1 for a, b in zip(ang, ang[1:]) if abs((b - a + math.pi) % (2 * math.pi) - math.pi) > math.radians(deg))
+
+
+def usable(path: Optional[Path2D]) -> bool:
+    """Good enough to draw: no U-turns, no block corners and only mild zigzag."""
+    return bool(path) and u_turns(path) == 0 and sharp_turns(path) == 0 and wiggle(path) <= 2 * MAX_WIGGLE_DEG
+
+
 def detour(path: Sequence[Sequence[float]], straight_km: float) -> float:
     return sum(math.dist(a, b) for a, b in zip(path, path[1:])) / max(straight_km, 0.05)
 
 
 def acceptable(path: Optional[Path2D], straight_km: float, max_detour: float) -> bool:
-    return bool(path) and len(path) >= 2 and u_turns(path) == 0 and detour(path, straight_km) <= max_detour
+    return bool(path) and len(path) >= 2 and u_turns(path) == 0 and detour(path, straight_km) <= max_detour and wiggle(path) <= MAX_WIGGLE_DEG and sharp_turns(path) == 0
 
 
 def _query(net: Network, base: str, pts: Sequence[Sequence[float]], extra: dict) -> Optional[Path2D]:
@@ -65,19 +97,26 @@ def _query(net: Network, base: str, pts: Sequence[Sequence[float]], extra: dict)
 
 
 def match_edge(net: Network, e: Edge) -> Optional[Path2D]:
+    """The first acceptable of: plain match, corridor match, route; else the cleanest without U-turns, else None."""
     a, b = net.nodes[e.a], net.nodes[e.b]
     ends = [(a.x, a.y), (b.x, b.y)]
     straight = math.dist(*ends)
-    plain = _query(net, OSRM, ends, {"radiuses": f"{MATCH_RADIUS_M};{MATCH_RADIUS_M}"})
-    if acceptable(plain, straight, MAX_DETOUR):
-        return plain
     n = max(3, math.ceil(straight / SPACING_KM) + 1)
     corridor = [(a.x + (b.x - a.x) * i / (n - 1), a.y + (b.y - a.y) * i / (n - 1)) for i in range(n)]
-    tight = _query(net, OSRM, corridor, {"radiuses": ";".join(["25"] * n), "tidy": "true", "gaps": "ignore"})
-    if acceptable(tight, straight, MAX_DETOUR):
-        return tight
-    routed = _query(net, ROUTE, ends, {})
-    return routed if acceptable(routed, straight, MAX_ROUTED_DETOUR) else None
+    tries = [
+        (OSRM, ends, {"radiuses": f"{MATCH_RADIUS_M};{MATCH_RADIUS_M}"}, MAX_DETOUR),
+        (OSRM, corridor, {"radiuses": ";".join(["25"] * n), "tidy": "true", "gaps": "ignore"}, MAX_DETOUR),
+        (ROUTE, ends, {}, MAX_ROUTED_DETOUR),
+    ]
+    found = []
+    for base, pts, extra, limit in tries:
+        path = _query(net, base, pts, extra)
+        if acceptable(path, straight, limit):
+            return path
+        if path and u_turns(path) == 0 and detour(path, straight) <= MAX_ROUTED_DETOUR:
+            found.append(path)
+    best = min(found, key=wiggle, default=None)
+    return best if usable(best) else None
 
 
 def main(repair: bool) -> None:
@@ -101,9 +140,13 @@ def main(repair: bool) -> None:
         if k % 25 == 0:
             OUT.write_text(json.dumps(done))
             print(k, "/", len(todo), flush=True)
+    # A link with no clean road geometry (e.g. the sensor snaps to the other carriageway and the
+    # router goes round surface streets) is stored as None: the map draws it as a dashed connector.
+    done = {eid: (p if usable(p) else None) for eid, p in done.items()}
     OUT.write_text(json.dumps(done))
     bad = [eid for eid, p in done.items() if p and u_turns(p)]
-    print("matched", sum(1 for v in done.values() if v), "of", len(done), "| with U-turns:", len(bad))
+    wiggly = [eid for eid, p in done.items() if p and wiggle(p) > MAX_WIGGLE_DEG]
+    print("matched", sum(1 for v in done.values() if v), "of", len(done), "| with U-turns:", len(bad), "| mild zigzag:", len(wiggly))
 
 
 if __name__ == "__main__":

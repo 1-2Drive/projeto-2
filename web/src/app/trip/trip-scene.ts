@@ -26,7 +26,7 @@ import {
   warningTriangle,
 } from './scene-props';
 import { CORRIDOR, Corridor, EGO_LANE, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath } from './scene-road';
-import { LC_TIME, TrafficCar, TrafficEnv, TrafficSim } from './scene-traffic';
+import { LC_TIME, TrafficCar, TrafficEnv, TrafficSim, idmAccel } from './scene-traffic';
 import { AGENT_RANGE_M, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
 import { BUILDING_CHUNK_M, CarState, Incident, StreetPath } from './trip.model';
 import { TripService } from './trip.service';
@@ -626,6 +626,19 @@ export class TripScene {
       }
       hist.push(pose(egoS, EGO_LAT, egoV, false), cars);
     };
+    const leadCar = (): TrafficCar | null => {
+      let lead: TrafficCar | null = null;
+      for (const c of sim.cars) {
+        if ((c.lane !== EGO_LANE && c.from !== EGO_LANE) || LANES[c.lane].dir < 0 || c.s <= egoS) continue;
+        if (!lead || c.s < lead.s) lead = c;
+      }
+      return lead;
+    };
+    const leadGap = (): number | null => {
+      const c = leadCar();
+      const gap = c ? c.s - egoS - (c.len + EGO_LENGTH) / 2 : Infinity;
+      return gap < 150 ? Math.max(Math.round(gap), 0) : null;
+    };
     const decide = (now: number, hold: number, roadV: number) => {
       const ahead = Math.max(90, egoV * 5 + 40);
       const lane: [number, number][] = [];
@@ -648,7 +661,8 @@ export class TripScene {
             planKmh: Math.round(Math.max(...plan.map((p) => p.v).slice(0, 11)) * 3.6),
             roadKmh: Math.round(roadV * 3.6),
             mlAgents: d.ml_agents,
-            minDistance: d.min_distance,
+            egoKmh: Math.round(egoV * 3.6),
+            gapM: leadGap(),
             braking: plan.length > 1 && plan[Math.min(10, plan.length - 1)].v < v - 0.5,
             ms: Math.round(Object.values(d.timing_ms).reduce((a, b) => a + b, 0)),
           });
@@ -707,7 +721,7 @@ export class TripScene {
         const replayS = Math.min(Math.max(clock.s, 0), P.length);
         if (egoS < 0 || Math.abs(egoS - replayS) > RESYNC_M) {
           egoS = replayS;
-          egoV = clock.tripSpeed;
+          egoV = Math.max(clock.tripSpeed, speedAt(replayS).v);
           hist.clear();
           plan = [];
           gen++;
@@ -716,7 +730,11 @@ export class TripScene {
         const hold = speedToHold(road.v, road.free, replayS, egoS);
         const age = (now - planAt) / 1000;
         const target = age < PLAN_TTL_S ? (planSpeed(plan, age) ?? hold) : hold;
-        egoV = Math.max(egoV + Math.min(Math.max(target - egoV, -8 * tripDt), 4 * tripDt), 0);
+        // Safety envelope under the Waymo plan (which arrives ~0.35 s late): never close in on the car ahead in the lane.
+        const lead = leadCar();
+        let acc = Math.min(Math.max((target - egoV) / Math.max(tripDt, 1e-3), -8), 4);
+        if (lead) acc = Math.max(Math.min(acc, idmAccel(egoV, target, lead.s - egoS - (lead.len + EGO_LENGTH) / 2, egoV - lead.v)), -9);
+        egoV = Math.max(egoV + acc * tripDt, 0);
         egoS = Math.min(egoS + egoV * tripDt, P.length);
         const s = egoS;
         sampleT += tripDt;

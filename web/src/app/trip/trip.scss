@@ -323,7 +323,9 @@ button {
     }
   }
 
+  // In the chip column the card flows below the chips instead of floating over them.
   app-trip-insights {
+    position: static;
     width: 340px;
   }
 }

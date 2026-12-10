@@ -26,6 +26,8 @@ export interface RoadEdge {
   length_km: number;
   speed_limit_kmh: number;
   path: KmPoint[];
+  /** False when no clean road geometry was found: the path is the straight sensor-to-sensor link. */
+  matched?: boolean;
 }
 
 export interface Bounds {

@@ -170,7 +170,7 @@ export class TripGeoMap {
       id: 'routes-glow',
       type: 'line',
       source: 'routes',
-      filter: ['==', ['get', 'glow'], true],
+      filter: ['all', ['==', ['get', 'glow'], true], ['!', ['get', 'dashed']]],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': ['get', 'color'], 'line-width': ['*', ['get', 'width'], 3], 'line-blur': 6, 'line-opacity': 0.55 },
     });
@@ -178,8 +178,18 @@ export class TripGeoMap {
       id: 'routes',
       type: 'line',
       source: 'routes',
+      filter: ['!', ['get', 'dashed']],
       layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'order'] },
       paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'], 'line-opacity': ['get', 'opacity'] },
+    });
+    // Sensor links without a clean road geometry: honest straight dashes instead of a made-up street path.
+    map.addLayer({
+      id: 'routes-dashed',
+      type: 'line',
+      source: 'routes',
+      filter: ['get', 'dashed'],
+      layout: { 'line-join': 'round', 'line-sort-key': ['get', 'order'] },
+      paint: { 'line-color': ['get', 'color'], 'line-width': ['*', ['get', 'width'], 0.6], 'line-opacity': ['get', 'opacity'], 'line-dasharray': [1.5, 1.5] },
     });
     map.addLayer({
       id: 'incidents-halo',
@@ -222,7 +232,7 @@ export class TripGeoMap {
     const traffic = new Map((this.traffic() ?? []).map((t) => [t.id, t.status]));
     return {
       type: 'FeatureCollection',
-      features: this.network().edges.map((e) => {
+      features: this.network().edges.filter((e) => e.matched !== false).map((e) => {
         const status = traffic.get(e.id);
         return { type: 'Feature', geometry: this.line(e.path), properties: { color: status ? TRAFFIC_COLORS[status] : '#6b7a99' } };
       }),
@@ -234,11 +244,19 @@ export class TripGeoMap {
     const byId = new Map(this.network().edges.map((e) => [e.id, e]));
     return {
       type: 'FeatureCollection',
-      features: this.overlays().map((o, order) => ({
-        type: 'Feature',
-        geometry: { type: 'MultiLineString', coordinates: o.edges.map((id) => this.line(byId.get(id)?.path ?? []).coordinates) },
-        properties: { color: o.color, width: o.width, opacity: o.opacity ?? 1, glow: !!o.glow, order },
-      })),
+      features: this.overlays().flatMap((o, order) =>
+        [false, true].map((dashed) => ({
+          type: 'Feature',
+          geometry: {
+            type: 'MultiLineString',
+            coordinates: o.edges
+              .map((id) => byId.get(id))
+              .filter((e) => !!e && (e.matched === false) === dashed)
+              .map((e) => this.line(e!.path).coordinates),
+          },
+          properties: { color: o.color, width: o.width, opacity: o.opacity ?? 1, glow: !!o.glow, order, dashed },
+        })),
+      ),
     };
   }
 

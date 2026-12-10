@@ -42,8 +42,10 @@ export interface WaymoStatus {
   roadKmh: number;
   /** Cars around whose trajectory the ML model predicted. */
   mlAgents: number;
-  /** Closest predicted approach (m) to another car along the plan. */
-  minDistance: number | null;
+  /** Speed of the ego car on screen (km/h). */
+  egoKmh: number;
+  /** Bumper-to-bumper gap to the car ahead in the ego's lane (m), null when the lane is clear. */
+  gapM: number | null;
   braking: boolean;
   ms: number;
 }
