@@ -3,7 +3,8 @@ import { ChangeDetectionStrategy, Component, DestroyRef, afterNextRender, comput
 
 import { easeFocus, lerpCar, overviewFocus } from './trip-camera';
 import { MapFocus, RouteOverlay, TripMap } from './trip-map';
-import { CarState, IncidentKind, RouteLabel, TRIP_POLL_MS, TRIP_SPEEDS } from './trip.model';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TRIP_SPEEDS, TrafficLayer, TrafficStatus } from './trip.model';
+import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 
 const ROUTE_COLORS: Record<RouteLabel, string> = { fastest: '#ff3d81', balanced: '#ffb02e', relaxed: '#a66bff' };
@@ -18,11 +19,16 @@ const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', ro
 const SETTLED_KM = 1e-3;
 const SETTLED_RATIO = 1e-3;
 
+function layerStatus(kmh: number, free: number): TrafficStatus {
+  const ratio = free > 0 ? kmh / free : 1;
+  return ratio < JAM_RATIO ? 'jam' : ratio < SLOW_RATIO ? 'slow' : 'free';
+}
+
 /** Trip mode: a full-screen stylised map, the planner, the drive with live traffic and the reroute offers. */
 @Component({
   selector: 'app-trip',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, TripMap],
+  imports: [DecimalPipe, TripMap, TripInsights],
   templateUrl: './trip.html',
   styleUrl: './trip.scss',
 })
@@ -40,6 +46,22 @@ export class Trip {
 
   protected readonly planning = computed(() => ['idle', 'planning', 'planned'].includes(this.trip.status()));
   protected readonly driving = computed(() => ['driving', 'offer', 'arrived'].includes(this.trip.status()));
+
+  protected readonly plannedMin = computed(() => this.trip.selectedRoute()?.eta_min ?? null);
+
+  protected readonly layers: { id: TrafficLayer; label: string }[] = [
+    { id: 'predicted', label: 'Predicted +15 min' },
+    { id: 'observed', label: 'Observed now' },
+  ];
+  protected readonly layer = signal<TrafficLayer>('predicted');
+
+  /** Edges coloured by the selected layer. */
+  protected readonly traffic = computed<EdgeTraffic[] | null>(() => {
+    const edges = this.trip.state()?.edges;
+    if (!edges) return null;
+    const layer = this.layer();
+    return edges.map((e) => ({ ...e, status: layerStatus(layer === 'predicted' ? e.predicted_kmh : e.speed_kmh, e.free_kmh) }));
+  });
 
   protected readonly overlays = computed<RouteOverlay[]>(() => {
     if (this.trip.status() === 'offer') return this.offerOverlays();

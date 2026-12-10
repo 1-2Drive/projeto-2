@@ -38,6 +38,8 @@ class LiveTraffic:
         self.ia = {eid: col[e.a] for eid, e in net.edges.items()}
         self.ib = {eid: col[e.b] for eid, e in net.edges.items()}
         self.idx = -1
+        self.pending: Dict[int, np.ndarray] = {}  # +15 min forecasts waiting for their target sample
+        self.err_n, self.err_model, self.err_base = 0, 0.0, 0.0
         self.refresh()
 
     def advance(self, seconds: float) -> bool:
@@ -51,7 +53,14 @@ class LiveTraffic:
             return False
         self.idx = idx
         self.observed_s = self.ds.X[idx]
+        lag = int(15 * 60 // STEP_S)
+        if idx - lag in self.pending:  # score the forecast made 15 min ago against what the sensors now read
+            old = self.pending.pop(idx - lag)
+            self.err_n += 1
+            self.err_model += float(np.mean(np.abs(old - self.observed_s)))
+            self.err_base += float(np.mean(np.abs(self.ds.X[idx - lag] - self.observed_s)))
         pred = self.rt.forecaster.predict(self.ds, idx)[15]
+        self.pending[idx] = np.asarray(pred, dtype=float)
         self.forecast: Dict[str, float] = {}
         self.observed: Dict[str, float] = {}
         for eid in self.net.edges:
@@ -104,6 +113,7 @@ class Trip:
     accepted: int = 0
     declined: int = 0
     last_check_s: float = 0.0
+    alt: Optional[dict] = None
     declined_sigs: set = field(default_factory=set)
 
 
@@ -205,6 +215,7 @@ class TripManager:
         sig = tuple(new_nodes)
         new = live.minutes(cur_edge) * (1 - trip.frac) + best[0]
         saving = cur - new
+        trip.alt = {"eta_min": round(new, 1), "saves_min": round(saving, 1), "same_route": new_nodes == trip.nodes}
         if new_nodes == trip.nodes or saving < max(OFFER_MIN_SAVING_MIN, OFFER_MIN_SAVING_PCT * cur) or sig in trip.declined_sigs:
             return None
         keep = {self.net.edge_between(a, b).id for a, b in zip(new_nodes[trip.idx + 1:], new_nodes[trip.idx + 2:])}
@@ -255,7 +266,26 @@ class TripManager:
                 incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y,
                                   "kind": "congestion", "minutes_active": round(c["minutes"], 1)})
         offer = {k: v for k, v in trip.offer.items() if k != "sig"} if trip.offer else None
+        ahead, dist = [], e.length_km * (1 - trip.frac)
+        for r in route_edges[1:]:
+            ahead.append((live.forecast[r.id] / r.speed_limit_kmh, r, dist))
+            dist += r.length_km
+        worst = min(ahead, key=lambda t: t[0]) if ahead else None
+        insight = {
+            "edge": {"name": e.name, "observed_kmh": round(live.observed[e.id], 1), "predicted_kmh": round(live.forecast[e.id], 1),
+                     "free_kmh": round(e.speed_limit_kmh, 1)},
+            "ahead": {"slow_edges": sum(1 for t in ahead if t[0] < SLOW_RATIO), "jam_edges": sum(1 for t in ahead if t[0] < JAM_RATIO),
+                      "edges": len(ahead),
+                      "worst": None if worst is None else {"name": worst[1].name, "predicted_kmh": round(live.forecast[worst[1].id], 1),
+                                                          "free_kmh": round(worst[1].speed_limit_kmh, 1), "in_km": round(worst[2], 1)}},
+            "forecast_check": {"samples": live.err_n,
+                               "mae_kmh": round(live.err_model / live.err_n, 2) if live.err_n else None,
+                               "persistence_mae_kmh": round(live.err_base / live.err_n, 2) if live.err_n else None},
+            "planner": {"nodes": len(net.nodes), "edges": len(net.edges), "alternatives": len(trip.routes),
+                        "best_alternative": trip.alt, "checks_every_s": OFFER_CHECK_S},
+        }
         return {
+            "insight": insight,
             "t_s": round(trip.t_s, 1), "arrived": trip.arrived, "clock": live.clock(),
             "car": {"x": x, "y": y, "edge": e.id, "heading_deg": h,
                     "speed_kmh": 0.0 if trip.arrived else round(live.truth_kmh(e.id), 1)},

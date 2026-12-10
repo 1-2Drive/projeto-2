@@ -1,0 +1,55 @@
+<section class="box" aria-label="Model and planner">
+  <button type="button" class="head" [attr.aria-expanded]="open()" (click)="toggle()">
+    <b>Model &amp; planner</b>
+    <span aria-hidden="true">{{ open() ? '▾' : '▸' }}</span>
+  </button>
+  @if (open()) {
+    @let i = insight();
+    <div class="body">
+      <div class="road">{{ i.edge.name }}</div>
+      @for (b of bars(); track b.label) {
+        <div class="bar">
+          <span>{{ b.label }}</span>
+          <i><u [class]="b.tone" [style.width.%]="b.pct"></u></i>
+          <em>{{ b.value | number: '1.0-0' }}</em>
+        </div>
+      }
+
+      <p>
+        @if (i.ahead.worst; as w) {
+          Worst ahead: <b>{{ w.name }}</b> in {{ w.in_km | number: '1.0-0' }} km, predicted {{ w.predicted_kmh | number: '1.0-0' }} km/h.
+        } @else {
+          Clear road ahead.
+        }
+        <span class="muted">{{ i.ahead.jam_edges }} jam · {{ i.ahead.slow_edges }} slow of {{ i.ahead.edges }} roads</span>
+      </p>
+
+      <p [class]="checkTone()">
+        @if (i.forecast_check.mae_kmh !== null && i.forecast_check.persistence_mae_kmh !== null) {
+          Live forecast check: MAE <b>{{ i.forecast_check.mae_kmh | number: '1.1-1' }}</b> km/h vs persistence
+          {{ i.forecast_check.persistence_mae_kmh | number: '1.1-1' }}
+          <span class="muted">({{ i.forecast_check.samples }} samples)</span>
+        } @else {
+          Live forecast check: collecting samples…
+        }
+      </p>
+
+      <p>
+        A* on +15 min forecasts · {{ i.planner.alternatives }} alternatives
+        @if (i.planner.best_alternative; as best) {
+          · best alternative ETA {{ best.eta_min | number: '1.0-0' }} min
+          @if (best.same_route) {
+            (same route)
+          } @else {
+            (saves {{ best.saves_min | number: '1.0-0' }})
+          }
+        }
+        <span class="muted">re-checked every {{ i.planner.checks_every_s }} s</span>
+      </p>
+
+      @if (etaMin() !== null && plannedMin() !== null) {
+        <p>ETA {{ etaMin() | number: '1.0-0' }} min <span class="muted">· planned {{ plannedMin() | number: '1.0-0' }} min</span></p>
+      }
+    </div>
+  }
+</section>

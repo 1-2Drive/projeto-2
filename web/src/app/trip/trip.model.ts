@@ -100,6 +100,24 @@ export interface TripSummary {
   declined: number;
 }
 
+export interface TripInsight {
+  edge: { name: string; observed_kmh: number; predicted_kmh: number; free_kmh: number };
+  ahead: {
+    slow_edges: number;
+    jam_edges: number;
+    edges: number;
+    worst: { name: string; predicted_kmh: number; free_kmh: number; in_km: number } | null;
+  };
+  forecast_check: { samples: number; mae_kmh: number | null; persistence_mae_kmh: number | null };
+  planner: {
+    nodes: number;
+    edges: number;
+    alternatives: number;
+    best_alternative: { eta_min: number; saves_min: number; same_route: boolean } | null;
+    checks_every_s: number;
+  };
+}
+
 export interface TripState {
   t_s: number;
   clock: string;
@@ -113,6 +131,7 @@ export interface TripState {
   incidents: Incident[];
   offer: RerouteOffer | null;
   summary: TripSummary | null;
+  insight?: TripInsight | null;
 }
 
 export interface TrafficMetrics {
@@ -124,6 +143,13 @@ export interface TrafficMetrics {
   r2: number;
   improvement_pct: number;
 }
+
+/** Layer the roads are coloured by: the ML forecast (+15 min) or the sensors now. */
+export type TrafficLayer = 'predicted' | 'observed';
+
+/** Speed-to-free-flow ratios below which a road is slow / jammed (same as the backend's status). */
+export const SLOW_RATIO = 0.7;
+export const JAM_RATIO = 0.4;
 
 /** Speed selector of the trip: simulated seconds that pass in each 1 s tick. */
 export const TRIP_SPEEDS = [

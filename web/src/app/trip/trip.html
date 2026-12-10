@@ -3,7 +3,7 @@
     class="main-map"
     [network]="network"
     [overlays]="overlays()"
-    [traffic]="driving() ? (trip.state()?.edges ?? null) : null"
+    [traffic]="driving() ? traffic() : null"
     [incidents]="trip.state()?.incidents ?? []"
     [car]="car()"
     [focus]="camera()"
@@ -97,12 +97,21 @@
           <button type="button" [attr.aria-pressed]="trip.speedIndex() === i" (click)="trip.setSpeed(i)">{{ sp.label }}</button>
         }
       </div>
-      <div class="legend"><i class="free"></i>free <i class="slow"></i>slow <i class="jam"></i>jam</div>
+      <div class="speeds layers" role="group" aria-label="Road colour layer">
+        @for (l of layers; track l.id) {
+          <button type="button" [attr.aria-pressed]="layer() === l.id" (click)="layer.set(l.id)">{{ l.label }}</button>
+        }
+      </div>
+      <div class="legend">Roads: {{ layer() === 'predicted' ? 'predicted +15 min' : 'observed now' }} <i class="free"></i>free <i class="slow"></i>slow <i class="jam"></i>jam</div>
     </section>
+
+    @if (s.insight; as insight) {
+      <app-trip-insights [insight]="insight" [etaMin]="s.eta_min" [plannedMin]="plannedMin()" />
+    }
 
     <div class="radar" aria-label="Minimap">
       @if (trip.network(); as network) {
-        <app-trip-map [network]="network" [overlays]="overlays()" [traffic]="s.edges" [incidents]="s.incidents" [car]="car()" [focus]="radar()" [compact]="true" />
+        <app-trip-map [network]="network" [overlays]="overlays()" [traffic]="traffic()" [incidents]="s.incidents" [car]="car()" [focus]="radar()" [compact]="true" />
       }
       <span class="compass" aria-hidden="true">N</span>
       <span class="ring" aria-hidden="true"></span>

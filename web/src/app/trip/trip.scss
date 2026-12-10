@@ -193,8 +193,15 @@ button.primary:disabled {
     gap: 6px;
   }
 
+  .layers button {
+    flex: 1;
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+
   .legend {
     font-size: 11px;
+    flex-wrap: wrap;
     color: #ffc6dc;
     display: flex;
     align-items: center;
