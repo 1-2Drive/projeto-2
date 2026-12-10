@@ -48,6 +48,10 @@ export class SceneRenderer {
   /** Where the user put the orbit camera; the rendered one may be pulled in front of a building. */
   private readonly orbitEye = new THREE.Vector3();
   private orbitPulled = false;
+  private frameMs = 16;
+  private adaptClock = 0;
+  private width = 1;
+  private height = 1;
   /** Rendered / wanted orbit distance: drops at once in front of a wall, recovers over ~1 s. */
   private orbitReach = 1;
 
@@ -79,8 +83,30 @@ export class SceneRenderer {
   }
 
   /** Canvas size in CSS pixels. */
+  /**
+   * Keeps the frame rate smooth on slower GPUs: when frames take longer than ~22 ms the pixel ratio
+   * drops (down to 1), and it rises again when there is headroom (up to the device's, max 2).
+   */
+  private adaptResolution(dt: number): void {
+    if (dt <= 0) return;
+    this.frameMs += (dt * 1000 - this.frameMs) * 0.05;
+    if (++this.adaptClock < 45) return;
+    this.adaptClock = 0;
+    const max = Math.min(window.devicePixelRatio, 2);
+    const cur = this.renderer.getPixelRatio();
+    let next = cur;
+    if (this.frameMs > 22 && cur > 1) next = Math.max(1, cur - 0.25);
+    else if (this.frameMs < 13 && cur < max) next = Math.min(max, cur + 0.25);
+    if (next !== cur) {
+      this.renderer.setPixelRatio(next);
+      this.renderer.setSize(this.width, this.height, false);
+    }
+  }
+
   setSize(width: number, height: number): void {
     if (width <= 0 || height <= 0) return;
+    this.width = width;
+    this.height = height;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -122,6 +148,7 @@ export class SceneRenderer {
       const now = performance.now();
       const dt = clamp((now - this.last) / 1000, 0, 0.1);
       this.last = now;
+      this.adaptResolution(dt);
       for (const hook of this.hooks) hook(dt);
       this.updateCamera(dt);
       this.renderer.render(this.scene, this.camera);

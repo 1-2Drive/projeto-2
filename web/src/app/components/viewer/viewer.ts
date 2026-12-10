@@ -134,7 +134,7 @@ export class Viewer {
       )
       .then(() => {
         task.done();
-        if (failed.length) this.feedback.toast(`Could not load the ${failed.join(', ')} model · using placeholders`, 6000);
+        if (failed.length) console.warn(`Could not load the ${failed.join(', ')} model · using placeholders`);
       });
   }
 }

@@ -1,0 +1,73 @@
+{
+  "dataset": "METR-LA",
+  "n_sensors": 207,
+  "n_steps": 34272,
+  "period": [
+    "2012-03-01 00:00:00",
+    "2012-06-27 23:55:00"
+  ],
+  "units": "km/h (convertido de mph)",
+  "split": {
+    "train": [
+      0,
+      23990
+    ],
+    "val": [
+      23990,
+      27417
+    ],
+    "test": [
+      27417,
+      34272
+    ]
+  },
+  "horizons": {
+    "15min": {
+      "persistence": {
+        "mae_kmh": 5.565579584939023,
+        "rmse_kmh": 10.150206314942182,
+        "r2": 0.7857632023087957
+      },
+      "historical_average": {
+        "mae_kmh": 7.0874370882589846,
+        "rmse_kmh": 12.946580938372543,
+        "r2": 0.6514584888264269
+      },
+      "histgb": {
+        "mae_kmh": 4.786616900194053,
+        "rmse_kmh": 8.698943961951002,
+        "r2": 0.8426461422830793
+      },
+      "val_mae_histgb_kmh": 4.542445202550298,
+      "n_test_points": 1233682,
+      "histgb_improvement_over_persistence_pct": {
+        "mae_kmh": 13.996074853604023,
+        "rmse_kmh": 14.297860634170235
+      }
+    },
+    "30min": {
+      "persistence": {
+        "mae_kmh": 6.671298434413706,
+        "rmse_kmh": 12.740503995764985,
+        "r2": 0.6625202744625203
+      },
+      "historical_average": {
+        "mae_kmh": 7.082183867062917,
+        "rmse_kmh": 12.933841149835748,
+        "r2": 0.6522000494311422
+      },
+      "histgb": {
+        "mae_kmh": 5.512149615096959,
+        "rmse_kmh": 10.19734811666145,
+        "r2": 0.7838033494020447
+      },
+      "val_mae_histgb_kmh": 5.302704737906278,
+      "n_test_points": 1223838,
+      "histgb_improvement_over_persistence_pct": {
+        "mae_kmh": 17.375160633457952,
+        "rmse_kmh": 19.96118740631371
+      }
+    }
+  },
+  "runtime_s": 79.3
+}

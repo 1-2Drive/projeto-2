@@ -183,7 +183,7 @@ class TripManager:
             routes.append(r)
         routes.sort(key=lambda r: r["eta_min"])
         for i, r in enumerate(routes):
-            r["id"] = LABELS[0] if i == 0 else LABELS[2] if i == len(routes) - 1 else LABELS[1]
+            r["id"] = r["label"] = LABELS[0] if i == 0 else LABELS[2] if i == len(routes) - 1 else LABELS[1]
         on_time = [r for r in routes if r["on_time"]]
         selected = (on_time[-1] if on_time else routes[0]) if arrive_by is not None else routes[0]
         tid = uuid.uuid4().hex[:10]
