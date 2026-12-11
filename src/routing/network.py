@@ -77,6 +77,7 @@ class Network:
     edges: Dict[str, Edge] = field(default_factory=dict)
     out: Dict[str, List[Tuple[str, str]]] = field(default_factory=dict)  # node -> [(edge id, neighbour)]
     origin: Optional[Tuple[float, float]] = None  # (lat, lon) of the km plane's origin, for real-world look-ups
+    geometry: Dict[str, list] = field(default_factory=dict)  # edge id -> real road path (km plane), when known
 
     def edge_between(self, a: str, b: str) -> Edge:
         for eid, nb in self.out[a]:
@@ -158,30 +159,87 @@ def _heuristic(net: Network, goal: str) -> Callable[[str], float]:
     return lambda n: math.hypot(net.nodes[n].x - g.x, net.nodes[n].y - g.y) * 60.0 / MAX_SPEED_KMH
 
 
+HEADING_MIN_KM = 0.1  # shorter links (crossovers between two sensors at the same place) carry no heading of their own
+U_TURN_COS = -0.5  # a turn sharper than 120 degrees is a U-turn: a freeway cannot be driven back the other way
+ARRIVE_RADIUS_KM = 1.5  # a destination sensor only reachable by turning back: arrive at the closest one around it
+
+
+def _unit(dx: float, dy: float) -> Tuple[float, float]:
+    d = math.hypot(dx, dy) or 1.0
+    return dx / d, dy / d
+
+
+def _end_direction(net: Network, a: str, b: str, at_start: bool) -> Tuple[float, float]:
+    """Travel direction where the link a->b starts (or ends): over its first (last) ~150 m of real road, else the
+    straight line between the sensors."""
+    geo = net.geometry.get(f"{a}>{b}")
+    if geo and len(geo) >= 2:
+        pts = geo if at_start else geo[::-1]
+        far = next((q for q in pts[1:] if math.dist(q, pts[0]) >= 0.15), pts[-1])
+        d = _unit(far[0] - pts[0][0], far[1] - pts[0][1])
+        return d if at_start else (-d[0], -d[1])
+    na, nb = net.nodes[a], net.nodes[b]
+    return _unit(nb.x - na.x, nb.y - na.y)
+
+
 def astar(net: Network, start: str, goal: str, minutes: TravelTime, banned_nodes=frozenset(),
-          banned_edges=frozenset()) -> Optional[Tuple[float, List[str]]]:
-    """Cheapest path (minutes, node ids). The heuristic (straight line at the top speed) never overestimates."""
+          banned_edges=frozenset(), came_from: Optional[str] = None,
+          arrive_radius_km: float = 0.0) -> Optional[Tuple[float, List[str]]]:
+    """Cheapest path (minutes, node ids). The heuristic (straight line at the top speed) never overestimates.
+
+    The search never turns back: the state is (node, last link long enough to have a heading), a link starting
+    more than 120 degrees away from where that one ends (real road direction when known) is not taken, even
+    through a short crossover between the two carriageways, and no sensor is visited twice. `came_from` is the
+    node the car arrives from, so a re-plan cannot turn back either. A destination sensor on the carriageway that
+    can only be reached by turning back is replaced by the closest sensor within ARRIVE_RADIUS_KM of it."""
     h = _heuristic(net, goal)
-    best = {start: 0.0}
-    came: Dict[str, str] = {}
-    heap = [(h(start), 0.0, start)]
+    g_node = net.nodes[goal]
+
+    def arrived(n: str) -> bool:
+        return n == goal or (arrive_radius_km > 0 and math.hypot(net.nodes[n].x - g_node.x, net.nodes[n].y - g_node.y) <= arrive_radius_km)
+
+    def heading_after(state_ref, a: str, b: str):
+        return (a, b) if net.edge_between(a, b).length_km >= HEADING_MIN_KM else state_ref
+
+    ref0 = (came_from, start) if came_from is not None else None
+    s0 = (start, ref0)
+    best = {s0: 0.0}
+    came: Dict[tuple, tuple] = {}
+    heap = [(h(start), 0.0, 0, s0)]
+    tie = 1
     while heap:
-        _, g, node = heapq.heappop(heap)
-        if g > best.get(node, math.inf):
+        _, g, _, state = heapq.heappop(heap)
+        if g > best.get(state, math.inf):
             continue
-        if node == goal:
-            path = [node]
-            while path[-1] != start:
+        node, ref = state
+        if arrived(node):
+            path = [state]
+            while path[-1] != s0:
                 path.append(came[path[-1]])
-            return g, path[::-1]
+            return g, [s[0] for s in path[::-1]]
+        rdir = _end_direction(net, *ref, at_start=False) if ref is not None else None
+        visited = {node}
+        s = state
+        while s in came:
+            s = came[s]
+            visited.add(s[0])
         for eid, nb in net.out[node]:
-            if nb in banned_nodes or (node, nb) in banned_edges:
+            if nb in banned_nodes or nb in visited or (node, nb) in banned_edges:
                 continue
-            ng = g + minutes(net.edges[eid])
-            if ng < best.get(nb, math.inf):
-                best[nb] = ng
-                came[nb] = node
-                heapq.heappush(heap, (ng + h(nb), ng, nb))
+            e = net.edges[eid]
+            if rdir is not None and e.length_km >= HEADING_MIN_KM:
+                d = _end_direction(net, node, nb, at_start=True)
+                if rdir[0] * d[0] + rdir[1] * d[1] < U_TURN_COS:
+                    continue
+            nstate = (nb, heading_after(ref, node, nb))
+            ng = g + minutes(e)
+            if ng < best.get(nstate, math.inf):
+                best[nstate] = ng
+                came[nstate] = state
+                heapq.heappush(heap, (ng + h(nb), ng, tie, nstate))
+                tie += 1
+    if arrive_radius_km == 0:
+        return astar(net, start, goal, minutes, banned_nodes, banned_edges, came_from, ARRIVE_RADIUS_KM)
     return None
 
 
@@ -190,7 +248,8 @@ def path_minutes(net: Network, nodes: Sequence[str], minutes: TravelTime) -> flo
 
 
 def diverse_routes(net: Network, start: str, goal: str, minutes: TravelTime, count: int = 3, attempts: int = 8,
-                   penalty: float = 1.8, max_overlap: float = 0.7) -> List[Tuple[float, List[str]]]:
+                   penalty: float = 1.8, max_overlap: float = 0.7,
+                   came_from: Optional[str] = None) -> List[Tuple[float, List[str]]]:
     """The cheapest path plus alternatives found with the penalty method.
 
     After each route, every edge between two sensors of the routes already chosen costs `penalty` times
@@ -205,7 +264,7 @@ def diverse_routes(net: Network, start: str, goal: str, minutes: TravelTime, cou
         return minutes(e) * (penalty if e.a in used and e.b in used else 1.0)
 
     for _ in range(attempts):
-        found = astar(net, start, goal, cost)
+        found = astar(net, start, goal, cost, came_from=came_from)
         if found is None:
             break
         path = found[1]

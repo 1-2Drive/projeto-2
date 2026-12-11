@@ -5,7 +5,7 @@ import { lerpCar } from './trip-camera';
 import { MapFocus, RouteOverlay, routePoint } from './trip-geo';
 import { TripGeoMap } from './trip-geo-map';
 import { TripScene } from './trip-scene';
-import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, OFFER_TTL_S, Replan, RouteLabel, SLOW_RATIO, TRIP_POLL_MS, TrafficStatus } from './trip.model';
+import { CarState, EdgeTraffic, IncidentKind, JAM_RATIO, OFFER_TTL_S, Replan, RouteLabel, SLOW_RATIO, SceneAlt, TRIP_POLL_MS, TrafficStatus } from './trip.model';
 import { TripInsights } from './trip-insights';
 import { TripService } from './trip.service';
 import type { WaymoStatus } from './scene-waymo';
@@ -150,6 +150,31 @@ export class Trip {
     const car = this.geoCar();
     return car && this.trip.status() !== 'arrived' ? { x: car.x, y: car.y, radiusKm: FOLLOW_KM } : null;
   });
+  /** The alternatives of the last re-plan (and an open offer), drawn as branch roads at their forks in 3D. */
+  protected readonly sceneAlts = computed<SceneAlt[]>(
+    () => {
+      const state = this.trip.state();
+      if (!state) return [];
+      const cands = state.replan?.candidates ?? [];
+      const cur = cands.find((c) => c.current);
+      const offer = this.trip.offer();
+      const sub = (eta: number) => {
+        if (!cur) return `${eta.toFixed(0)} min`;
+        const d = eta - cur.eta_min;
+        return Math.abs(d) < 0.05 ? 'same time' : d < 0 ? `saves ${(-d).toFixed(1)} min` : `+${d.toFixed(1)} min`;
+      };
+      let i = 0;
+      const out: SceneAlt[] = cands.filter((c) => !c.current).map((c) => ({ edges: c.edges, color: ALT_COLORS[i++ % 2], title: 'Alternative', sub: sub(c.eta_min) }));
+      if (offer) {
+        const same = out.find((a) => a.edges.join() === offer.new_route.edges.join());
+        const alt = { edges: offer.new_route.edges, color: ALT_COLORS[0], title: 'Suggested reroute', sub: `saves ${offer.saves_min.toFixed(1)} min` };
+        if (same) Object.assign(same, alt);
+        else out.unshift(alt);
+      }
+      return out;
+    },
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
   protected readonly candidateList = computed(() => {
     const rp = this.replanNow();
     let alt = 0;
@@ -228,7 +253,15 @@ export class Trip {
         const base = this.base();
         const edges = state.route_edges;
         if (!edges.length || (base && base.id === state.route_id && edges.every((id) => base.edges.includes(id)))) return;
-        this.base.set({ id: state.route_id, edges, nodes: [edges[0].split('>')[0], ...edges.map((id) => id.split('>')[1])], km: state.remaining_km });
+        // A reroute keeps the stretch already driven, so the street in 3D goes on without a jump.
+        const k = base ? base.edges.indexOf(edges[0]) : -1;
+        const prefix = base && k > 0 ? base.edges.slice(0, k) : [];
+        const driven = new Set(prefix.map((id) => id.split('>')[0]));
+        const all = edges.some((id) => driven.has(id.split('>')[1])) ? edges : [...prefix, ...edges];
+        const lens = new Map((this.trip.network()?.edges ?? []).map((e) => [e.id, e.length_km]));
+        const before = all.slice(0, all.length - edges.length).reduce((a, id) => a + (lens.get(id) ?? 0), 0);
+        const done = (lens.get(edges[0]) ?? 0) * (state.edge_frac ?? 0);
+        this.base.set({ id: state.route_id, edges: all, nodes: [all[0].split('>')[0], ...all.map((id) => id.split('>')[1])], km: before + done + state.remaining_km });
       });
     });
 

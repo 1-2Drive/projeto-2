@@ -25,10 +25,12 @@ import {
   warningSign,
   warningTriangle,
 } from './scene-props';
-import { CORRIDOR, Corridor, EGO_LANE, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath } from './scene-road';
-import { LC_TIME, TrafficCar, TrafficEnv, TrafficSim, idmAccel } from './scene-traffic';
-import { AGENT_RANGE_M, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
-import { BUILDING_CHUNK_M, CarState, Incident, StreetPath } from './trip.model';
+import { PLAN_COLOR, PREDICTION_COLORS, Ribbon, fadingRibbons, labelSprite } from './scene-guides';
+import { CORRIDOR, Corridor, EGO_LANE, GeoBuf, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath, strip } from './scene-road';
+import { IDM, LC_TIME, TrafficCar, TrafficEnv, TrafficSim, egoLanes, idmAccel } from './scene-traffic';
+import { AGENT_RANGE_M, Decision, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
+import { TRAFFIC_COLORS } from './trip-geo';
+import { BUILDING_CHUNK_M, CarState, Incident, JAM_RATIO, SLOW_RATIO, SceneAlt, StreetPath } from './trip.model';
 import { TripService } from './trip.service';
 
 /** How each incident kind is announced on the roadside message sign; unknown kinds show their name. */
@@ -41,7 +43,8 @@ const INCIDENT_TEXT: Record<string, string[]> = {
 /** Plausible LA car colours (white, black, silver and grey dominate), linear RGB. */
 const NPC_PAINT = [0xe9e9e6, 0xf2f1ec, 0x1b1c1f, 0x26282c, 0xa9adb1, 0xc4c7ca, 0x6c7176, 0x4a4f55, 0x1d3557, 0x2f5d8a, 0x8c1c13, 0xb02a24, 0x5b6b4e, 0xc9b99a, 0x7a2e3b, 0x3a4a5c];
 const TRUCK_PAINT = [0xf4f4f2, 0xeeeeea, 0xd9dcdf, 0x1f4e8c, 0xb22f25, 0x2b6b3f];
-const EGO_LAT = LANES[EGO_LANE].off;
+/** Same-direction lanes, rightmost first (index 0 is the right lane). */
+const OUR_LANES = LANES.map((l, i) => (l.dir > 0 ? i : -1)).filter((i) => i >= 0);
 const NPC_MAX = 320;
 const TRUCK_MAX = 48;
 const WINDOW_BACK_M = 150;
@@ -60,9 +63,26 @@ const MAX_SIM_DT = 0.2;
 /** Seconds between two decisions of the Waymo models, a plan's useful life, and the ego/replay gap that re-syncs it. */
 const DECIDE_EVERY_S = 0.3;
 const PLAN_TTL_S = 1.5;
-const RESYNC_M = 120;
+const RESYNC_M = 300;
 const EGO_WIDTH = 2.0;
 const KIND_WIDTH = [1.85, 2.0, 2.5];
+/** The models weigh a lane change every LANE_EVAL_S (trip s); it needs this much faster a plan (m/s), and a pause between two. */
+const LANE_EVAL_S = 1.2;
+const LANE_GAIN = 0.7;
+const KEEP_RIGHT = 0.4;
+const LANE_PAUSE_S = 5;
+/** How long the HUD keeps the last lane change's reason (trip s). */
+const LANE_MSG_S = 10;
+/** Where the route moves to another road with a real turn, the ego heads for that side's lane this far before it. */
+const EXIT_PREP_M = 800;
+/** Behind the replay by this much (m), the cars ahead of the ego keep the measured pace. */
+const CATCH_UP_M = 30;
+const EXIT_TURN_M = 18;
+const EXIT_PAUSE_S = 2.5;
+/** The route ribbon ahead of the ego (m) and the length of each alternative's branch road. */
+const GUIDE_M = 600;
+const GUIDE_STEP_M = 4;
+const BRANCH_M = 1400;
 
 const angleTo = (a: number, b: number) => a + ((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -140,6 +160,8 @@ export class TripScene {
   /** 0..1 along the route, from the backend's remaining distance (used until the street anchors are known). */
   readonly fraction = input<number>(0);
   readonly incidents = input<Incident[]>([]);
+  /** Alternative routes of the last re-plan, drawn as branch roads at their forks. */
+  readonly alternatives = input<SceneAlt[]>([]);
   readonly car = input<CarState | null>(null);
   /** While the planner re-plans, the camera pulls back and up over the road. */
   readonly zoomOut = input(false);
@@ -248,6 +270,8 @@ export class TripScene {
     // ------------------------------------------------------------------ the street
     const street = new THREE.Group();
     scene.add(street);
+    const roadGroup = new THREE.Group();
+    street.add(roadGroup);
     const postGeo = keep(postGeometry());
     const lampGeos = [keep(lampGeometry(false)), keep(lampGeometry(true))];
     const chunks = new Map<number, Chunk>();
@@ -266,15 +290,19 @@ export class TripScene {
     let edgeLenM: number[] = [];
     let anchors: number[] = [];
     let edgeScale: number[] = [];
-    const anchorRoute = (nodes: string[], sm: Path) => {
+    const anchorRoute = (nodes: string[], sm: Path, given?: number[]) => {
       const net = this.service.network();
       const pos = new Map((net?.nodes ?? []).map((n) => [n.id, n]));
       const lens = new Map((net?.edges ?? []).map((e) => [e.id, e.length_km * 1000]));
       edgeIds = nodes.slice(1).map((b, i) => `${nodes[i]}>${b}`);
       edgeLenM = edgeIds.map((id) => lens.get(id) ?? 0);
-      anchors = [0];
-      let from = 0;
-      for (let k = 1; k < nodes.length - 1; k++) {
+      // The server knows where each sensor sits on the stitched path; otherwise search for the nearest sample.
+      const total = path?.length_m || sm.length;
+      anchors = given && given.length === nodes.length ? given.map((a) => Math.min(Math.max((a / total) * sm.length, 0), sm.length)) : [];
+      if (anchors.length) anchors[anchors.length - 1] = sm.length;
+      else anchors = [0];
+      for (let k = anchors.length; k < nodes.length - 1; k++) {
+        const from = Math.round(anchors[k - 1] / STEP_M);
         const n = pos.get(nodes[k]);
         const until = Math.min(sm.n, from + Math.ceil((edgeLenM[k - 1] * 2.5 + 800) / STEP_M));
         let best = from;
@@ -291,9 +319,8 @@ export class TripScene {
           }
         }
         anchors.push(best * STEP_M);
-        from = best;
       }
-      anchors.push(sm.length);
+      if (anchors.length < nodes.length) anchors.push(sm.length);
       edgeScale = edgeIds.map((_, k) => {
         const span = anchors[k + 1] - anchors[k];
         return edgeLenM[k] > 0 ? Math.min(Math.max(span / edgeLenM[k], 0.3), 3) : 1;
@@ -390,14 +417,46 @@ export class TripScene {
       street.remove(c.group);
       chunks.delete(k);
     };
-    const clearStreet = () => {
-      for (const k of [...chunks.keys()]) dropChunk(k);
-      for (const o of [...street.children]) {
+    const clearRoad = () => {
+      for (const o of [...roadGroup.children]) {
         disposeTree(o);
-        street.remove(o);
+        roadGroup.remove(o);
       }
     };
+    const clearStreet = () => {
+      for (const k of [...chunks.keys()]) dropChunk(k);
+      clearRoad();
+    };
 
+    /**
+     * The interchanges of the route: where the street name changes and the road really turns off (the centre line
+     * 250 m on is EXIT_TURN_M+ to one side), the connector leaves from that side's lane, as on a real freeway.
+     */
+    let exits: { s: number; side: 'left' | 'right'; name: string }[] = [];
+    const findExits = (sp: StreetPath) => {
+      exits = [];
+      if (!P) return;
+      const k = P.length / Math.max(sp.length_m, 1);
+      const c = new THREE.Vector3();
+      const r = new THREE.Vector3();
+      const far = new THREE.Vector3();
+      let prev = '';
+      for (const st of sp.streets) {
+        const name = st.name || st.ref;
+        const at = st.from_m * k;
+        if (prev && name && name !== prev && at > 120 && at < P.length - 50) {
+          pointAt(P, at - 60, 0, c);
+          pointAt(P, at - 60, 10, r);
+          r.sub(c).multiplyScalar(0.1);
+          pointAt(P, Math.min(at + 250, P.length), 0, far);
+          far.sub(c);
+          const lat = far.x * r.x + far.z * r.z;
+          if (Math.abs(lat) > EXIT_TURN_M) exits.push({ s: at, side: lat > 0 ? 'right' : 'left', name });
+        }
+        if (name) prev = name;
+      }
+      debug.exits = exits.length;
+    };
     let streetName = '';
     const emitStreet = (s: number) => {
       if (!path?.streets.length) return;
@@ -430,25 +489,54 @@ export class TripScene {
         .streets(nodes)
         .then((p) => {
           if (disposed || token !== loadToken) return;
-          clearStreet();
+          // A reroute that keeps the stretch the ego is on continues the drive: same traffic, same place, the
+          // buildings already built before the fork stay; only the road beyond the fork changes.
+          let common = 0;
+          while (common < Math.min(nodes.length, nodesLoaded.length) && nodes[common] === nodesLoaded[common]) common++;
+          const forkOld = P && common >= 2 ? anchors[common - 1] : -1;
+          const continuous = placed && egoS >= 0 && forkOld > egoS + 20;
+          const kOld = continuous ? edgeAt(egoS) : 0;
+          const fracOld = continuous ? (egoS - anchors[kOld]) / Math.max(anchors[kOld + 1] - anchors[kOld], 1e-3) : 0;
+          clearRoad();
           clearIncidents();
+          clearAlts();
+          if (continuous) {
+            for (const [k, c] of [...chunks.entries()]) if (!c.builder || (k + 1) * BUILDING_CHUNK_M > forkOld) dropChunk(k);
+          } else {
+            for (const k of [...chunks.keys()]) dropChunk(k);
+          }
           path = p;
           P = samplePath(p);
           corridor = new Corridor(P);
           nodesLoaded = nodes;
-          anchorRoute(nodes, P);
+          anchorRoute(nodes, P, p.anchors_m);
+          findExits(p);
           const road = buildRoad(P, mats);
-          street.add(road.group);
-          street.add(fillInstances(postGeo, road.posts));
-          [false, true].forEach((d, i) => street.add(fillInstances(lampGeos[i], road.lamps.filter((l) => l.double === d).map((l) => l.m))));
+          roadGroup.add(road.group);
+          roadGroup.add(fillInstances(postGeo, road.posts));
+          [false, true].forEach((d, i) => roadGroup.add(fillInstances(lampGeos[i], road.lamps.filter((l) => l.double === d).map((l) => l.m))));
           const box = new THREE.Box3();
           for (let i = 0; i < P.n; i += 20) box.expandByPoint(new THREE.Vector3(P.x[i], 0, P.z[i]));
           overview = { c: box.getCenter(new THREE.Vector3()), r: Math.max(box.getSize(new THREE.Vector3()).length() * 0.6, 400) };
           const st = this.service.state();
           const at = progress() ?? 0;
           clock.reset(st?.t_s ?? 0, at);
-          sim.reset();
-          egoS = -1;
+          debug.reloads++;
+          if (continuous) {
+            debug.continuous++;
+            const sNew = anchors[kOld] + fracOld * (anchors[kOld + 1] - anchors[kOld]);
+            const delta = sNew - egoS;
+            const fork = anchors[common - 1];
+            for (const c of sim.cars) c.s += delta;
+            sim.cars.splice(0, sim.cars.length, ...sim.cars.filter((c) => c.s < fork));
+            egoS = sNew;
+          } else {
+            sim.reset();
+            egoS = -1;
+            egoLane = egoFrom = EGO_LANE;
+            egoChange = 1;
+            laneChange = null;
+          }
           // Only the first street of the trip gets the overview intro; a reroute continues the drive seamlessly.
           if (!placed) started = performance.now();
           placed = true;
@@ -534,6 +622,12 @@ export class TripScene {
         if (bestD > 150 * 150) continue; // not on this route's street path
         const at = best * STEP_M;
         hazards.push([at - HAZARD_BEFORE_M, at + HAZARD_AFTER_M]);
+        // The slowdown the sensors measure, painted on our carriageway: where the queue is and how long it is.
+        const zone = new GeoBuf();
+        const i0 = Math.max(Math.floor((at - HAZARD_BEFORE_M) / STEP_M), 0);
+        const i1 = Math.min(Math.ceil((at + 30) / STEP_M), P.n - 1);
+        if (i1 > i0) strip(zone, P, i0, i1, -7.2, 7.2, Y.mark + 0.02, () => true);
+        const zoneGeo = zone.geometry();
         const kmh = Math.round(inc.speed_kmh ?? (speedOf.get(inc.edge)?.v ?? speedAt(at).v / (edgeScale[edgeAt(at)] ?? 1)) * 3.6);
         const text = INCIDENT_TEXT[inc.kind] ?? [String(inc.kind).toUpperCase()];
         const group = new THREE.Group();
@@ -555,6 +649,7 @@ export class TripScene {
         triRoot.position.y = Y.road;
         triRoot.rotation.y = h;
         group.add(sign, cms.group, triRoot);
+        if (zoneGeo) group.add(Object.assign(new THREE.Mesh(zoneGeo, new THREE.MeshBasicMaterial({ color: '#ff2d2d', transparent: true, opacity: 0.18, depthWrite: false, toneMapped: false })), { renderOrder: 1 }));
         incidentGroup.add(group);
         incidentProps.push({ group, beacon: cms.beacon, at });
       }
@@ -598,14 +693,215 @@ export class TripScene {
       }
     };
 
+    // ------------------------------------------------------------------ lines on the road (as in City)
+    const glowMat = keep(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }));
+    const planRibbon = new Ribbon(40, glowMat);
+    const routeRibbon = new Ribbon(Math.ceil(GUIDE_M / GUIDE_STEP_M) + 2, glowMat);
+    disposables.push(planRibbon, routeRibbon);
+    const predMesh = new THREE.Mesh(new THREE.BufferGeometry(), glowMat);
+    predMesh.frustumCulled = false;
+    predMesh.renderOrder = 2;
+    scene.add(planRibbon.mesh, routeRibbon.mesh, predMesh);
+    const ringGeo = keep(new THREE.RingGeometry(2.2, 2.55, 32).rotateX(-Math.PI / 2));
+    const ringMat = keep(new THREE.MeshBasicMaterial({ color: PREDICTION_COLORS['ml'], transparent: true, opacity: 0.75, depthWrite: false, toneMapped: false }));
+    const rings = instanced(ringGeo, ringMat, 64, false);
+    rings.receiveShadow = false;
+    rings.renderOrder = 2;
+    scene.add(rings);
+    let predicted = new Set<number>();
+    const planCol = new THREE.Color(PLAN_COLOR);
+    const brakeCol = new THREE.Color('#ff8a3d');
+    const statusCol = { free: new THREE.Color(TRAFFIC_COLORS.free), slow: new THREE.Color(TRAFFIC_COLORS.slow), jam: new THREE.Color(TRAFFIC_COLORS.jam) };
+    /** The trajectory the models predicted for every car they were sent, fading over the 3 s horizon. */
+    const drawPredictions = (d: Decision | null) => {
+      predMesh.geometry.dispose();
+      predicted = new Set();
+      const lines: { pts: [number, number][]; color: THREE.Color }[] = [];
+      for (const [id, pr] of Object.entries(d?.predictions ?? {})) {
+        if (pr.points.length < 2) continue;
+        predicted.add(Number(id));
+        lines.push({ pts: pr.points.map(([x, y]) => [x, -y] as [number, number]), color: new THREE.Color(PREDICTION_COLORS[pr.source] ?? PREDICTION_COLORS['ml']) });
+      }
+      predMesh.geometry = fadingRibbons(lines, 0.3, Y.mark + 0.05);
+    };
+    /**
+     * The ego's plan as City's cyan ribbon (glued to the car: as far as the plan drives in its 3 s, orange when it
+     * brakes), then the route ahead coloured by the speed the sensors measure on it (green / amber / red).
+     */
+    const drawGuides = (s: number, now: number) => {
+      const age = (now - planAt) / 1000;
+      let planLen = 0;
+      if (P && plan.length > 1 && age < PLAN_TTL_S + 1) {
+        const k0 = Math.min(Math.floor(age / SAMPLE_S), plan.length - 1);
+        const s0 = plan[k0].s;
+        const n = plan.length - k0;
+        planLen = Math.max(plan[plan.length - 1].s - s0, 0);
+        const braking = plan[plan.length - 1].v < plan[k0].v - 1;
+        planRibbon.update(n, Y.mark + 0.07, (i, o) => {
+          const d = Math.max(plan[k0 + i].s - s0, 0) + 2.5;
+          pointAt(P!, Math.min(s + d, P!.length), egoLat(d), wp);
+          const c = braking && i > n / 2 ? brakeCol : planCol;
+          o.x = wp.x;
+          o.z = wp.z;
+          o.hw = 0.75;
+          o.r = c.r;
+          o.g = c.g;
+          o.b = c.b;
+          o.a = 0.85;
+        });
+      } else planRibbon.clear();
+      if (!P) return routeRibbon.clear();
+      const from = planLen + 4;
+      const n = Math.max(Math.min(Math.floor((Math.min(GUIDE_M, P.length - s) - from) / GUIDE_STEP_M), 200), 0);
+      routeRibbon.update(n, Y.mark + 0.06, (i, o) => {
+        const d = from + i * GUIDE_STEP_M;
+        pointAt(P!, Math.min(s + d, P!.length), egoLat(d), wp);
+        const sp = speedAt(s + d);
+        const r = sp.free > 0 ? sp.v / sp.free : 1;
+        const c = r < JAM_RATIO ? statusCol.jam : r < SLOW_RATIO ? statusCol.slow : statusCol.free;
+        o.x = wp.x;
+        o.z = wp.z;
+        o.hw = 0.45;
+        o.r = c.r;
+        o.g = c.g;
+        o.b = c.b;
+        o.a = 0.55 * Math.min(1, (n - i) / 25) * Math.min(1, i / 3 + 0.3);
+      });
+    };
+    const drawRings = () => {
+      let n = 0;
+      for (const c of sim.cars) {
+        if (n >= 64 || !predicted.has(c.id)) continue;
+        pointAt(P!, Math.min(Math.max(c.s, 0), P!.length), laneOf(c).lat, tmp);
+        tmp.y = Y.mark + 0.04;
+        rings.setMatrixAt(n++, m4.compose(tmp, q.identity(), scl.set(c.len / 4.6, 1, c.len / 4.6)));
+      }
+      rings.count = n;
+      rings.instanceMatrix.needsUpdate = true;
+    };
+
+    // ------------------------------------------------------------------ alternatives at their forks
+    // Each alternative the planner compared is drawn where it leaves the route: its real road (the same stitched
+    // street geometry) for the first ~1.4 km, a ribbon in its colour, and a label with what it saves or costs.
+    const altGroup = new THREE.Group();
+    scene.add(altGroup);
+    let altKey = '';
+    let altToken = 0;
+    const clearAlts = () => {
+      altKey = '';
+      altToken++;
+      altGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        const mat = m.material as THREE.Material | undefined;
+        if (mat && mat !== sideAsphalt && mat !== roadMats.markWhite) {
+          (mat as THREE.SpriteMaterial).map?.dispose();
+          mat.dispose();
+        }
+      });
+      altGroup.clear();
+    };
+    const placeAlts = () => {
+      if (!P || !corridor) return;
+      const alts = this.alternatives();
+      const key = `${nodesLoaded.join(',')}|${JSON.stringify(alts)}`;
+      if (key === altKey) return;
+      clearAlts();
+      altKey = key;
+      const token = altToken;
+      const cor = corridor;
+      const mainP = P;
+      const labelled = new Set<number>();
+      for (const alt of alts) {
+        const k0 = edgeIds.indexOf(alt.edges[0]);
+        if (k0 < 0) continue;
+        let j = 0;
+        while (j < alt.edges.length && edgeIds[k0 + j] === alt.edges[j]) j++;
+        if (j >= alt.edges.length) continue;
+        const forkS = anchors[k0 + j];
+        const take = alt.edges.slice(Math.max(j - 1, 0), j + 14);
+        const nodes = [take[0].split('>')[0], ...take.map((e) => e.split('>')[1])];
+        this.service
+          .streets(nodes)
+          .then((sp) => {
+            if (disposed || token !== altToken || P !== mainP) return;
+            const B = samplePath(sp);
+            const away = (i: number) => {
+              const qq = cor.query(B.x[i], B.z[i]);
+              return !qq || qq.d > 40 || qq.lat > CORRIDOR[1] + 3 || qq.lat < CORRIDOR[0] - 3;
+            };
+            let i0 = -1;
+            for (let i = 0; i < B.n; i++) {
+              if (away(i)) {
+                i0 = i;
+                break;
+              }
+            }
+            if (i0 < 0) return;
+            const start = Math.max(i0 - 30, 0);
+            const end = Math.min(i0 + Math.round(BRANCH_M / STEP_M), B.n - 1);
+            const all = () => true;
+            const asphalt = new GeoBuf();
+            strip(asphalt, B, start, end, -8.5, 8.5, Y.road - 0.04, all);
+            const white = new GeoBuf();
+            strip(white, B, start, end, 7.0, 7.2, Y.road - 0.03, all);
+            strip(white, B, start, end, -7.2, -7.0, Y.road - 0.03, all);
+            const glow = new GeoBuf();
+            const c = new THREE.Color(alt.color);
+            for (let i = start; i <= end; i++) {
+              const nx = -B.tz[i];
+              const nz = B.tx[i];
+              const a = 0.85 * Math.min(1, (end - i) / 60);
+              glow.vert(B.x[i] - nx * 1.1, Y.mark + 0.05, B.z[i] - nz * 1.1, 0, 0);
+              glow.vert(B.x[i] + nx * 1.1, Y.mark + 0.05, B.z[i] + nz * 1.1, 0, 0);
+              glow.col.push(c.r, c.g, c.b, a, c.r, c.g, c.b, a);
+            }
+            for (let i = 0; i < end - start; i++) glow.idx.push(2 * i, 2 * i + 1, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 2);
+            const glowGeo = glow.geometry();
+            if (glowGeo) glowGeo.setAttribute('color', new THREE.Float32BufferAttribute(glow.col, 4));
+            for (const [buf, mat] of [
+              [asphalt, sideAsphalt],
+              [white, roadMats.markWhite],
+            ] as [GeoBuf, THREE.Material][]) {
+              const g = buf.geometry();
+              if (g) altGroup.add(Object.assign(new THREE.Mesh(g, mat), { receiveShadow: true }));
+            }
+            if (glowGeo) altGroup.add(Object.assign(new THREE.Mesh(glowGeo, glowMat.clone()), { renderOrder: 2 }));
+            const label = labelSprite(alt.title, alt.sub, alt.color);
+            pointAt(B, Math.min((i0 + 35) * STEP_M, B.length), 0, label.position);
+            label.position.y = 9;
+            altGroup.add(label);
+            const fk = Math.round(forkS / 50);
+            if (!labelled.has(fk)) {
+              labelled.add(fk);
+              const mine = labelSprite('Your route', streetName || 'stay on this road', '#ff3d81');
+              pointAt(mainP, Math.min(forkS + 70, mainP.length), LANES[OUR_LANES[1]].off, mine.position);
+              mine.position.y = 9;
+              altGroup.add(mine);
+            }
+          })
+          .catch(() => undefined);
+      }
+    };
+
     // ------------------------------------------------------------------ Waymo driving
     // The ego's own position along the street: it follows the speed plan of the Waymo models (/decide, as in City),
-    // whose speed to hold is the measured road speed plus what keeps it with the real replay's position.
+    // whose speed to hold is the measured road speed plus what keeps it with the real replay's position. The same
+    // models choose its lane: every LANE_EVAL_S the ego's plan is also made along each neighbouring lane, and it
+    // moves over when a lane's plan is clearly faster and the gaps there are safe.
     const hist = new Histories();
     const sizes = new Map<number, { len: number; width: number }>();
     const wp = new THREE.Vector3();
     let egoS = -1;
     let egoV = 0;
+    let egoLane = EGO_LANE;
+    let egoFrom = EGO_LANE;
+    let egoChange = 1;
+    let lastChangeT = -1e9;
+    let tripT = 0;
+    let laneEvalT = 0;
+    let laneChange: WaymoStatus['laneChange'] = null;
+    let signalLane: number | null = null;
     let sampleT = 0;
     let decideT = 0;
     let inFlight = 0;
@@ -613,6 +909,12 @@ export class TripScene {
     let plan: DecisionPlanPoint[] = [];
     let planAt = -1e9;
     let offlineUntil = 0;
+    let lastDecision: Decision | null = null;
+    const debug = { overlaps: 0, laneChanges: 0, decisions: 0, decideMs: 0, egoS: 0, reloads: 0, continuous: 0, exits: 0, exitIn: -1, lanePlans: [] as number[], replayS: 0, resyncs: 0, roadV: 0, holdV: 0, flowV: 0, egoV: 0, lead: -1, plan: '', replayV: 0, rate: 0 };
+    (globalThis as Record<string, unknown>)['__tripDebug'] = debug;
+    const blend = (from: number, to: number, k: number) => LANES[from].off + (LANES[to].off - LANES[from].off) * smooth(Math.min(Math.max(k, 0), 1));
+    /** The ego's lateral offset now, and `d` m further on (where a lane change in progress will have got to). */
+    const egoLat = (d = 0) => (egoChange >= 1 ? LANES[egoLane].off : blend(egoFrom, egoLane, egoChange + d / Math.max(egoV, 3) / LC_TIME));
     const pose = (dist: number, lat: number, v: number, back: boolean): Pose => {
       const h = pointAt(P!, Math.min(Math.max(dist, 0), P!.length), lat, wp) + (back ? Math.PI : 0);
       return [wp.x, -wp.z, v * Math.cos(h), v * Math.sin(h), h];
@@ -624,12 +926,14 @@ export class TripScene {
         cars.set(c.id, pose(c.s, laneOf(c).lat, c.v, false));
         sizes.set(c.id, { len: c.len, width: KIND_WIDTH[Math.min(c.kind, 2)] });
       }
-      hist.push(pose(egoS, EGO_LAT, egoV, false), cars);
+      hist.push(pose(egoS, egoLat(), egoV, false), cars);
     };
+    const inLane = (c: TrafficCar, l: number) => c.lane === l || (c.change < 1 && c.from === l);
     const leadCar = (): TrafficCar | null => {
       let lead: TrafficCar | null = null;
+      const mine = egoChange < 1 ? [egoLane, egoFrom] : [egoLane];
       for (const c of sim.cars) {
-        if ((c.lane !== EGO_LANE && c.from !== EGO_LANE) || LANES[c.lane].dir < 0 || c.s <= egoS) continue;
+        if (!mine.some((l) => inLane(c, l)) || LANES[c.lane].dir < 0 || c.s <= egoS) continue;
         if (!lead || c.s < lead.s) lead = c;
       }
       return lead;
@@ -639,40 +943,171 @@ export class TripScene {
       const gap = c ? c.s - egoS - (c.len + EGO_LENGTH) / 2 : Infinity;
       return gap < 150 ? Math.max(Math.round(gap), 0) : null;
     };
-    const decide = (now: number, hold: number, roadV: number) => {
+    /**
+     * The path the models plan along: the ego's own (easing across a lane change in progress), or lane `l` beside it,
+     * as if the ego were there (the same speed planner, the same predictions: only the cars in that lane differ).
+     */
+    const lanePath = (l: number | null): [number, number][] => {
       const ahead = Math.max(90, egoV * 5 + 40);
-      const lane: [number, number][] = [];
+      const out: [number, number][] = [];
+      const lat0 = egoLat();
+      const run = Math.max(egoV * LC_TIME * 1.5, 45);
       for (let d = 0; d <= ahead; d += 2) {
-        pointAt(P!, Math.min(egoS + d, P!.length), EGO_LAT, wp);
-        lane.push([wp.x, -wp.z]);
+        const lat = l === null ? egoLat(d) : lat0 + (LANES[l].off - lat0) * smooth(Math.min(d / run, 1));
+        pointAt(P!, Math.min(egoS + d, P!.length), lat, wp);
+        out.push([wp.x, -wp.z]);
       }
-      const obs = observation(hist, sizes, { len: EGO_LENGTH, width: EGO_WIDTH }, lane, hold);
+      return out;
+    };
+    const laneNumber = () => OUR_LANES.length - OUR_LANES.indexOf(egoLane);
+    const status = (d: Decision, roadV: number): WaymoStatus => {
+      const v = planSpeed(plan, 0) ?? egoV;
+      return {
+        planKmh: Math.round(Math.max(...plan.map((p) => p.v).slice(0, 11)) * 3.6),
+        roadKmh: Math.round(roadV * 3.6),
+        mlAgents: d.ml_agents,
+        egoKmh: Math.round(egoV * 3.6),
+        gapM: leadGap(),
+        braking: plan.length > 1 && plan[Math.min(10, plan.length - 1)].v < v - 0.5,
+        ms: Math.round(Object.values(d.timing_ms).reduce((a, b) => a + b, 0)),
+        lane: laneNumber(),
+        lanes: OUR_LANES.length,
+        laneChange,
+      };
+    };
+    const decide = (now: number, hold: number, roadV: number, side: number[], behind: number) => {
+      const obs = observation(hist, sizes, { len: EGO_LENGTH, width: EGO_WIDTH }, lanePath(null), hold);
+      // The lanes beside the ego go in the same request: the server plans along each with the same predictions.
+      const asked = side.length ? { ...obs, alt_paths: side.map((l) => lanePath(l)) } : obs;
       const mine = gen;
       inFlight = now;
       this.service
-        .decide(obs)
+        .decide(asked)
         .then((d) => {
           inFlight = 0;
           if (mine !== gen || disposed) return;
           plan = d.plan;
           planAt = now;
-          const v = planSpeed(plan, 0) ?? egoV;
-          this.waymo.emit({
-            planKmh: Math.round(Math.max(...plan.map((p) => p.v).slice(0, 11)) * 3.6),
-            roadKmh: Math.round(roadV * 3.6),
-            mlAgents: d.ml_agents,
-            egoKmh: Math.round(egoV * 3.6),
-            gapM: leadGap(),
-            braking: plan.length > 1 && plan[Math.min(10, plan.length - 1)].v < v - 0.5,
-            ms: Math.round(Object.values(d.timing_ms).reduce((a, b) => a + b, 0)),
-          });
+          lastDecision = d;
+          debug.decisions++;
+          debug.decideMs = Math.round(Object.values(d.timing_ms).reduce((a, b) => a + b, 0));
+          debug.plan = `${d.feasible ? 'ok' : 'INF'} md=${d.min_distance} v=${d.plan.slice(0, 31).filter((_, i) => i % 10 === 0).map((p) => p.v.toFixed(1)).join(',')} hold=${hold.toFixed(1)} lat=${egoLat().toFixed(1)} l=${egoLane}`;
+          drawPredictions(d);
+          if (side.length && d.alternatives?.length === side.length) chooseLane(d, side, behind);
+          this.waymo.emit(status(d, roadV));
         })
         .catch(() => {
           inFlight = 0;
           offlineUntil = now + 3000;
           plan = [];
+          lastDecision = null;
+          drawPredictions(null);
           this.waymo.emit(null);
         });
+    };
+    /** Mean speed of a plan over its 3 s (m/s); an infeasible plan or one passing too close to a car scores nothing. */
+    const planScore = (p: { feasible: boolean; mean_v: number; min_distance: number | null }): number =>
+      !p.feasible || (p.min_distance !== null && p.min_distance < 2) ? -Infinity : p.mean_v;
+    /** Room for the ego in lane `l` beside it: a gap ahead and behind, and the car behind would not have to brake hard. */
+    const laneSafe = (l: number): { ok: boolean; lead: TrafficCar | null } => {
+      const { lead, follow } = sim.neighbours(l, egoS);
+      const ahead = lead ? lead.s - egoS - (lead.len + EGO_LENGTH) / 2 : Infinity;
+      const behind = follow ? egoS - follow.s - (follow.len + EGO_LENGTH) / 2 : Infinity;
+      if (ahead < IDM.s0 + 3 + egoV * 0.3 || behind < IDM.s0 + 2 + (follow?.v ?? 0) * 0.3) return { ok: false, lead };
+      if (follow && idmAccel(follow.v, follow.v, behind, follow.v - egoV) < -4) return { ok: false, lead };
+      return { ok: true, lead };
+    };
+    /** The lanes beside the ego for the next decision, when it may change lanes. */
+    const sideLanes = (): number[] => {
+      if (egoChange < 1 || egoV < 3 || tripT - lastChangeT < LANE_PAUSE_S || tripT - laneEvalT < LANE_EVAL_S) return [];
+      laneEvalT = tripT;
+      const i = OUR_LANES.indexOf(egoLane);
+      return [OUR_LANES[i - 1], OUR_LANES[i + 1]].filter((l): l is number => l !== undefined);
+    };
+    const startChange = (l: number, why: string) => {
+      laneChange = { dir: LANES[l].off > LANES[egoLane].off ? 'right' : 'left', why };
+      egoFrom = egoLane;
+      egoLane = l;
+      egoChange = 0;
+      lastChangeT = tripT;
+      debug.laneChanges++;
+    };
+    /** The interchange ahead the ego must get ready for, and the lane the connector leaves from. */
+    const routeLane = (): { exit: (typeof exits)[number]; target: number } | null => {
+      const exit = exits.find((e) => e.s > egoS - 20 && e.s - egoS <= EXIT_PREP_M);
+      if (!exit) return null;
+      return { exit, target: exit.side === 'right' ? OUR_LANES[0] : OUR_LANES[OUR_LANES.length - 1] };
+    };
+    /** Following the route: one lane at a time towards the interchange's side, when the gap there is safe. */
+    const steerToRoute = () => {
+      const r = routeLane();
+      debug.exitIn = r ? Math.round(r.exit.s - egoS) : -1;
+      signalLane = null;
+      if (!r || egoLane === r.target || egoChange < 1) return;
+      const i = OUR_LANES.indexOf(egoLane);
+      const next = OUR_LANES[i + (OUR_LANES.indexOf(r.target) > i ? 1 : -1)];
+      // Indicate first: the car behind in that lane lets the ego in.
+      signalLane = next;
+      if (egoV < 1 || tripT - lastChangeT < EXIT_PAUSE_S || !laneSafe(next).ok) return;
+      signalLane = null;
+      startChange(next, `route: ${r.exit.name} in ${Math.max(Math.round((r.exit.s - egoS) / 10) * 10, 0)} m, leaves from the ${r.exit.side} lane`);
+    };
+    const chooseLane = (d: Decision, side: number[], behind: number) => {
+      if (egoChange < 1 || tripT - lastChangeT < LANE_PAUSE_S) return;
+      // Behind the replay (stuck in a slow lane): a smaller edge is enough to pass.
+      const need = behind > 25 ? LANE_GAIN / 2 : LANE_GAIN;
+      const r = routeLane();
+      const cur = planScore({ feasible: d.feasible, mean_v: d.plan.reduce((a, p) => a + p.v, 0) / Math.max(d.plan.length, 1), min_distance: d.min_distance });
+      let best = -1;
+      let bestGain = -Infinity;
+      let bestScore = 0;
+      let bestRight = false;
+      d.alternatives!.forEach((alt, k) => {
+        const l = side[k];
+        const right = LANES[l].off > LANES[egoLane].off;
+        // The gap beside the ego is laneSafe's job; the plan says how fast that lane lets it go once there.
+        const sc = alt.mean_v;
+        const gain = sc - cur;
+        debug.lanePlans = [Math.round(cur * 10) / 10, ...d.alternatives!.map((a) => Math.round(a.mean_v * 10) / 10)];
+        // Near an interchange only moves towards its side are worth it.
+        if (r && Math.abs(OUR_LANES.indexOf(l) - OUR_LANES.indexOf(r.target)) > Math.abs(OUR_LANES.indexOf(egoLane) - OUR_LANES.indexOf(r.target))) return;
+        // Faster by LANE_GAIN to move left; back to the right when that lane flows (almost) as fast.
+        if (!(gain >= (right ? 0 : need)) || gain + (right ? KEEP_RIGHT : 0) <= bestGain || !laneSafe(l).ok) return;
+        best = l;
+        bestGain = gain + (right ? KEEP_RIGHT : 0);
+        bestScore = sc;
+        bestRight = right;
+      });
+      if (best < 0) return;
+      const lead = leadCar();
+      const gap = lead ? lead.s - egoS - (lead.len + EGO_LENGTH) / 2 : Infinity;
+      const slow = gap < 80 ? ` · slower car ${Math.max(Math.round(gap), 0)} m ahead` : '';
+      const why =
+        !bestRight || bestScore > cur + 0.5 || !Number.isFinite(cur)
+          ? `Waymo plan ${Math.round(bestScore * 3.6)} km/h there vs ${Number.isFinite(cur) ? Math.round(cur * 3.6) : 0} km/h here${slow}`
+          : `keep right: that lane flows as fast (${Math.round(bestScore * 3.6)} km/h)`;
+      startChange(best, why);
+    };
+
+    /** Heading offset while changing lanes (the car points slightly towards the lane it moves to). */
+    const laneYaw = () => {
+      if (egoChange >= 1) return 0;
+      const k = Math.min(Math.max(egoChange, 0), 1);
+      const dLat = (LANES[egoLane].off - LANES[egoFrom].off) * 6 * k * (1 - k);
+      return Math.atan2(dLat, Math.max(egoV, 3) * LC_TIME);
+    };
+    /** A same-direction car drawn on top of the ego (should never happen; counted for the tests). */
+    let overlapping = new Set<number>();
+    const countOverlaps = (s: number) => {
+      const lat = egoLat();
+      const now = new Set<number>();
+      for (const c of sim.cars) {
+        if (LANES[c.lane].dir < 0) continue;
+        const w = KIND_WIDTH[Math.min(c.kind, 2)];
+        if (Math.abs(c.s - s) < (c.len + EGO_LENGTH) / 2 - 0.2 && Math.abs(laneOf(c).lat - lat) < (w + EGO_WIDTH) / 2 - 0.1) now.add(c.id);
+      }
+      for (const id of now) if (!overlapping.has(id)) debug.overlaps++;
+      overlapping = now;
     };
 
     // ------------------------------------------------------------------ frame loop
@@ -719,24 +1154,46 @@ export class TripScene {
         }
         const tripDt = Math.min(clock.update(dt), 0.6);
         const replayS = Math.min(Math.max(clock.s, 0), P.length);
+        debug.replayS = Math.round(replayS);
+        debug.replayV = Math.round(clock.tripSpeed * 10) / 10;
+        debug.rate = Math.round(clock.rate * 100) / 100;
         if (egoS < 0 || Math.abs(egoS - replayS) > RESYNC_M) {
+          if (egoS >= 0) debug.resyncs++;
           egoS = replayS;
           egoV = Math.max(clock.tripSpeed, speedAt(replayS).v);
+          egoChange = 1;
+          egoFrom = egoLane;
           hist.clear();
           plan = [];
+          drawPredictions(null);
           gen++;
+          sim.clearAround({ s: egoS, v: egoV, lane: egoLane, len: EGO_LENGTH });
         }
         const road = speedAt(egoS);
         const hold = speedToHold(road.v, road.free, replayS, egoS);
+        debug.roadV = Math.round(road.v * 10) / 10;
+        debug.holdV = Math.round(hold * 10) / 10;
+        {
+          const near = sim.cars.filter((c) => LANES[c.lane].dir > 0 && Math.abs(c.s - egoS) < 200);
+          debug.flowV = Math.round((near.reduce((a, c) => a + c.v, 0) / Math.max(near.length, 1)) * 10) / 10;
+        }
         const age = (now - planAt) / 1000;
-        const target = age < PLAN_TTL_S ? (planSpeed(plan, age) ?? hold) : hold;
+        // An infeasible plan (a car predicted too close, often one behind or merging) would stop the car on the freeway and
+        // keep it stopped; it falls back to the measured pace, still under the safety envelope below.
+        const target = age < PLAN_TTL_S && lastDecision?.feasible !== false ? (planSpeed(plan, age) ?? hold) : hold;
         // Safety envelope under the Waymo plan (which arrives ~0.35 s late): never close in on the car ahead in the lane.
         const lead = leadCar();
         let acc = Math.min(Math.max((target - egoV) / Math.max(tripDt, 1e-3), -8), 4);
-        if (lead) acc = Math.max(Math.min(acc, idmAccel(egoV, target, lead.s - egoS - (lead.len + EGO_LENGTH) / 2, egoV - lead.v)), -9);
+        if (lead) acc = Math.max(Math.min(acc, idmAccel(egoV, Math.max(target, hold), lead.s - egoS - (lead.len + EGO_LENGTH) / 2, egoV - lead.v)), -9);
         egoV = Math.max(egoV + acc * tripDt, 0);
         egoS = Math.min(egoS + egoV * tripDt, P.length);
+        if (egoChange < 1) egoChange = Math.min(egoChange + tripDt / LC_TIME, 1);
+        if (laneChange && egoChange >= 1 && tripT - lastChangeT > LANE_MSG_S) laneChange = null;
+        tripT += tripDt;
         const s = egoS;
+        debug.egoS = Math.round(s);
+        debug.egoV = Math.round(egoV * 10) / 10;
+        debug.lead = lead ? Math.round(lead.s - egoS) : -1;
         sampleT += tripDt;
         if (sampleT >= SAMPLE_S) {
           sampleT = Math.min(sampleT - SAMPLE_S, SAMPLE_S);
@@ -746,8 +1203,9 @@ export class TripScene {
         if (inFlight && now - inFlight > 4000) inFlight = 0;
         if (decideT >= DECIDE_EVERY_S && !inFlight && now > offlineUntil && hist.ready() && tripDt > 0) {
           decideT = 0;
-          decide(now, hold, road.v);
+          decide(now, hold, road.v, sideLanes(), replayS - egoS);
         }
+        steerToRoute();
         placeIncidents();
         emitStreet(s);
         const c = Math.floor(s / BUILDING_CHUNK_M);
@@ -758,7 +1216,7 @@ export class TripScene {
         buildChunks();
 
         // Traffic in trip time (the replay may run faster than real time), sub-stepped for stability.
-        env.ego = { s, v: egoV, lane: EGO_LANE, len: EGO_LENGTH, pace: hold };
+        env.ego = { s, v: egoV, lane: egoLane, from: egoFrom, change: egoChange, len: EGO_LENGTH, pace: hold, signal: signalLane, catchUp: replayS - s > CATCH_UP_M };
         env.lo = Math.max(s - WINDOW_BACK_M, 0);
         env.hi = Math.min(s + WINDOW_AHEAD_M, P.length);
         env.hazards = hazards;
@@ -766,10 +1224,15 @@ export class TripScene {
         for (let i = 0; i < n; i++) sim.step(tripDt / n, env);
         const flash = Math.floor(now / 400) % 2 === 0;
         drawTraffic(flash);
+        countOverlaps(s);
+        drawGuides(s, now);
+        drawRings();
+        placeAlts();
         for (const ip of incidentProps) ((ip.beacon.material as THREE.MeshBasicMaterial).color as THREE.Color).setRGB(flash ? 2 : 0.15, flash ? 1.1 : 0.08, 0);
 
         // The ego sits in its lane on the smoothed street centre line; its yaw follows the lane's tangent.
-        const h = pointAt(P, s, EGO_LAT, p);
+        const lat = egoLat();
+        const h = pointAt(P, s, lat, p) - laneYaw();
         p.y = Y.road;
         if (!camInit) carYaw = camYaw = h;
         carYaw = angleTo(carYaw, h);
@@ -787,7 +1250,7 @@ export class TripScene {
         camYaw += (carYaw - camYaw) * Math.min(CAMERA_YAW_RATE * dt, 1);
         const back = CHASE_BACK + Math.min(egoV, 60) * 0.05 + zoom * 70;
         chaseEye.set(p.x - Math.cos(camYaw) * back, CHASE_UP + zoom * 60, p.z + Math.sin(camYaw) * back);
-        pointAt(P, Math.min(s + CHASE_AHEAD + zoom * 90, P.length), EGO_LAT * 0.5, ahead);
+        pointAt(P, Math.min(s + CHASE_AHEAD + zoom * 90, P.length), lat * 0.5, ahead);
         ahead.y = 1.3;
         const k = Math.min((now - started) / 1000 / INTRO_S, 1);
         const e = smooth(k);
@@ -817,6 +1280,8 @@ export class TripScene {
       resize.disconnect();
       clearStreet();
       clearIncidents();
+      clearAlts();
+      predMesh.geometry.dispose();
       for (const f of fleets) for (const m of [f.paint, f.rest, f.lamps]) m.dispose();
       for (const d of disposables) d.dispose();
       scene.environment?.dispose();

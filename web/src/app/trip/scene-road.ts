@@ -54,7 +54,7 @@ export function isFreeway(name: string, ref: string): boolean {
   return /freeway|fwy|expressway|motorway|parkway/i.test(name) || /\b(I|US|CA|SR)[- ]?\d/i.test(ref);
 }
 
-/** Resamples the street every STEP_M m and smooths out the polyline's kinks (two box passes of ±12 m). */
+/** Resamples the street every STEP_M m and smooths out the polyline's kinks (two box passes of ±18 m: map-matching kinks go, real ramps stay within ~1.5 m). */
 export function samplePath(p: StreetPath): Path {
   const n = Math.max(2, Math.floor(p.length_m / STEP_M) + 1);
   let x = new Float32Array(n);
@@ -68,7 +68,7 @@ export function samplePath(p: StreetPath): Path {
     x[i] = (p.points[j][0] + (p.points[j + 1][0] - p.points[j][0]) * t) * 1000;
     z[i] = -(p.points[j][1] + (p.points[j + 1][1] - p.points[j][1]) * t) * 1000;
   }
-  const R = 6;
+  const R = 9;
   for (let pass = 0; pass < 2; pass++) {
     const sx = new Float32Array(n);
     const sz = new Float32Array(n);

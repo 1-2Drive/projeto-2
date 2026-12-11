@@ -78,3 +78,28 @@ def test_edge_path_filter_rejects_block_corners_keeps_ramps():
     ramp = [[math.sin(t / 20 * math.pi / 2) * 0.3, (1 - math.cos(t / 20 * math.pi / 2)) * 0.3] for t in range(21)]
     assert sharp_turns(box) >= 2 and not usable(box)
     assert sharp_turns(ramp) == 0 and usable(ramp)
+
+
+def test_routes_and_3d_road_never_turn_back(traffic):
+    """Every route between the places is found without U-turns or revisits, and its stitched real road never
+    reverses, with each node's distance along it non-decreasing."""
+    import itertools
+
+    from src.routing.network import diverse_routes
+    from src.routing.route_geometry import reversals, route_path
+    from src.routing.traffic_sim import TripManager
+
+    net = TripManager(traffic).net
+    if not net.geometry:
+        pytest.skip("no edge geometry cache")
+    cities = [n.id for n in net.nodes.values() if n.kind == "city"]
+    minutes = lambda e: e.length_km / e.speed_limit_kmh * 60  # noqa: E731
+    for a, b in itertools.permutations(cities[:6], 2):
+        found = diverse_routes(net, a, b, minutes)
+        assert found
+        for _, nodes in found:
+            assert len(set(nodes)) == len(nodes)
+            road = route_path(net, nodes, net.geometry)
+            assert reversals(road["points"]) == 0
+            assert len(road["anchors_m"]) == len(nodes)
+            assert all(x <= y for x, y in zip(road["anchors_m"], road["anchors_m"][1:]))

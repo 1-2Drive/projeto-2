@@ -61,9 +61,16 @@ export interface Ego {
   s: number;
   v: number;
   lane: number;
+  /** Lane the ego is leaving while `change` < 1 (it occupies both until then). */
+  from?: number;
+  change?: number;
   len: number;
   /** Speed the cars just ahead of the ego keep at least (the road's measured pace); its own speed otherwise. */
   pace?: number;
+  /** Lane the ego signals it wants to move to: the car behind it there lets it in (opens a gap). */
+  signal?: number | null;
+  /** The ego is behind the replay: even slow cars ahead of it keep the measured pace, so it can make the gap up. */
+  catchUp?: boolean;
 }
 
 export interface TrafficEnv {
@@ -99,6 +106,16 @@ interface Slot {
 }
 
 /** Seeded pseudo-random numbers (mulberry32). */
+/** Lanes the ego occupies (two while it changes lanes). */
+/** Share of cars driving well under the flow (they do not make way: the ego has to overtake them). */
+const SLOW_SHARE = 0.1;
+/** Trucks and slow drivers keep their own pace whatever the ego does. */
+export const slowDriver = (c: TrafficCar): boolean => c.kind === 2 || c.vf < 0.95;
+
+export function egoLanes(ego: Ego): number[] {
+  return ego.from !== undefined && ego.from !== ego.lane && (ego.change ?? 1) < 1 ? [ego.lane, ego.from] : [ego.lane];
+}
+
 export function seeded(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -129,6 +146,31 @@ export class TrafficSim {
     this.cars.length = 0;
   }
 
+  /** Removes the same-direction cars overlapping the ego's lanes around it (after the ego jumps to a new place). */
+  clearAround(ego: Ego): void {
+    const lanes = egoLanes(ego);
+    const dir = this.lanes[ego.lane].dir;
+    const keep = this.cars.filter((c) => {
+      if (this.lanes[c.lane].dir !== dir || !(lanes.includes(c.lane) || (c.change < 1 && lanes.includes(c.from)))) return true;
+      return Math.abs(c.s - ego.s) > (c.len + ego.len) / 2 + IDM.s0 + ego.v * IDM.T;
+    });
+    this.cars.splice(0, this.cars.length, ...keep);
+  }
+
+  /** Nearest cars ahead of and behind `s` in a lane (a car changing lanes counts in both), for the ego's lane changes. */
+  neighbours(lane: number, s: number): { lead: TrafficCar | null; follow: TrafficCar | null } {
+    const dir = this.lanes[lane].dir;
+    let lead: TrafficCar | null = null;
+    let follow: TrafficCar | null = null;
+    for (const c of this.cars) {
+      if (c.lane !== lane && !(c.change < 1 && c.from === lane)) continue;
+      const d = (c.s - s) * dir;
+      if (d >= 0 && (!lead || (lead.s - s) * dir > d)) lead = c;
+      if (d < 0 && (!follow || (follow.s - s) * dir < d)) follow = c;
+    }
+    return { lead, follow };
+  }
+
   /** One step of `dt` trip seconds. */
   step(dt: number, env: TrafficEnv): void {
     if (dt > 0) {
@@ -156,7 +198,11 @@ export class TrafficSim {
       add(c.lane);
       if (c.change < 1 && c.from !== c.lane) add(c.from);
     }
-    if (ego) out[ego.lane].push({ car: null, p: ego.s * this.lanes[ego.lane].dir, v: ego.v, len: ego.len });
+    if (ego) {
+      const lanes = egoLanes(ego);
+      if (ego.signal !== undefined && ego.signal !== null && !lanes.includes(ego.signal)) lanes.push(ego.signal);
+      for (const l of lanes) out[l].push({ car: null, p: ego.s * this.lanes[l].dir, v: ego.v, len: ego.len });
+    }
     for (const l of out) l.sort((a, b) => a.p - b.p);
     return out;
   }
@@ -166,9 +212,9 @@ export class TrafficSim {
     let v0 = env.desired(c.s, dir) * c.vf;
     // A car just ahead of the ego in its lane keeps pace with it instead of being driven through.
     const ego = env.ego;
-    if (ego && (c.lane === ego.lane || c.from === ego.lane) && dir === this.lanes[ego.lane].dir) {
+    if (ego && (ego.catchUp || !slowDriver(c)) && egoLanes(ego).some((l) => c.lane === l || c.from === l) && dir === this.lanes[ego.lane].dir) {
       const gap = (c.s - ego.s) * dir - (c.len + ego.len) / 2;
-      if (gap > -1 && gap < 60) v0 = Math.max(v0, (ego.pace ?? ego.v) * 1.08 + 0.5);
+      if (gap > -1 && gap < (ego.catchUp ? 150 : 60)) v0 = Math.max(v0, (ego.pace ?? ego.v) * 1.08 + 0.5);
     }
     return v0;
   }
@@ -244,7 +290,8 @@ export class TrafficSim {
   private laneChanges(env: TrafficEnv): void {
     let slots: Slot[][] | null = null;
     for (const c of this.cars) {
-      if (c.change < 1 || c.think > 0 || c.kind === 2) continue;
+      // Trucks and slow drivers stay in the right lane, so the other lanes keep the measured pace.
+      if (c.change < 1 || c.think > 0 || slowDriver(c)) continue;
       c.think = 1 + this.rand() * 1.5;
       const dir = this.lanes[c.lane].dir;
       slots ??= this.slots(env.ego);
@@ -253,8 +300,8 @@ export class TrafficSim {
       const aHere = idmAccel(c.v, v0, here.gap, here.dv);
       // A car the ego is closing in on, in the ego's lane, moves over to let it through (as on a real freeway).
       const ego = env.ego;
-      const egoGap = ego && c.lane === ego.lane ? (c.s - ego.s) * dir - (c.len + ego.len) / 2 : Infinity;
-      const yieldEgo = ego !== null && egoGap > 0 && egoGap < 8 + ego.v * IDM.T * 1.5 && ego.v > c.v * 0.9;
+      const egoGap = ego && egoLanes(ego).includes(c.lane) ? (c.s - ego.s) * dir - (c.len + ego.len) / 2 : Infinity;
+      const yieldEgo = ego !== null && (ego.catchUp || !slowDriver(c)) && egoGap > 0 && egoGap < 8 + ego.v * IDM.T * 1.5 && ego.v > c.v * 0.9;
       if (yieldEgo) c.think = 0.4;
       let best = -1;
       let bestGain = LC_THRESHOLD;
@@ -312,7 +359,7 @@ export class TrafficSim {
       const dir = this.lanes[li].dir;
       const cars = lane.map((s) => s.car!).sort((a, b) => a.s - b.s);
       const clearOfEgo = (s: number, len: number) => {
-        if (!ego || ego.lane !== li) return true;
+        if (!ego || !egoLanes(ego).includes(li)) return true;
         const margin = (len + ego.len) / 2 + IDM.s0 + ego.v * IDM.T;
         return Math.abs(s - ego.s) > margin;
       };
@@ -384,7 +431,8 @@ export class TrafficSim {
       len,
       kind,
       color: Math.floor(this.rand() * 1000),
-      vf: kind === 2 ? 0.9 : 0.92 + this.rand() * 0.16,
+      // Spread around the measured speed; the slow few keep to the right lane, as on a real freeway.
+      vf: kind === 2 ? 0.9 : rightmost && this.rand() < SLOW_SHARE * 2 ? 0.86 + this.rand() * 0.04 : 1.02 + this.rand() * 0.14,
       hazard: false,
       think: this.rand() * 2,
     };

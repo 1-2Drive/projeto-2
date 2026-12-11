@@ -14,6 +14,7 @@ from .streets import Streets
 from .traffic_sim import TripManager
 
 EDGE_PATHS = Path("data/processed/metr_la_edge_paths.json")
+EDGE_NAMES = Path("data/processed/metr_la_edge_names.json")
 
 
 def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
@@ -26,7 +27,7 @@ def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
             e["matched"] = bool(real.get(e["id"]))  # False: no clean road geometry, drawn as a dashed connector
             if e["matched"]:
                 e["path"] = real[e["id"]]
-    streets = Streets(trips.net)
+    streets = Streets(trips.net, json.loads(EDGE_NAMES.read_text()) if EDGE_NAMES.exists() else None)
 
     @app.get("/route/network")
     def network() -> JSONResponse:
@@ -36,7 +37,7 @@ def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
     def street_path(request: Request, body: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:
             return JSONResponse(streets.road([str(n) for n in body["nodes"]]))
-        except Exception as err:  # public OSM services can be down or slow
+        except (KeyError, ValueError) as err:
             return bad_request(request, err)
 
     @app.post("/route/buildings")

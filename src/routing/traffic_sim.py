@@ -9,8 +9,10 @@ come from A* / Yen over those forecasts. Nothing is injected: a slow stretch is 
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -32,6 +34,7 @@ SLOWDOWN_RATIO, SLOWDOWN_KMH, SLOWDOWN_FREE = 0.5, 30.0, 0.5
 MINE_CANDIDATES = 250
 RUSH_HOURS = (range(7, 10), range(16, 19))
 LABELS = ["fastest", "balanced", "relaxed"]
+EDGE_PATHS = Path("data/processed/metr_la_edge_paths.json")  # real road geometry of the links (build_edge_paths.py)
 
 
 class LiveTraffic:
@@ -146,6 +149,8 @@ class TripManager:
         self.rt = rt
         ds = rt.ds
         self.net, self.col = build_real_network(ds.sensor_ids, ds.lat, ds.lon, ds.adjacency, ds.free_flow)
+        if EDGE_PATHS.exists():  # the planner then never turns back on the real road
+            self.net.geometry = {k: v for k, v in json.loads(EDGE_PATHS.read_text()).items() if v and k in self.net.edges}
         self.trips: Dict[str, Trip] = {}
         self.rng = np.random.default_rng()
         self._eids = list(self.net.edges)
@@ -216,7 +221,7 @@ class TripManager:
             first = self.net.edge_between(nodes[0], nodes[1])
             f1 = self._minutes_fn(self.forecast(idx + 1))
             cur = path_minutes(self.net, nodes[1:], f1)
-            best = astar(self.net, nodes[1], destination, f1, banned_nodes={origin})
+            best = astar(self.net, nodes[1], destination, f1, banned_nodes={origin}, came_from=origin)
             if best is not None:
                 saving = cur - best[0] - gap
                 if saving >= self._needed(cur + f1(first)):
@@ -340,8 +345,8 @@ class TripManager:
         behind = set(trip.nodes[: i + 1])
         cands = [{"nodes": rest, "eta": cur, "current": True}]
         if len(rest) > 1:
-            found = diverse_routes(net, rest[0], trip.destination, live.minutes)
-            fwd = astar(net, rest[0], trip.destination, live.minutes, banned_nodes=behind)
+            found = diverse_routes(net, rest[0], trip.destination, live.minutes, came_from=trip.nodes[i])
+            fwd = astar(net, rest[0], trip.destination, live.minutes, banned_nodes=behind, came_from=trip.nodes[i])
             for c, nodes in ([fwd] if fwd else []) + found:
                 if nodes != rest and not behind & set(nodes) and all(nodes != c2["nodes"] for c2 in cands):
                     cands.append({"nodes": nodes, "eta": head + c, "current": False})

@@ -1,8 +1,8 @@
 """Real street geometry of a trip: the road path, the buildings and the neighbouring streets, from OpenStreetMap.
 
-The METR-LA graph only knows where the sensors are, so its edges are straight lines. For the 3D drive each
-route's sensors are map-matched to the real road with OSRM (so the path follows the planner's choice without
-detours), and the buildings and side streets come from OpenFreeMap vector tiles (OpenStreetMap data, with
+The METR-LA graph only knows where the sensors are, so its edges are straight lines. For the 3D drive the route is the
+real road geometry of its links (map-matched once with OSRM by scripts/build_edge_paths.py, the same geometry the
+maps draw) stitched into one continuous road, and the buildings and side streets come from OpenFreeMap vector tiles (OpenStreetMap data, with
 building heights). Results are cached in memory and nothing is invented: if a service is unreachable the
 caller gets an error.
 """
@@ -13,7 +13,6 @@ import gzip
 import json
 import math
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Dict, List, Sequence, Tuple
 
@@ -21,12 +20,12 @@ import numpy as np
 
 from . import mvt
 from .network import Network, to_km
+from .route_geometry import route_path
 
 OSRM = "https://router.project-osrm.org/match/v1/driving/"
 TILES = "https://tiles.openfreemap.org/planet"
 TILE_Z = 14
 MATCH_RADIUS_M = 40
-MATCH_BATCH = 10
 CHUNK_M = 1500.0
 BUILDING_RADIUS_M = 130
 ROAD_CLEARANCE_M = 10.5
@@ -86,50 +85,31 @@ def _dist_to_path(pts: np.ndarray, path: np.ndarray) -> np.ndarray:
 
 
 class Streets:
-    def __init__(self, net: Network) -> None:
+    def __init__(self, net: Network, names: Dict[str, dict] | None = None) -> None:
         self.net = net
+        self.names = names or {}  # edge id -> {name, ref} (scripts/build_edge_names.py)
         self._roads: Dict[str, dict] = {}
         self._chunks: Dict[Tuple[str, int], dict] = {}
         self._tiles: Dict[Tuple[int, int], dict] = {}
         self._ver = ""
 
     def road(self, nodes: Sequence[str]) -> dict:
-        """Street path (km plane, metres along it) and street names of the route through `nodes`."""
+        """Street path (km plane, metres along it), each node's distance along it and the street names of the route
+        through `nodes`: the cleaned real geometry of its links stitched into one road that never turns back
+        (route_geometry.route_path), so the 3D drive follows exactly the roads the maps draw."""
         key = ",".join(nodes)
         if key in self._roads:
             return self._roads[key]
-        if self.net.origin is None:
-            raise ValueError("the network has no geographic origin")
-        coords = []
-        for nid in nodes:
-            n = self.net.nodes[nid]
-            lat, lon = _lat_lon(self.net, n.x, n.y)
-            coords.append(f"{lon:.6f},{lat:.6f}")
-        matchings: List[dict] = []
-        for i in range(0, max(len(coords) - 1, 1), MATCH_BATCH - 1):  # the public OSRM caps a trace at ~10 points
-            part = coords[i:i + MATCH_BATCH]
-            if len(part) < 2:
-                break
-            query = {"overview": "full", "geometries": "geojson", "steps": "true", "gaps": "ignore", "tidy": "true", "radiuses": ";".join([str(MATCH_RADIUS_M)] * len(part))}
-            data = _get(OSRM + ";".join(part) + "?" + urllib.parse.urlencode(query))
-            if data.get("code") != "Ok" or not data.get("matchings"):
-                raise RuntimeError(f"OSRM could not match the route to a road ({data.get('code')})")
-            matchings += data["matchings"]
-        pts: List[Tuple[float, float]] = []
+        out = route_path(self.net, nodes, self.net.geometry)
+        out.pop("_anchor_idx")
         names: List[dict] = []
-        dist = 0.0
-        for m in matchings:  # a route that leaves the road network splits into several matchings
-            pts += [_to_xy(self.net, lat, lon) for lon, lat in m["geometry"]["coordinates"]]
-            for leg in m["legs"]:
-                for st in leg["steps"]:
-                    if st.get("name"):
-                        names.append({"from_m": round(dist), "name": st["name"], "ref": st.get("ref", "")})
-                    dist += st["distance"]
-        keep = [pts[0]] + [q for p0, q in zip(pts, pts[1:]) if math.hypot(q[0] - p0[0], q[1] - p0[1]) > 1e-6]
-        cum = [0.0]
-        for a, b in zip(keep, keep[1:]):
-            cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]) * 1000)
-        out = {"points": [[round(x, 5), round(y, 5)] for x, y in keep], "cum_m": [round(c, 1) for c in cum], "length_m": round(cum[-1], 1), "streets": names}
+        for k, (a, b) in enumerate(zip(nodes, nodes[1:])):
+            nm = self.names.get(f"{a}>{b}")
+            if nm and (nm["name"] or nm["ref"]) and (not names or (names[-1]["name"], names[-1]["ref"]) != (nm["name"], nm["ref"])):
+                names.append({"from_m": round(out["anchors_m"][k]), "name": nm["name"], "ref": nm["ref"]})
+        if names:
+            names[0]["from_m"] = 0
+        out["streets"] = names
         self._roads[key] = out
         return out
 

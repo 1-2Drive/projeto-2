@@ -198,6 +198,8 @@ export interface StreetPath {
   cum_m: number[];
   length_m: number;
   streets: { from_m: number; name: string; ref: string }[];
+  /** Distance along the path (m) of each route node, non-decreasing (absent from older servers). */
+  anchors_m?: number[];
 }
 
 export interface Building {
@@ -211,3 +213,11 @@ export interface SideRoad {
 }
 
 export const BUILDING_CHUNK_M = 1500;
+
+/** An alternative route shown at its fork in the 3D view. */
+export interface SceneAlt {
+  edges: string[];
+  color: string;
+  title: string;
+  sub: string;
+}

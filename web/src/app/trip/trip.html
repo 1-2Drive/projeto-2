@@ -3,6 +3,7 @@
     [nodes]="routeNodes()"
     [fraction]="fraction()"
     [incidents]="trip.state()?.incidents ?? []"
+    [alternatives]="sceneAlts()"
     [car]="car()"
     [zoomOut]="miniBig()"
     (street)="streetName.set($event)"
@@ -121,6 +122,9 @@
           @if (waymo(); as w) {
             <div class="waymo" [class.brake]="w.braking" title="The ego's speed and distance keeping come from the Waymo-trained models (/decide): HistGB trajectory predictions of the cars around + the closed-loop speed planner. The speed to hold is the measured road speed.">
               Waymo models · {{ w.braking ? 'braking' : 'holding ' + w.planKmh + ' km/h' }} · {{ w.mlAgents }} cars predicted@if (w.gapM !== null) { · car ahead {{ w.gapM }} m}
+            </div>
+            <div class="waymo lane" title="Every 1.2 s the models also plan along the lanes beside the car; it moves over when that plan is clearly faster and the gaps there are safe, and keeps right otherwise.">
+              Lane {{ w.lane }}/{{ w.lanes }}@if (w.laneChange; as lc) { · moved {{ lc.dir }}: {{ lc.why }}}
             </div>
           } @else {
             <div class="waymo off">Waymo models · waiting for the decision server</div>

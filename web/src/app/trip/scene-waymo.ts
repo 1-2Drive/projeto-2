@@ -25,14 +25,20 @@ export interface DecisionPlanPoint {
   s: number;
   v: number;
   a: number;
+  x?: number;
+  y?: number;
 }
 
 export interface Decision {
   plan: DecisionPlanPoint[];
+  /** Trajectory the models predicted for each car sent (3 s at 10 Hz, map x/y), by agent id. */
+  predictions?: Record<string, { source: string; points: [number, number][] }>;
   stop_reason: string | null;
   min_distance: number | null;
   ml_agents: number;
   feasible: boolean;
+  /** Plans along the `alt_paths` sent (the lanes beside the ego), with the same predictions. */
+  alternatives?: { feasible: boolean; mean_v: number; min_distance: number | null }[];
   timing_ms: Record<string, number>;
 }
 
@@ -48,6 +54,11 @@ export interface WaymoStatus {
   gapM: number | null;
   braking: boolean;
   ms: number;
+  /** Lane of the ego counted from the left (1 = fast lane) and how many lanes its side has. */
+  lane: number;
+  lanes: number;
+  /** Last lane change the models chose, with its reason (null before the first). */
+  laneChange: { dir: 'left' | 'right'; why: string } | null;
 }
 
 /** 10 Hz histories of the ego and of every car seen, oldest first. */
@@ -110,6 +121,8 @@ export interface Observation {
   max_speed: number;
   stop_s: null;
   source: 'ml';
+  /** Other paths to plan along with the same predictions (the lanes beside the ego). */
+  alt_paths?: [number, number][][];
 }
 
 export function observation(

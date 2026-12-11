@@ -277,6 +277,17 @@ def test_decide_returns_a_json_decision():
     assert out["stop_s"] == 40.0 and out["stop_reason"] == "stop"
 
 
+def test_decide_plans_the_alternative_paths_with_the_same_predictions():
+    obs = _observation(stop_s=40.0)
+    side = [[x, 3.6] for x, _ in obs["path"]]
+    out = decide({**obs, "alt_paths": [obs["path"], side]}, None)
+    same, beside = out["alternatives"]
+    assert same["mean_v"] == pytest.approx(np.mean([p["v"] for p in out["plan"]]), abs=1e-3)
+    assert same["feasible"] is out["feasible"] and same["min_distance"] == out["min_distance"]
+    assert beside["mean_v"] > 0 and "alternatives" in json.dumps(out)
+    assert decide(obs, None)["alternatives"] == []
+
+
 def test_the_ego_is_track_zero_and_histories_have_eleven_steps():
     obs = _observation()
     obs["agents"][0]["id"] = 0
