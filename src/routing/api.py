@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from .pems import PemsLive, load_model_2026
 from .real_traffic import RealTraffic
 from .streets import Streets
 from .traffic_sim import TripManager
 
 EDGE_PATHS = Path("data/processed/metr_la_edge_paths.json")
 EDGE_NAMES = Path("data/processed/metr_la_edge_names.json")
+VALIDATION = Path("data/processed/pems2026_validation.json")  # scripts/validate_pems_2026.py
+
+
+def validation_summary() -> dict | None:
+    """The 2012 model scored on 2026 PeMS readings (+15 min), for the model panel."""
+    if not VALIDATION.exists():
+        return None
+    v = json.loads(VALIDATION.read_text())
+    a = v["horizons"]["15min"]["all"]
+    return {"period": v["test_period"], "sensors": v["sensors_well_measured"], "points": v["horizons"]["15min"]["n_points"],
+            "mae_kmh": a["histgb_2012"]["mae_kmh"], "persistence_mae_kmh": a["persistence"]["mae_kmh"],
+            "retrained_mae_kmh": a["histgb_retrained_2026"]["mae_kmh"], "historical_mae_kmh": a["historical_avg_2012"]["mae_kmh"]}
 
 
 def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
@@ -27,6 +41,9 @@ def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
             e["matched"] = bool(real.get(e["id"]))  # False: no clean road geometry, drawn as a dashed connector
             if e["matched"]:
                 e["path"] = real[e["id"]]
+    if not os.environ.get("PTP_NO_LIVE"):  # live PeMS + CHP poller for trips that start now
+        trips.attach_live(PemsLive(traffic.ds, trips.bbox(), lock, model_2026=load_model_2026()))
+        trips.feed.start()
     streets = Streets(trips.net, json.loads(EDGE_NAMES.read_text()) if EDGE_NAMES.exists() else None)
 
     @app.get("/route/network")
@@ -49,14 +66,19 @@ def add_routes(app: FastAPI, traffic: RealTraffic, lock, bad_request) -> None:
 
     @app.get("/route/metrics")
     def metrics() -> JSONResponse:
-        return JSONResponse(traffic.metrics)
+        return JSONResponse({**traffic.metrics, "validation_2026": validation_summary()})
+
+    @app.get("/route/live")
+    def live_status() -> JSONResponse:
+        return JSONResponse(trips.live_status())
 
     @app.post("/route/trip")
     def plan(request: Request, body: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:
             arrive = body.get("arrive_by_min")
             with lock:
-                return JSONResponse(trips.plan(str(body["origin"]), str(body["destination"]), None if arrive is None else float(arrive), body.get("start")))
+                return JSONResponse(trips.plan(str(body["origin"]), str(body["destination"]), None if arrive is None else float(arrive),
+                                               body.get("start"), live=bool(body.get("live", False))))
         except (ValueError, KeyError, TypeError) as err:
             return bad_request(request, err)
 

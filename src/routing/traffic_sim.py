@@ -10,16 +10,19 @@ come from A* / Yen over those forecasts. Nothing is injected: a slow stretch is 
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
-from .network import MIN_SPEED_KMH, Edge, Network, astar, build_real_network, diverse_routes, path_minutes
-from .real_traffic import HORIZONS, STEP_S, RealTraffic
+from .network import MIN_SPEED_KMH, Edge, Network, astar, build_real_network, diverse_routes, path_minutes, to_km
+from .pems import Incident, PemsLive, now_la
+from .real_traffic import HORIZONS, N_LAGS, STEP_S, RealTraffic
 
 OFFER_MIN_SAVING_MIN = 1.0
 OFFER_MIN_SAVING_PCT = 0.04
@@ -63,8 +66,8 @@ class FlowProfile:
 class LiveTraffic:
     """The replay clock plus what the planner may know at that clock."""
 
-    def __init__(self, rt: RealTraffic, net: Network, col: Dict[str, int], start: float, forecast=None):
-        self.rt, self.net, self.ds = rt, net, rt.ds
+    def __init__(self, rt: RealTraffic, net: Network, col: Dict[str, int], start: float, forecast=None, ds=None):
+        self.rt, self.net, self.ds = rt, net, rt.ds if ds is None else ds
         self.forecast_at = forecast or (lambda i: self.rt.forecaster.predict(self.ds, i)[15])
         self.t = float(start)
         self.ia = {eid: col[e.a] for eid, e in net.edges.items()}
@@ -80,7 +83,8 @@ class LiveTraffic:
         return self.refresh()
 
     def refresh(self) -> bool:
-        idx = int(self.t + 1e-9)  # summed steps must not miss a sample by float rounding
+        # Summed steps must not miss a sample by float rounding; live, the clock may run past the newest sample.
+        idx = min(int(self.t + 1e-9), self.ds.T - 1)
         if idx == self.idx:
             return False
         self.idx = idx
@@ -88,7 +92,7 @@ class LiveTraffic:
         lag = int(15 * 60 // STEP_S)
         if self.err_n == 0 and not self.pending:
             # Back-test the hour before the trip starts, so the live check is meaningful from the first second.
-            for p in range(idx - lag - 11, idx - lag + 1):
+            for p in range(max(idx - lag - 11, N_LAGS - 1), idx - lag + 1):
                 old = self.forecast_at(p)
                 self.err_n += 1
                 self.err_model += float(np.mean(np.abs(old - self.ds.X[p + lag])))
@@ -110,7 +114,8 @@ class LiveTraffic:
 
     def truth_kmh(self, eid: str) -> float:
         """Speed really measured on the edge now (interpolated between the two samples around the clock)."""
-        i, f = int(self.t), self.t - int(self.t)
+        i = min(int(self.t), self.ds.T - 1)
+        f = min(self.t - i, 1.0)
         row = (1 - f) * self.ds.X[i] + f * self.ds.X[min(i + 1, self.ds.T - 1)]
         a, b = self.ia[eid], self.ib[eid]
         return max(MIN_SPEED_KMH, 2.0 / (1.0 / row[a] + 1.0 / row[b]))
@@ -122,7 +127,7 @@ class LiveTraffic:
         return self.ds.index[self.idx] + pd.Timedelta(seconds=(self.t - self.idx) * STEP_S)
 
     def clock(self) -> str:
-        return f"{self.ds.index[self.idx] + pd.Timedelta(seconds=(self.t - self.idx) * STEP_S):%a %H:%M}"
+        return f"{self.now():%a %H:%M}"
 
     def congestion(self, limit: int = 12) -> List[dict]:
         """Sensors that really read a very low speed (below 40 % of their free-flow) and for how long."""
@@ -168,6 +173,49 @@ class Trip:
     replans: int = 0
     last_fc: Dict[str, float] = field(default_factory=dict)
     replay: Optional[dict] = None
+    is_live: bool = False
+
+
+CHP_SNAP_KM = 0.15  # a CHP incident further than this from every sensor link is not on the network
+CHP_DIRECTION = re.compile(r"\b(?:I|SR|US|HWY|RT)?-?\d{1,3}\s+([NSEW])\b", re.I)
+CHP_ACCIDENT = re.compile(r"collision|^11(?:79|80|81|82|83)|^2000[12]", re.I)
+
+
+def snap_incidents(net: Network, incidents: List[Incident], max_km: float = CHP_SNAP_KM) -> List[dict]:
+    """Each CHP incident on the nearest sensor link (its real road geometry) within ``max_km`` whose direction of
+    travel matches the incident's carriageway ("I405 N / ..."), with the point on that road and its fraction."""
+    if not incidents or net.origin is None:
+        return []
+    segs = []
+    for eid, e in net.edges.items():
+        pts = np.asarray(net.geometry.get(eid) or e.path, dtype=float)
+        if len(pts) < 2:
+            continue
+        d = np.diff(pts, axis=0)
+        cum = np.concatenate([[0.0], np.cumsum(np.hypot(d[:, 0], d[:, 1]))])
+        for k in range(len(d)):
+            segs.append((eid, pts[k], d[k], cum[k], cum[-1]))
+    p0 = np.array([s[1] for s in segs])
+    dv = np.array([s[2] for s in segs])
+    ln2 = np.maximum((dv ** 2).sum(1), 1e-12)
+    out = []
+    for inc in incidents:
+        x, y = to_km(np.array(inc.lat), np.array(inc.lon), *net.origin)
+        t = np.clip(((x - p0[:, 0]) * dv[:, 0] + (y - p0[:, 1]) * dv[:, 1]) / ln2, 0, 1)
+        q = p0 + t[:, None] * dv
+        dist = np.hypot(q[:, 0] - x, q[:, 1] - y)
+        m = CHP_DIRECTION.search(inc.where)
+        if m:
+            axis = {"N": (0, 1), "S": (0, -1), "E": (1, 0), "W": (-1, 0)}[m.group(1).upper()]
+            dist = np.where(dv[:, 0] * axis[0] + dv[:, 1] * axis[1] > 0, dist, np.inf)
+        k = int(np.argmin(dist))
+        if dist[k] > max_km:
+            continue
+        eid, _, _, c0, total = segs[k]
+        frac = float((c0 + t[k] * np.sqrt(ln2[k])) / total) if total > 0 else 0.0
+        out.append({**inc.to_json(), "edge": eid, "x": float(q[k, 0]), "y": float(q[k, 1]), "frac": round(frac, 3),
+                    "kind": "accident" if CHP_ACCIDENT.search(inc.kind) else "hazard", "source": "CHP"})
+    return out
 
 
 class TripManager:
@@ -185,6 +233,9 @@ class TripManager:
         self._ib = np.array([self.col[self.net.edges[e].b] for e in self._eids])
         self._len = np.array([self.net.edges[e].length_km for e in self._eids])
         self._fc: Dict[int, np.ndarray] = {}
+        self.feed: Optional[PemsLive] = None  # live PeMS + CHP (attach_live), for trips that start now
+        self._live_fc: Dict[int, np.ndarray] = {}
+        self._chp: tuple = (None, [])
         self.starts = self._congested_starts()
         self.prefetch(np.concatenate([self.starts + k for k in range(3)]))
 
@@ -276,11 +327,16 @@ class TripManager:
                 "length_km": round(sum(e.length_km for e in edges), 2),
                 "eta_min": round(path_minutes(self.net, nodes, live.minutes), 1)}
 
-    def plan(self, origin: str, destination: str, arrive_by: Optional[float], start: Optional[str] = None) -> dict:
+    def plan(self, origin: str, destination: str, arrive_by: Optional[float], start: Optional[str] = None,
+             live: bool = False) -> dict:
         if origin not in self.net.nodes or destination not in self.net.nodes or origin == destination:
             raise ValueError("origem/destino inválidos")
         ds = self.rt.ds
-        if start is not None:
+        if live:
+            if self.feed is None or not self.feed.ready:
+                raise ValueError("live PeMS data not available yet")
+            idx, k = -1, 0
+        elif start is not None:
             idx, k = int(ds.index.get_indexer([pd.Timestamp(start)], method="nearest")[0]), 0
         else:
             idx, k = self._pick_start(origin, destination, arrive_by)
@@ -292,9 +348,14 @@ class TripManager:
                 "replay": trip.replay}
 
     def _build(self, origin: str, destination: str, arrive_by: Optional[float], idx: int, k: int) -> Optional[Trip]:
-        lag = int(15 * 60 // STEP_S)
-        self.prefetch(range(idx - lag - 11, idx + 8))
-        live = LiveTraffic(self.rt, self.net, self.col, idx + 1 - FIRST_REPLAN_S / STEP_S, self.forecast)
+        if idx < 0:  # now, on the live feed: the clock is the real time of Los Angeles
+            view = self.feed.view
+            ahead = max(0.0, (now_la() - view.index[-1]).total_seconds() / STEP_S)
+            live = LiveTraffic(self.rt, self.net, self.col, view.T - 1 + ahead, self.live_forecast, ds=view)
+        else:
+            lag = int(15 * 60 // STEP_S)
+            self.prefetch(range(idx - lag - 11, idx + 8))
+            live = LiveTraffic(self.rt, self.net, self.col, idx + 1 - FIRST_REPLAN_S / STEP_S, self.forecast)
         found = diverse_routes(self.net, origin, destination, live.minutes)
         if not found:
             return None
@@ -308,11 +369,46 @@ class TripManager:
             r["id"] = r["label"] = LABELS[0] if i == 0 else LABELS[2] if i == len(routes) - 1 else LABELS[1]
         selected = routes[self._choose([r["eta_min"] for r in routes], arrive_by)]
         tid = uuid.uuid4().hex[:10]
-        replay = {"start": live.clock(),
-                  "reason": (f"Real moment of the test period: the sensors' data changes the best route within {5 * k} min"
-                             if k else "Real congested rush hour of the test period")}
+        if idx < 0:
+            c = self.feed.view.counts()
+            replay = {"start": live.clock(), "live": True, "model": self.feed.model_info["name"],
+                      "reason": (f"Live PeMS District 7 sensors: {c['measured']} measured now, {c['imputed']} PeMS-imputed, "
+                                 f"{c['fallback']} last value / usual speed")}
+        else:
+            replay = {"start": live.clock(),
+                      "reason": (f"Real moment of the test period: the sensors' data changes the best route within {5 * k} min"
+                                 if k else "Real congested rush hour of the test period")}
         return Trip(tid, origin, destination, arrive_by, routes, selected["id"], list(selected["nodes"]), live,
-                    selected["eta_min"], gap=selected["eta_min"] - routes[0]["eta_min"], replay=replay)
+                    selected["eta_min"], gap=selected["eta_min"] - routes[0]["eta_min"], replay=replay, is_live=idx < 0)
+
+    # ---- live (PeMS now + CHP) -----------------------------------------------------
+    def bbox(self, margin: float = 0.05) -> tuple:
+        ds = self.rt.ds
+        return (float(ds.lat.min()) - margin, float(ds.lat.max()) + margin, float(ds.lon.min()) - margin, float(ds.lon.max()) + margin)
+
+    def attach_live(self, feed: PemsLive) -> None:
+        self.feed = feed
+
+    def live_forecast(self, idx: int) -> np.ndarray:
+        """+15 min forecast from the live sensors' last hour (rows never change once added): the model retrained on PeMS
+        2026 when scripts/validate_pems_2026.py saved it, else the METR-LA 2012 one."""
+        if idx not in self._live_fc:
+            view = self.feed.view
+            model = self.feed.model if self.feed.model is not None else self.rt.forecaster.models[15]
+            pred = model.predict(view.features(np.array([idx]), HORIZONS[15]))
+            self._live_fc[idx] = np.clip(pred, 2.0, 130.0)
+        return self._live_fc[idx]
+
+    def live_status(self) -> dict:
+        return {"available": False, "error": "live feed not started"} if self.feed is None else self.feed.status()
+
+    def chp_incidents(self) -> List[dict]:
+        if self.feed is None:
+            return []
+        raw = self.feed.incidents
+        if self._chp[0] is not raw:  # snap once per CHP refresh
+            self._chp = (raw, snap_incidents(self.net, raw))
+        return self._chp[1]
 
     def select(self, tid: str, rid: str) -> dict:
         trip = self.trips[tid]
@@ -396,6 +492,10 @@ class TripManager:
             now = live.forecast[culprit.id]
             change = f"fell from {was:.0f} to {now:.0f} km/h" if was is not None and was - now >= 1 else f"is {now:.0f} km/h"
             why = f"The +15 min forecast on {culprit.name} {change} (free flow {culprit.speed_limit_kmh:.0f})."
+            if trip.is_live:
+                chp = next((c for c in self.chp_incidents() if c["edge"] in {e.id for e in edges_of(rest)}), None)
+                if chp is not None:
+                    why += f" CHP reports on your route: {chp['type']} ({chp['where']}, {chp['time']})."
             new_nodes = trip.nodes[: i + 1] + best["nodes"]
             new_edges = edges_of(best["nodes"])
             trip.offer = {
@@ -473,6 +573,14 @@ class TripManager:
                 incidents.append({"id": sid, "edge": net.out[sid][0][0], "x": n.x, "y": n.y, "kind": "congestion",
                                   "speed_kmh": round(float(live.observed_s[c["sensor"]])),
                                   "minutes_active": round(c["minutes"], 1)})
+        if trip.is_live:  # real incidents CHP has open right now, on the sensor link they are on
+            now = now_la()
+            for c in self.chp_incidents():
+                try:
+                    age = max(0.0, (now - pd.Timestamp(datetime.strptime(c["time"], "%b %d %Y %I:%M%p"))).total_seconds() / 60)
+                except ValueError:
+                    age = 0.0
+                incidents.append({**c, "speed_kmh": round(live.observed[c["edge"]]), "minutes_active": round(age)})
         offer = None
         if trip.offer:
             offer = {k: v for k, v in trip.offer.items() if k not in ("t_s", "idx")}
@@ -503,13 +611,14 @@ class TripManager:
                                "mae_kmh": round(live.err_model / live.err_n, 2) if live.err_n else None,
                                "persistence_mae_kmh": round(live.err_base / live.err_n, 2) if live.err_n else None},
             "planner": {"nodes": len(net.nodes), "edges": len(net.edges), "replans": trip.replans,
-                        "next_replan_s": round((live.idx + 1 - live.t) * STEP_S),
+                        "next_replan_s": round(max(live.idx + 1 - live.t, 0.0) * STEP_S or STEP_S - (live.t % 1) * STEP_S),
                         "last": None if trip.replan is None else {k: trip.replan[k] for k in ("clock", "decision", "why", "saves_min")}},
         }
         return {
             "insight": insight, "replan": trip.replan, "replay": trip.replay,
             "t_s": round(trip.t_s, 1), "arrived": trip.arrived, "clock": live.clock(),
             "flow_source": None if self.flow is None else self.flow.source,
+            "live": self.live_status() if trip.is_live else None,
             "car": {"x": x, "y": y, "edge": e.id, "heading_deg": h,
                     "speed_kmh": 0.0 if trip.arrived else round(live.truth_kmh(e.id), 1)},
             "route_id": trip.selected, "route_edges": [r.id for r in route_edges],

@@ -4,8 +4,11 @@ export type NodeKind = 'city' | 'junction';
 export type RoadKind = 'motorway' | 'primary' | 'secondary';
 export type TrafficStatus = 'free' | 'slow' | 'jam';
 export type RouteLabel = 'fastest' | 'balanced' | 'relaxed';
-/** 'slowdown': a sudden speed drop measured by a sensor (METR-LA has no accident labels). */
-export type IncidentKind = 'accident' | 'roadworks' | 'congestion' | 'slowdown';
+/**
+ * 'slowdown': a sudden speed drop measured by a sensor (METR-LA has no accident labels).
+ * 'accident' / 'hazard': a real incident open right now in the CHP log (live trips only).
+ */
+export type IncidentKind = 'accident' | 'roadworks' | 'congestion' | 'slowdown' | 'hazard';
 
 export type KmPoint = [number, number];
 
@@ -61,7 +64,7 @@ export interface TripPlan {
   routes: TripRoute[];
   selected: string;
   clock: string;
-  replay?: { start: string; reason: string } | null;
+  replay?: { start: string; reason: string; live?: boolean; model?: string } | null;
 }
 
 export interface CarState {
@@ -95,6 +98,28 @@ export interface Incident {
   /** Speed the sensor measures now, and 15 min before (slowdowns). */
   speed_kmh?: number;
   before_kmh?: number;
+  /** Live CHP incidents: the CHP type ("1183-Trfc Collision-Unkn Inj"), when it was opened and where. */
+  source?: 'CHP';
+  type?: string;
+  time?: string;
+  where?: string;
+}
+
+/** The live PeMS feed (/route/live): ready once an hour of 5-minute samples is in. */
+export interface LiveStatus {
+  available: boolean;
+  updated?: string | null;
+  samples?: number;
+  sensors?: number;
+  /** Sensors with a real reading in the last sample, imputed by PeMS, or on the usual speed for the time of day. */
+  measured?: number;
+  imputed?: number;
+  fallback?: number;
+  chp_incidents?: number;
+  error?: string | null;
+  source?: string;
+  /** Forecaster of the live sensors: retrained on PeMS 2026 when available, else the METR-LA 2012 one. */
+  model?: { name: string; trained_on?: string; test_period?: string; mae_kmh?: number };
 }
 
 export interface RerouteOffer {
@@ -171,7 +196,9 @@ export interface TripState {
   summary: TripSummary | null;
   insight?: TripInsight | null;
   replan?: Replan | null;
-  replay?: { start: string; reason: string } | null;
+  replay?: { start: string; reason: string; live?: boolean; model?: string } | null;
+  /** Set on a live trip (real time, today's PeMS speeds). */
+  live?: LiveStatus | null;
   /** Where the traffic flow (car count) comes from. */
   flow_source?: string | null;
 }
@@ -184,6 +211,16 @@ export interface TrafficMetrics {
   baseline_mae_kmh: number;
   r2: number;
   improvement_pct: number;
+  /** The 2012 model scored on 2026 PeMS readings of the same sensors (+15 min), if that check was run. */
+  validation_2026?: {
+    period: string;
+    sensors: number;
+    points: number;
+    mae_kmh: number;
+    persistence_mae_kmh: number;
+    retrained_mae_kmh: number;
+    historical_mae_kmh: number;
+  } | null;
 }
 
 /** Layer the roads are coloured by: the ML forecast (+15 min) or the sensors now. */

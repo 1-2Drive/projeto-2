@@ -9,6 +9,7 @@ import {
   RerouteOffer,
   TRIP_POLL_MS,
   TRIP_STEP_SECONDS,
+  LiveStatus,
   TrafficMetrics,
   TripPlan,
   TripRoute,
@@ -35,6 +36,10 @@ export class TripService {
   readonly error = signal<string | null>(null);
   /** Wall clock of the replayed data ("Tue 18:25"). */
   readonly clock = signal<string | null>(null);
+  /** The live PeMS feed: a trip can start now on today's speeds once it is available. */
+  readonly live = signal<LiveStatus | null>(null);
+  /** Whether the planned trip runs live (real time) or replays a moment of 2012. */
+  readonly isLive = signal(false);
 
   readonly selectedRoute = computed(() => this.routes().find((r) => r.id === this.selectedId()) ?? null);
 
@@ -58,9 +63,19 @@ export class TripService {
     if (network.status === 'fulfilled') this.network.set(network.value);
     else this.fail(network.reason, () => void this.load());
     if (metrics.status === 'fulfilled') this.metrics.set(metrics.value);
+    void this.loadLive();
   }
 
-  async plan(origin: string, destination: string, arriveByMin: number | null): Promise<void> {
+  /** State of the live feed; failures just leave live mode unavailable. */
+  async loadLive(): Promise<void> {
+    try {
+      this.live.set(await this.request<LiveStatus>('GET', '/route/live'));
+    } catch {
+      this.live.set(null);
+    }
+  }
+
+  async plan(origin: string, destination: string, arriveByMin: number | null, live = false): Promise<void> {
     this.stopPolling();
     this.error.set(null);
     this.status.set('planning');
@@ -69,7 +84,9 @@ export class TripService {
         origin,
         destination,
         arrive_by_min: arriveByMin,
+        ...(live ? { live: true } : {}),
       });
+      this.isLive.set(!!plan.replay?.live);
       this.tripId = plan.trip_id;
       this.routes.set(plan.routes);
       this.selectedId.set(plan.selected);
@@ -79,7 +96,7 @@ export class TripService {
       this.status.set('planned');
     } catch (err) {
       this.status.set('idle');
-      this.fail(err, () => void this.plan(origin, destination, arriveByMin));
+      this.fail(err, () => void this.plan(origin, destination, arriveByMin, live));
     }
   }
 
@@ -121,8 +138,10 @@ export class TripService {
     this.state.set(null);
     this.offer.set(null);
     this.clock.set(null);
+    this.isLive.set(false);
     this.error.set(null);
     this.status.set('idle');
+    void this.loadLive();
   }
 
   retry(): void {

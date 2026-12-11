@@ -44,3 +44,4 @@ data/processed/final_test_results_latencia.csv
 data/processed/planner_cv_results.csv
 data/processed/planner_weights_results*.csv
 data/processed/metrla_models.joblib
+data/processed/pems2026_models.joblib

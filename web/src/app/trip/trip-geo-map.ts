@@ -20,7 +20,7 @@ import { EdgeTraffic, Incident, IncidentKind, KmPoint, RoadNetwork } from './tri
 /** OpenFreeMap vector tiles of OpenStreetMap (no key); 'dark' is the closest to a game minimap. */
 const STYLE = 'https://tiles.openfreemap.org/styles/dark';
 const FONT = ['Noto Sans Bold'];
-const INCIDENT_COLORS: Record<IncidentKind, string> = { accident: '#ff3b4e', roadworks: '#ffb020', congestion: '#ffd23f', slowdown: '#ff7a1a' };
+const INCIDENT_COLORS: Record<IncidentKind, string> = { accident: '#ff3b4e', roadworks: '#ffb020', congestion: '#ffd23f', slowdown: '#ff7a1a', hazard: '#ffb020' };
 type Geometry =
   | { type: 'Point'; coordinates: [number, number] }
   | { type: 'LineString'; coordinates: [number, number][] }

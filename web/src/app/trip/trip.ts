@@ -16,7 +16,7 @@ const ALT_COLORS = ['#00e5ff', '#a66bff'];
 /** Visible radius of the minimap and of the 2D follow view (km). */
 const MINI_KM = 2.5;
 const FOLLOW_KM = 4;
-const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', roadworks: 'Roadworks', congestion: 'Congestion', slowdown: 'Sudden slowdown' };
+const INCIDENT_LABELS: Record<IncidentKind, string> = { accident: 'Accident', roadworks: 'Roadworks', congestion: 'Congestion', slowdown: 'Sudden slowdown', hazard: 'Hazard' };
 /** How long the minimap stays expanded after a re-plan that keeps the route (ms). */
 const REPLAN_SHOW_MS = 6000;
 /** Default trip: the city pair whose alternative routes differ the most in the METR-LA data (largest real savings). */
@@ -46,6 +46,9 @@ export class Trip {
   /** Which end the next click on the map sets. */
   protected readonly pickNext = signal<'from' | 'to'>('from');
   protected readonly arriveBy = signal<number | null>(null);
+  /** 'now': drive today's roads (live PeMS speeds, CHP incidents, real time); 'replay': a real moment of 2012. */
+  protected readonly when = signal<'replay' | 'now'>('replay');
+  protected readonly liveReady = computed(() => !!this.trip.live()?.available);
 
   protected readonly cities = computed(() => this.trip.network()?.nodes.filter((n) => n.kind === 'city') ?? []);
   protected readonly origin = computed(() => this.originPick() ?? this.defaultPlace(DEFAULT_PAIR[0], 0));
@@ -90,14 +93,14 @@ export class Trip {
     if (!state || !edges) return [];
     const byId = new Map(edges.map((e) => [e.id, e]));
     const from = Math.max(state.route_edges.indexOf(state.car.edge), 0);
-    const out: { id: string; kind: IncidentKind; km: number; speed?: number; before?: number }[] = [];
+    const out: { id: string; kind: IncidentKind; km: number; speed?: number; before?: number; type?: string; where?: string; minutes: number }[] = [];
     let km = 0;
     // An incident is measured at a sensor (its edge's start node): it is ahead if the route
     // still goes through that sensor, whichever of the sensor's links the route uses.
     state.route_edges.slice(from).forEach((id, n) => {
       const sensor = n > 0 ? byId.get(id)?.a : undefined;
       for (const i of state.incidents.filter((x) => x.edge === id || x.edge.split('>')[0] === sensor)) {
-        out.push({ id: i.id, kind: i.kind, km, speed: i.speed_kmh, before: i.before_kmh });
+        out.push({ id: i.id, kind: i.kind, km, speed: i.speed_kmh, before: i.before_kmh, type: i.type, where: i.where, minutes: i.minutes_active });
       }
       km += byId.get(id)?.length_km ?? 0;
     });
@@ -296,14 +299,21 @@ export class Trip {
     this.pickNext.update((p) => (p === 'from' ? 'to' : 'from'));
   }
 
+  protected setWhen(when: 'replay' | 'now'): void {
+    this.when.set(when);
+    if (when === 'now') void this.trip.loadLive();
+  }
+
   protected setArriveBy(raw: string): void {
     const value = raw.trim() === '' ? null : Number(raw);
     this.arriveBy.set(value !== null && Number.isFinite(value) && value > 0 ? value : null);
   }
 
-  protected planTrip(): void {
+  protected async planTrip(): Promise<void> {
     const [from, to] = [this.origin(), this.destination()];
-    if (from && to) void this.trip.plan(from, to, this.arriveBy());
+    if (!from || !to) return;
+    if (this.when() === 'now' && !this.liveReady()) await this.trip.loadLive();
+    await this.trip.plan(from, to, this.arriveBy(), this.when() === 'now' && this.liveReady());
   }
 
   private defaultPlace(name: string, fallbackIndex: number): string {

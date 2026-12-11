@@ -45,7 +45,9 @@ describe('TripService', () => {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ path, body });
       let json: unknown = {};
-      if (path === '/route/trip') {
+      if (path === '/route/trip' && body?.live) {
+        json = { trip_id: 't1', clock: 'Fri 08:20', selected: 'r1', replay: { start: 'Fri 08:20', reason: 'live', live: true }, routes: [] };
+      } else if (path === '/route/trip') {
         json = { trip_id: 't1', clock: 'Tue 18:00', selected: 'r1', routes: [{ id: 'r1', label: 'fastest', nodes: [], edges: ['e1'], length_km: 40, eta_min: 30, on_time: null }] };
       } else if (path === '/route/t1/step') {
         json = stepReplies.shift() ?? state();
@@ -73,6 +75,18 @@ describe('TripService', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(trip.clock()).toBe('Tue 18:25');
     expect(steps().map((c) => c.body)).toEqual([{ seconds: TRIP_STEP_SECONDS }, { seconds: TRIP_STEP_SECONDS }]);
+  });
+
+  it('asks for a live trip only when requested and remembers which kind was planned', async () => {
+    const trip = TestBed.inject(TripService);
+    await trip.plan('a', 'b', null);
+    expect(calls.at(-1)!.body).toEqual({ origin: 'a', destination: 'b', arrive_by_min: null });
+    expect(trip.isLive()).toBe(false);
+    await trip.plan('a', 'b', null, true);
+    expect(calls.at(-1)!.body).toMatchObject({ live: true });
+    expect(trip.isLive()).toBe(true);
+    trip.newTrip();
+    expect(trip.isLive()).toBe(false);
   });
 
   it('keeps driving while an offer is shown and sends the answer', async () => {

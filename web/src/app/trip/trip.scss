@@ -155,6 +155,27 @@ button {
     font: inherit;
   }
 
+  .when {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+
+    button {
+      padding: 6px 8px;
+      font-size: 13px;
+    }
+  }
+
+  .live-note {
+    margin: 0;
+    font-size: 12px;
+    color: #19e6c1;
+
+    &.off {
+      color: #aab3c5;
+    }
+  }
+
   .deadline {
     color: #aab3c5;
 
@@ -278,6 +299,17 @@ button {
   .clock {
     font-size: 11px;
     color: #8e98ad;
+  }
+
+  .live-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: #ff3b4e;
+    box-shadow: 0 0 6px #ff3b4e;
+    animation: live-blink 1.4s ease-in-out infinite;
   }
 
   .views {
@@ -521,4 +553,15 @@ button {
   &.off {
     color: rgba(255, 255, 255, 0.5);
   }
+}
+
+@keyframes live-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.chips .warn .chp {
+  display: block;
+  opacity: 0.85;
 }

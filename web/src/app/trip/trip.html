@@ -73,6 +73,26 @@
         <span>min</span>
       </label>
     </div>
+    <div class="when" role="group" aria-label="When">
+      <button type="button" [attr.aria-pressed]="when() === 'replay'" (click)="setWhen('replay')" title="A real moment of the METR-LA data (2012), played 1:1">Replay 2012</button>
+      <button type="button" [attr.aria-pressed]="when() === 'now'" (click)="setWhen('now')" title="Today's speeds from the live Caltrans PeMS feed and the incidents CHP has open now, in real time">Now (live)</button>
+    </div>
+    @if (when() === 'now') {
+      @if (trip.live(); as lv) {
+        @if (lv.available) {
+          <p class="live-note">
+            PeMS {{ lv.updated }} · {{ lv.measured }} sensors measured, {{ lv.imputed }} imputed by PeMS, {{ lv.fallback }} on the usual speed · {{ lv.chp_incidents }} CHP incidents in LA
+            @if (lv.model; as md) {
+              <br />Forecast: {{ md.name }}{{ md.trained_on ? ' (' + md.trained_on + ', error ' + (md.mae_kmh | number: '1.1-1') + ' km/h)' : '' }}
+            }
+          </p>
+        } @else {
+          <p class="live-note off">Live feed waiting for its first PeMS sample{{ lv.error ? ' · ' + lv.error : '' }} — planning uses the 2012 replay meanwhile.</p>
+        }
+      } @else {
+        <p class="live-note off">Live feed unavailable — planning uses the 2012 replay.</p>
+      }
+    }
     <button type="button" class="primary" [disabled]="trip.status() === 'planning' || origin() === destination()" (click)="planTrip()">
       {{ trip.status() === 'planning' ? 'Planning…' : 'Find routes' }}
     </button>
@@ -97,13 +117,18 @@
       <button type="button" class="primary go" (click)="trip.start()">Start trip</button>
     }
     @if (trip.clock(); as clock) {
-      <p class="foot">Real METR-LA traffic of {{ clock }}</p>
+      <p class="foot">{{ trip.isLive() ? 'Live PeMS traffic now, ' + clock + ' (LA time) · forecast: ' + (trip.live()?.model?.name ?? 'HistGB trained on METR-LA 2012') : 'Real METR-LA traffic of ' + clock }}</p>
     }
   </section>
 
   @if (trip.metrics(); as m) {
     <aside class="chip model" aria-label="Traffic model">
       ML {{ m.model }} · error {{ m.mae_kmh | number: '1.1-1' }} km/h <span class="gain">(−{{ m.improvement_pct | number: '1.0-0' }}% vs persistence)</span>
+      @if (m.validation_2026; as v) {
+        <br /><small title="The same 2012 model, scored on the Caltrans PeMS readings of {{ v.sensors }} well-measured METR-LA sensors, {{ v.period }} ({{ v.points | number }} points)">
+          2026 check: {{ v.mae_kmh | number: '1.1-1' }} km/h · persistence {{ v.persistence_mae_kmh | number: '1.1-1' }} · retrained on 2026 {{ v.retrained_mae_kmh | number: '1.1-1' }}
+        </small>
+      }
     </aside>
   }
 }
@@ -117,7 +142,13 @@
         }
         <div class="speed">{{ (driveView() === '3d' && waymo() ? waymo()!.egoKmh : s.car.speed_kmh) | number: '1.0-0' }}<small>km/h</small></div>
         <div class="eta"><b>{{ s.eta_min | number: '1.0-0' }} min</b> · {{ s.remaining_km | number: '1.1-1' }} km</div>
-        <div class="clock">{{ s.clock }} · real data · real time</div>
+        <div class="clock">
+          @if (s.live; as lv) {
+            <span class="live-dot" aria-hidden="true"></span>LIVE {{ s.clock }} LA · PeMS {{ lv.updated }} ({{ lv.measured }} measured · {{ lv.imputed }} imputed)
+          } @else {
+            {{ s.clock }} · METR-LA 2012 · real time
+          }
+        </div>
         @if (driveView() === '3d') {
           @if (waymo(); as w) {
             <div class="waymo" [class.brake]="w.braking" title="The ego's speed and distance keeping come from the Waymo-trained models (/decide): HistGB trajectory predictions of the cars around + the closed-loop speed planner. The speed to hold is the measured road speed.">
@@ -150,6 +181,9 @@
         @if (ahead()[0]; as a) {
           <div class="chip warn" [class]="a.kind">
             ⚠ {{ incidentLabels[a.kind] }} in {{ a.km | number: '1.1-1' }} km
+            @if (a.type) {
+              <small class="chp" [title]="a.where ?? ''">CHP: {{ a.type }} · {{ a.minutes | number: '1.0-0' }} min ago</small>
+            }
             @if (a.speed !== undefined) {
               · {{ a.speed | number: '1.0-0' }} km/h
               @if (a.before !== undefined) {

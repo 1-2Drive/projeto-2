@@ -39,6 +39,7 @@ const INCIDENT_TEXT: Record<string, string[]> = {
   slowdown: ['SUDDEN', 'SLOWDOWN'],
   accident: ['ACCIDENT'],
   roadworks: ['ROADWORK'],
+  hazard: ['HAZARD'],
 };
 /** Plausible LA car colours (white, black, silver and grey dominate), linear RGB. */
 const NPC_PAINT = [0xe9e9e6, 0xf2f1ec, 0x1b1c1f, 0x26282c, 0xa9adb1, 0xc4c7ca, 0x6c7176, 0x4a4f55, 0x1d3557, 0x2f5d8a, 0x8c1c13, 0xb02a24, 0x5b6b4e, 0xc9b99a, 0x7a2e3b, 0x3a4a5c];
