@@ -35,6 +35,29 @@ MINE_CANDIDATES = 250
 RUSH_HOURS = (range(7, 10), range(16, 19))
 LABELS = ["fastest", "balanced", "relaxed"]
 EDGE_PATHS = Path("data/processed/metr_la_edge_paths.json")  # real road geometry of the links (build_edge_paths.py)
+FLOW_PROFILE = Path("data/processed/metr_la_flow_profile.npz")  # PeMS flow and lanes per sensor (build_flow_profile.py)
+
+
+class FlowProfile:
+    """Typical flow (veh/h, all lanes) of each sensor by weekday and 5-minute slot, and its lane count (PeMS D7).
+
+    METR-LA measures speed only; the flow of the same stations (LargeST, 2019, same months) says how many cars
+    pass, so the 3D drive can show the real traffic density (flow / speed) instead of a guess."""
+
+    def __init__(self, sensor_ids: List[str], path: Path = FLOW_PROFILE):
+        z = np.load(path, allow_pickle=False)
+        pos = {str(s): k for k, s in enumerate(z["ids"])}
+        order = [pos[s] for s in sensor_ids]
+        self.flow = z["flow_vph"][order].reshape(len(order), -1)  # sensors x (7*288), Monday 00:00 first
+        self.lanes = z["lanes"][order].astype(int)
+        self.source = str(z["source"])
+
+    def at(self, when: pd.Timestamp) -> np.ndarray:
+        """Flow of every sensor at `when` (weekday and time of day), interpolated between 5-minute slots."""
+        slots = self.flow.shape[1]
+        pos = (when.day_of_week * 1440 + when.hour * 60 + when.minute + when.second / 60) / 5
+        i, f = int(pos) % slots, pos - int(pos)
+        return (1 - f) * self.flow[:, i] + f * self.flow[:, (i + 1) % slots]
 
 
 class LiveTraffic:
@@ -95,6 +118,9 @@ class LiveTraffic:
     def minutes(self, e: Edge) -> float:
         return e.length_km / self.forecast[e.id] * 60.0
 
+    def now(self) -> pd.Timestamp:
+        return self.ds.index[self.idx] + pd.Timedelta(seconds=(self.t - self.idx) * STEP_S)
+
     def clock(self) -> str:
         return f"{self.ds.index[self.idx] + pd.Timedelta(seconds=(self.t - self.idx) * STEP_S):%a %H:%M}"
 
@@ -151,6 +177,7 @@ class TripManager:
         self.net, self.col = build_real_network(ds.sensor_ids, ds.lat, ds.lon, ds.adjacency, ds.free_flow)
         if EDGE_PATHS.exists():  # the planner then never turns back on the real road
             self.net.geometry = {k: v for k, v in json.loads(EDGE_PATHS.read_text()).items() if v and k in self.net.edges}
+        self.flow = FlowProfile(ds.sensor_ids) if FLOW_PROFILE.exists() else None
         self.trips: Dict[str, Trip] = {}
         self.rng = np.random.default_rng()
         self._eids = list(self.net.edges)
@@ -418,11 +445,18 @@ class TripManager:
         route_edges = [net.edge_between(a, b) for a, b in zip(trip.nodes[i:], trip.nodes[i + 1:])]
         remaining_km = e.length_km * (1 - trip.frac) + sum(r.length_km for r in route_edges[1:])
         edges = []
+        flow = None if self.flow is None else self.flow.at(live.now())
         for eid, ed in net.edges.items():
             obs, free = live.observed[eid], ed.speed_limit_kmh
             ratio = obs / free
-            edges.append({"id": eid, "speed_kmh": round(obs, 1), "predicted_kmh": round(live.forecast[eid], 1),
-                          "free_kmh": round(free, 1), "status": "jam" if ratio < JAM_RATIO else "slow" if ratio < SLOW_RATIO else "free"})
+            row = {"id": eid, "speed_kmh": round(obs, 1), "predicted_kmh": round(live.forecast[eid], 1),
+                   "free_kmh": round(free, 1), "status": "jam" if ratio < JAM_RATIO else "slow" if ratio < SLOW_RATIO else "free"}
+            if flow is not None:
+                a, b = live.ia[eid], live.ib[eid]
+                row["flow_vph"] = round(float(flow[a] + flow[b]) / 2)
+                row["net_vph"] = round(float(flow[b] - flow[a]))  # joining minus leaving traffic (ramps) on the link
+                row["lanes"] = int(min(self.flow.lanes[a], self.flow.lanes[b]))
+            edges.append(row)
         incidents, seen = [], set()
         for c in live.slowdowns():
             sid = live.ds.sensor_ids[c["sensor"]]
@@ -475,6 +509,7 @@ class TripManager:
         return {
             "insight": insight, "replan": trip.replan, "replay": trip.replay,
             "t_s": round(trip.t_s, 1), "arrived": trip.arrived, "clock": live.clock(),
+            "flow_source": None if self.flow is None else self.flow.source,
             "car": {"x": x, "y": y, "edge": e.id, "heading_deg": h,
                     "speed_kmh": 0.0 if trip.arrived else round(live.truth_kmh(e.id), 1)},
             "route_id": trip.selected, "route_edges": [r.id for r in route_edges],

@@ -46,6 +46,30 @@ export interface Path {
   tz: Float32Array;
   /** 1 where the street is a freeway. */
   fwy: Uint8Array;
+  /** Distance along the server's street polyline of each sample (it differs where an interchange corner is rounded). */
+  raw: Float32Array;
+}
+
+/** Distance along the path of a distance along the server's street polyline (anchors, ramps, street names). */
+export function fromRaw(P: Path, rawS: number): number {
+  let lo = 0;
+  let hi = P.n - 1;
+  if (rawS <= P.raw[0]) return 0;
+  if (rawS >= P.raw[hi]) return P.length;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (P.raw[mid] <= rawS) lo = mid;
+    else hi = mid;
+  }
+  const span = P.raw[hi] - P.raw[lo] || 1;
+  return (lo + (rawS - P.raw[lo]) / span) * STEP_M;
+}
+
+/** Distance along the server's street polyline of a distance along the path. */
+export function toRaw(P: Path, s: number): number {
+  const f = Math.min(Math.max(s / STEP_M, 0), P.n - 1);
+  const i = Math.min(Math.floor(f), P.n - 2);
+  return P.raw[i] + (P.raw[i + 1] - P.raw[i]) * (f - i);
 }
 
 /** Freeway by OSM name or route ref (I-, US-, CA-/SR- numbers). */
@@ -54,19 +78,252 @@ export function isFreeway(name: string, ref: string): boolean {
   return /freeway|fwy|expressway|motorway|parkway/i.test(name) || /\b(I|US|CA|SR)[- ]?\d/i.test(ref);
 }
 
+/** 1 where the sample of the street is a freeway (by its OSM name), short mislabelled runs taking their surroundings' type. */
+function freewayMask(p: StreetPath, raw: Float32Array): Uint8Array {
+  const n = raw.length;
+  const fwy = new Uint8Array(n).fill(1);
+  const streets = [...p.streets].sort((a, b) => a.from_m - b.from_m);
+  streets.forEach((st, k) => {
+    const to = k + 1 < streets.length ? streets[k + 1].from_m : Infinity;
+    const v = isFreeway(st.name, st.ref) ? 1 : 0;
+    for (let i = 0; i < n; i++) if (raw[i] >= st.from_m && raw[i] < to) fwy[i] = v;
+  });
+  // Runs shorter than 150 m (a mislabelled link) take the type of what is around them.
+  for (let i = 0; i < n; ) {
+    let e = i;
+    while (e < n && fwy[e] === fwy[i]) e++;
+    if ((e - i) * STEP_M < 150 && (i > 0 || e < n)) fwy.fill(i > 0 ? fwy[i - 1] : fwy[e], i, e);
+    i = e;
+  }
+  return fwy;
+}
+
+/** Tightest freeway bend kept (m radius): real freeway curves and connectors are wider; tighter ones are map-matching kinks. */
+const MIN_FWY_RADIUS_M = 110;
+/** Most a bend is moved sideways to widen it (m), so the road never leaves the real one by more than ~a lane. */
+const MAX_BEND_SHIFT_M = 8;
+
+/** Curvature (1/m) at each sample over ±2 samples (8 m). */
+function curvatures(x: Float32Array, z: Float32Array): Float32Array {
+  const n = x.length;
+  const k = new Float32Array(n);
+  for (let i = 2; i < n - 2; i++) {
+    const a = Math.atan2(z[i] - z[i - 2], x[i] - x[i - 2]);
+    const b = Math.atan2(z[i + 2] - z[i], x[i + 2] - x[i]);
+    let d = b - a;
+    d = ((((d + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    k[i] = Math.abs(d) / (2 * STEP_M);
+  }
+  return k;
+}
+
+/**
+ * Widens freeway bends tighter than MIN_FWY_RADIUS_M (kinks left where the map matching jumped) by extra box
+ * smoothing around them only, each sample moving at most MAX_BEND_SHIFT_M from where it was; real curves of
+ * the road are wider and stay untouched.
+ */
+export function relaxBends(x: Float32Array, z: Float32Array, fwy: Uint8Array): void {
+  const n = x.length;
+  const x0 = Float32Array.from(x);
+  const z0 = Float32Array.from(z);
+  const R = 6;
+  const W = 20;
+  for (let pass = 0; pass < 40; pass++) {
+    const k = curvatures(x, z);
+    const zone = new Uint8Array(n);
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      if (!fwy[i] || k[i] <= 1 / MIN_FWY_RADIUS_M) continue;
+      any = true;
+      for (let j = Math.max(i - W, 0); j <= Math.min(i + W, n - 1); j++) zone[j] = 1;
+    }
+    if (!any) break;
+    const sx = Float32Array.from(x);
+    const sz = Float32Array.from(z);
+    for (let i = 0; i < n; i++) {
+      if (!zone[i]) continue;
+      const r = Math.min(R, i, n - 1 - i);
+      let ax = 0;
+      let az = 0;
+      for (let j = -r; j <= r; j++) {
+        ax += x[i + j];
+        az += z[i + j];
+      }
+      let nx = ax / (2 * r + 1);
+      let nz = az / (2 * r + 1);
+      const dx = nx - x0[i];
+      const dz = nz - z0[i];
+      const d = Math.hypot(dx, dz);
+      if (d > MAX_BEND_SHIFT_M) {
+        nx = x0[i] + (dx / d) * MAX_BEND_SHIFT_M;
+        nz = z0[i] + (dz / d) * MAX_BEND_SHIFT_M;
+      }
+      sx[i] = nx;
+      sz[i] = nz;
+    }
+    x.set(sx);
+    z.set(sz);
+  }
+  // Where the cap clamps one sample and not its neighbour the shift jumps; smoothing the shift itself keeps it gradual.
+  const dx = x.map((v, i) => v - x0[i]);
+  const dz = z.map((v, i) => v - z0[i]);
+  for (let pass = 0; pass < 3; pass++) {
+    const ax = Float32Array.from(dx);
+    const az = Float32Array.from(dz);
+    for (let i = 0; i < n; i++) {
+      const r = Math.min(R, i, n - 1 - i);
+      let sx = 0;
+      let sz = 0;
+      for (let j = -r; j <= r; j++) {
+        sx += ax[i + j];
+        sz += az[i + j];
+      }
+      dx[i] = sx / (2 * r + 1);
+      dz[i] = sz / (2 * r + 1);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    x[i] = x0[i] + dx[i];
+    z[i] = z0[i] + dz[i];
+  }
+}
+
+/** Radius a sharp turn of the stitched street (where it changes freeway at an interchange) is rounded to (m), as a real connector. */
+const CORNER_RADIUS_M = 150;
+/** A cluster of vertices turning at least this much (net, within a few tens of m) is such a corner. */
+const CORNER_MIN_RAD = (25 * Math.PI) / 180;
+/** A sideways jog (turns that cancel out) is spread over this many times its offset, as a gentle lane shift. */
+const JOG_RATIO = 10;
+
+const wrap = (a: number) => ((((a + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+
+/**
+ * The street polyline (m, with its distance along the server's polyline per point) with every sharp corner
+ * replaced by a quadratic curve of radius ~CORNER_RADIUS_M: the server stitches the freeways at interchanges
+ * point to point, where the real connector ramp curves; a sideways jog (turns that cancel out, where two
+ * pieces of the map matching meet) becomes a gentle shift.
+ */
+export function roundCorners(px: number[], pz: number[], cum: number[]): { x: number[]; z: number[]; raw: number[] } {
+  const n = px.length;
+  const head = (a: number, b: number) => Math.atan2(pz[b] - pz[a], px[b] - px[a]);
+  const back = (i: number, d: number) => {
+    let k = i;
+    while (k > 0 && cum[i] - cum[k] < d) k--;
+    return k;
+  };
+  const fwd = (i: number, d: number) => {
+    let k = i;
+    while (k < n - 1 && cum[k] - cum[i] < d) k++;
+    return k;
+  };
+  // Vertices turning sharply (over ±15 m), grouped when within 40 m of each other.
+  const sharp: number[] = [];
+  for (let i = 1; i < n - 1; i++) {
+    const a = back(i, 15);
+    const b = fwd(i, 15);
+    const turn = Math.abs(wrap(head(i, b) - head(a, i)));
+    if (turn > (12 * Math.PI) / 180 && (cum[b] - cum[a]) / turn < 80) sharp.push(i);
+  }
+  const corners: { s: number; theta: number }[] = [];
+  for (let k = 0; k < sharp.length; ) {
+    let e = k;
+    while (e + 1 < sharp.length && cum[sharp[e + 1]] - cum[sharp[e]] < 40) e++;
+    const i0 = sharp[k];
+    const i1 = sharp[e];
+    const tin = head(back(i0, 50), back(i0, 20));
+    const tout = head(fwd(i1, 20), fwd(i1, 50));
+    const net = wrap(tout - tin);
+    corners.push({ s: (cum[i0] + cum[i1]) / 2, theta: net });
+    k = e + 1;
+  }
+  if (!corners.length) return { x: px, z: pz, raw: cum };
+  const at = (s: number): [number, number] => {
+    let k = 0;
+    while (k < n - 2 && cum[k + 1] < s) k++;
+    const t = Math.min(Math.max((s - cum[k]) / (cum[k + 1] - cum[k] || 1), 0), 1);
+    return [px[k] + (px[k + 1] - px[k]) * t, pz[k] + (pz[k + 1] - pz[k]) * t];
+  };
+  const x: number[] = [];
+  const z: number[] = [];
+  const raw: number[] = [];
+  let i = 0;
+  corners.forEach((c, ci) => {
+    const prevEnd = ci > 0 ? corners[ci - 1].s : 0;
+    const nextStart = ci + 1 < corners.length ? corners[ci + 1].s : cum[n - 1];
+    // A turn is rounded to CORNER_RADIUS_M; a sideways jog is spread over JOG_RATIO times its offset.
+    const pa = at(Math.max(c.s - 60, 0));
+    const pb = at(Math.min(c.s + 60, cum[n - 1]));
+    const pa0 = at(Math.max(c.s - 90, 0));
+    const ux = pa[0] - pa0[0];
+    const uz = pa[1] - pa0[1];
+    const offset = Math.abs(((pb[0] - pa[0]) * uz - (pb[1] - pa[1]) * ux) / (Math.hypot(ux, uz) || 1));
+    const want = Math.abs(c.theta) >= CORNER_MIN_RAD ? CORNER_RADIUS_M * Math.tan(Math.min(Math.abs(c.theta), 2.6) / 2) : offset * JOG_RATIO;
+    const L = Math.min(Math.max(want, 40), (c.s - prevEnd) / 2, (nextStart - c.s) / 2, 250);
+    const sa = c.s - L;
+    const sb = c.s + L;
+    if (L < 10 || sa <= (raw.length ? raw[raw.length - 1] : -1)) return;
+    while (i < n && cum[i] < sa) {
+      x.push(px[i]);
+      z.push(pz[i]);
+      raw.push(cum[i]);
+      i++;
+    }
+    // Cubic Hermite from A to B leaving and arriving along the road's own direction there.
+    const A = at(sa);
+    const B = at(sb);
+    const A0 = at(Math.max(sa - 30, 0));
+    const B1 = at(Math.min(sb + 30, cum[n - 1]));
+    const chord = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    const unit = (v: [number, number]): [number, number] => {
+      const l = Math.hypot(v[0], v[1]) || 1;
+      return [(v[0] / l) * chord, (v[1] / l) * chord];
+    };
+    const m0 = unit([A[0] - A0[0], A[1] - A0[1]]);
+    const m1 = unit([B1[0] - B[0], B1[1] - B[1]]);
+    const steps = Math.max(Math.ceil((2 * L) / 4), 4);
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const h00 = 2 * t ** 3 - 3 * t ** 2 + 1;
+      const h10 = t ** 3 - 2 * t ** 2 + t;
+      const h01 = -2 * t ** 3 + 3 * t ** 2;
+      const h11 = t ** 3 - t ** 2;
+      x.push(h00 * A[0] + h10 * m0[0] + h01 * B[0] + h11 * m1[0]);
+      z.push(h00 * A[1] + h10 * m0[1] + h01 * B[1] + h11 * m1[1]);
+      raw.push(sa + (sb - sa) * t);
+    }
+    while (i < n && cum[i] <= sb) i++;
+  });
+  for (; i < n; i++) {
+    x.push(px[i]);
+    z.push(pz[i]);
+    raw.push(cum[i]);
+  }
+  return { x, z, raw };
+}
+
 /** Resamples the street every STEP_M m and smooths out the polyline's kinks (two box passes of ±18 m: map-matching kinks go, real ramps stay within ~1.5 m). */
 export function samplePath(p: StreetPath): Path {
-  const n = Math.max(2, Math.floor(p.length_m / STEP_M) + 1);
+  const r = roundCorners(
+    p.points.map((q) => q[0] * 1000),
+    p.points.map((q) => -q[1] * 1000),
+    p.cum_m,
+  );
+  const cum = [0];
+  for (let k = 1; k < r.x.length; k++) cum.push(cum[k - 1] + Math.hypot(r.x[k] - r.x[k - 1], r.z[k] - r.z[k - 1]));
+  const total = cum[cum.length - 1];
+  const n = Math.max(2, Math.floor(total / STEP_M) + 1);
   let x = new Float32Array(n);
   let z = new Float32Array(n);
+  const raw = new Float32Array(n);
   let j = 0;
   for (let i = 0; i < n; i++) {
-    const s = Math.min(i * STEP_M, p.length_m);
-    while (j < p.cum_m.length - 2 && p.cum_m[j + 1] < s) j++;
-    const span = p.cum_m[j + 1] - p.cum_m[j] || 1;
-    const t = Math.min(Math.max((s - p.cum_m[j]) / span, 0), 1);
-    x[i] = (p.points[j][0] + (p.points[j + 1][0] - p.points[j][0]) * t) * 1000;
-    z[i] = -(p.points[j][1] + (p.points[j + 1][1] - p.points[j][1]) * t) * 1000;
+    const s = Math.min(i * STEP_M, total);
+    while (j < cum.length - 2 && cum[j + 1] < s) j++;
+    const span = cum[j + 1] - cum[j] || 1;
+    const t = Math.min(Math.max((s - cum[j]) / span, 0), 1);
+    x[i] = r.x[j] + (r.x[j + 1] - r.x[j]) * t;
+    z[i] = r.z[j] + (r.z[j + 1] - r.z[j]) * t;
+    raw[i] = r.raw[j] + (r.raw[j + 1] - r.raw[j]) * t;
   }
   const R = 9;
   for (let pass = 0; pass < 2; pass++) {
@@ -86,6 +343,8 @@ export function samplePath(p: StreetPath): Path {
     x = sx;
     z = sz;
   }
+  const fwy = freewayMask(p, raw);
+  relaxBends(x, z, fwy);
   const tx = new Float32Array(n);
   const tz = new Float32Array(n);
   for (let i = 0; i < n; i++) {
@@ -97,21 +356,7 @@ export function samplePath(p: StreetPath): Path {
     tx[i] = dx / l;
     tz[i] = dz / l;
   }
-  const fwy = new Uint8Array(n).fill(1);
-  const streets = [...p.streets].sort((a, b) => a.from_m - b.from_m);
-  streets.forEach((st, k) => {
-    const to = k + 1 < streets.length ? streets[k + 1].from_m : Infinity;
-    const v = isFreeway(st.name, st.ref) ? 1 : 0;
-    for (let i = Math.max(0, Math.floor(st.from_m / STEP_M)); i < n && i * STEP_M < to; i++) fwy[i] = v;
-  });
-  // Runs shorter than 150 m (a mislabelled link) take the type of what is around them.
-  for (let i = 0; i < n; ) {
-    let e = i;
-    while (e < n && fwy[e] === fwy[i]) e++;
-    if ((e - i) * STEP_M < 150 && (i > 0 || e < n)) fwy.fill(i > 0 ? fwy[i - 1] : fwy[e], i, e);
-    i = e;
-  }
-  return { n, length: (n - 1) * STEP_M, x, z, tx, tz, fwy };
+  return { n, length: (n - 1) * STEP_M, x, z, tx, tz, fwy, raw };
 }
 
 /** Point `lat` m right of the path at `dist` m along it (y = 0); returns the heading (rotation.y of a +x-facing model). */

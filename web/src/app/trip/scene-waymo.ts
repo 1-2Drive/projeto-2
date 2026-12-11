@@ -59,6 +59,11 @@ export interface WaymoStatus {
   lanes: number;
   /** Last lane change the models chose, with its reason (null before the first). */
   laneChange: { dir: 'left' | 'right'; why: string } | null;
+  /**
+   * Measured traffic where the ego is: flow (veh/h, all real lanes, PeMS), those lanes, the density it gives
+   * per lane (cars/km) and the cars/km per lane drawn around the ego, and the next real ramp.
+   */
+  traffic?: { vph: number; lanes: number; perKm: number; shown: number; ramp: string | null } | null;
 }
 
 /** 10 Hz histories of the ego and of every car seen, oldest first. */

@@ -84,6 +84,33 @@ def _dist_to_path(pts: np.ndarray, path: np.ndarray) -> np.ndarray:
     return d.min(axis=1)
 
 
+RAMP_JOIN_M = 12.0  # a ramp end this close to the route joins (or leaves) it
+RAMP_AWAY_M = 6.0  # ...and the rest of the ramp must lie further away
+RAMP_DEDUP_M = 80.0
+
+
+def _ramp(xy: np.ndarray, path: np.ndarray, path_s: np.ndarray, clipped: tuple) -> dict | None:
+    """An OSM motorway link (one-way, drawn in its driving direction) that joins the route (on-ramp, its last
+    point on the route) or leaves it (off-ramp, its first point), with where along the route and on which side.
+    `clipped` says whether the first/last point lie on a tile edge (a cut, not a real end)."""
+    d = np.hypot(xy[:, None, 0] - path[None, :, 0], xy[:, None, 1] - path[None, :, 1])
+    near = d.argmin(axis=1)
+    dist = d[np.arange(len(xy)), near]
+    for kind, end, other in (("on", -1, 0), ("off", 0, -1)):
+        if clipped[end] or dist[end] > RAMP_JOIN_M or dist[other] < dist[end] + RAMP_AWAY_M:
+            continue
+        k = near[end]
+        a, b = path[max(k - 2, 0)], path[min(k + 2, len(path) - 1)]
+        tangent = (b - a) / (np.hypot(*(b - a)) or 1.0)
+        step = xy[end] - xy[end - 1] if kind == "on" else xy[1] - xy[0]
+        if float(np.dot(step, tangent)) <= 0.5 * (np.hypot(*step) or 1.0):  # not driven with the route (other carriageway)
+            continue
+        far = xy[other] - path[k]
+        side = -1 if tangent[0] * far[1] - tangent[1] * far[0] > 0 else 1  # +1: on the right of the route
+        return {"s_m": round(float(path_s[k]), 1), "kind": kind, "side": side}
+    return None
+
+
 class Streets:
     def __init__(self, net: Network, names: Dict[str, dict] | None = None) -> None:
         self.net = net
@@ -138,15 +165,18 @@ class Streets:
         pts = np.asarray(road["points"]) * 1000
         sel = (cum >= lo - 60) & (cum <= hi + 60)
         if sel.sum() < 2:
-            return {"buildings": [], "roads": []}
+            return {"buildings": [], "roads": [], "ramps": []}
         seg = pts[sel]
+        seg_s = cum[sel]
         steps = np.hypot(*np.diff(seg, axis=0).T)
         dense = np.concatenate([np.linspace(a, b, max(int(d // 4), 1), endpoint=False) for a, b, d in zip(seg[:-1], seg[1:], steps)] + [seg[-1:]])
+        dense_s = np.concatenate([np.linspace(a, b, max(int(d // 4), 1), endpoint=False) for a, b, d in zip(seg_s[:-1], seg_s[1:], steps)] + [seg_s[-1:]])
         probe = [_lat_lon(self.net, x / 1000, y / 1000) for x, y in dense[:: max(1, len(dense) // 30)]]
         margin = BUILDING_RADIUS_M / 111000
         tiles = {_tile_of(la + dy, lo_ + dx) for la, lo_ in probe for dy in (-margin, margin) for dx in (-margin, margin)}
         buildings: List[dict] = []
         roads: List[dict] = []
+        ramps: List[dict] = []
         seen = set()
         for tx, ty in tiles:
             layers = self._tile(tx, ty)
@@ -168,6 +198,11 @@ class Streets:
                         if sig in seen:
                             continue
                         seen.add(sig)
+                        if layer == "transportation" and props.get("ramp") == 1 and props.get("oneway") == 1 and len(ring) >= 2:
+                            cut = tuple(not (0 < px < ext and 0 < py < ext) for px, py in (ring[0], ring[-1]))
+                            r = _ramp(xy, dense, dense_s, cut)
+                            if r and lo <= r["s_m"] < hi and all(abs(r["s_m"] - o["s_m"]) > RAMP_DEDUP_M or r["kind"] != o["kind"] for o in ramps):
+                                ramps.append(r)
                         entry: dict = {"ring": [[round(x / 1000, 5), round(y / 1000, 5)] for x, y in xy]}
                         if layer == "building":
                             h = props.get("render_height")
@@ -175,6 +210,6 @@ class Streets:
                         else:
                             entry["kind"] = props.get("class")
                         bucket.append(entry)
-        result = {"buildings": buildings, "roads": roads}
+        result = {"buildings": buildings, "roads": roads, "ramps": sorted(ramps, key=lambda r: r["s_m"])}
         self._chunks[key] = result
         return result

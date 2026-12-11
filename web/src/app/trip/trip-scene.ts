@@ -26,8 +26,8 @@ import {
   warningTriangle,
 } from './scene-props';
 import { PLAN_COLOR, PREDICTION_COLORS, Ribbon, fadingRibbons, labelSprite } from './scene-guides';
-import { CORRIDOR, Corridor, EGO_LANE, GeoBuf, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, pointAt, samplePath, strip } from './scene-road';
-import { IDM, LC_TIME, TrafficCar, TrafficEnv, TrafficSim, egoLanes, idmAccel } from './scene-traffic';
+import { CORRIDOR, Corridor, EGO_LANE, GeoBuf, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, fromRaw, pointAt, samplePath, strip, toRaw } from './scene-road';
+import { IDM, LC_TIME, MERGE_TIME, RAMP_SHIFT_M, RampFlow, TrafficCar, TrafficEnv, TrafficSim, egoLanes, idmAccel } from './scene-traffic';
 import { AGENT_RANGE_M, Decision, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
 import { TRAFFIC_COLORS } from './trip-geo';
 import { BUILDING_CHUNK_M, CarState, Incident, JAM_RATIO, SLOW_RATIO, SceneAlt, StreetPath } from './trip.model';
@@ -77,6 +77,11 @@ const LANE_MSG_S = 10;
 const EXIT_PREP_M = 800;
 /** Behind the replay by this much (m), the cars ahead of the ego keep the measured pace. */
 const CATCH_UP_M = 30;
+/** Traffic a real ramp carries at least / at most (veh/h): assumed when its sensors' difference does not show it. */
+const RAMP_FLOOR_VPH = 150;
+const RAMP_MAX_VPH = 1500;
+/** The ego leaves the lane an on-ramp joins this far before it (m). */
+const RAMP_YIELD_M = 300;
 const EXIT_TURN_M = 18;
 const EXIT_PAUSE_S = 2.5;
 /** The route ribbon ahead of the ego (m) and the length of each alternative's branch road. */
@@ -99,6 +104,8 @@ function instanced(geo: THREE.BufferGeometry, mat: THREE.Material, max: number, 
 interface Chunk {
   builder: ChunkBuilder | null;
   group: THREE.Group;
+  /** Real ramps of this stretch (street m along the path). */
+  ramps: { s: number; kind: 'on' | 'off'; side: 1 | -1 }[];
 }
 
 interface Fleet {
@@ -297,8 +304,7 @@ export class TripScene {
       edgeIds = nodes.slice(1).map((b, i) => `${nodes[i]}>${b}`);
       edgeLenM = edgeIds.map((id) => lens.get(id) ?? 0);
       // The server knows where each sensor sits on the stitched path; otherwise search for the nearest sample.
-      const total = path?.length_m || sm.length;
-      anchors = given && given.length === nodes.length ? given.map((a) => Math.min(Math.max((a / total) * sm.length, 0), sm.length)) : [];
+      anchors = given && given.length === nodes.length ? given.map((a) => fromRaw(sm, a)) : [];
       if (anchors.length) anchors[anchors.length - 1] = sm.length;
       else anchors = [0];
       for (let k = anchors.length; k < nodes.length - 1; k++) {
@@ -340,14 +346,54 @@ export class TripScene {
       return anchors[k] + (st.edge_frac ?? 0) * (anchors[k + 1] - anchors[k]);
     };
     let speedOf = new Map<string, { v: number; free: number }>();
+    let flowOf = new Map<string, { vph: number; lanes: number; net: number }>();
     let speedSrc: unknown = null;
-    /** Measured speed (street m per trip second) at `dist`, and free-flow speed there. */
-    const speedAt = (dist: number): { v: number; free: number } => {
+    const refreshEdges = () => {
       const st = this.service.state();
       if (st && speedSrc !== st.edges) {
         speedSrc = st.edges;
         speedOf = new Map(st.edges.map((e) => [e.id, { v: e.speed_kmh / 3.6, free: e.free_kmh / 3.6 }]));
+        flowOf = new Map(st.edges.filter((e) => e.flow_vph && e.lanes).map((e) => [e.id, { vph: e.flow_vph!, lanes: e.lanes!, net: e.net_vph ?? 0 }]));
       }
+    };
+    /** Measured flow of the link at `dist` (PeMS: veh/h over all its real lanes); null when not known. */
+    const flowAt = (dist: number) => {
+      refreshEdges();
+      return edgeIds.length ? (flowOf.get(edgeIds[edgeAt(dist)]) ?? null) : null;
+    };
+    /**
+     * Mean front-to-front spacing (street m) of the cars in one lane at `dist`: the lane's density is
+     * flow / (lanes x speed), measured flow over the measured speed (on the street's scale, as the speeds).
+     */
+    const headwayAt = (dist: number): number | null => {
+      const f = flowAt(dist);
+      if (!f || f.vph < 30) return null;
+      return Math.min(Math.max((f.lanes * speedAt(dist).v * 3600) / f.vph, 7), 600);
+    };
+    /**
+     * Ramps of the loaded stretches with how many cars use them (veh per trip second): the flow the link's
+     * end sensor counts minus its start sensor (joining minus leaving), shared by its ramps of that kind, never
+     * under RAMP_FLOOR_VPH (a ramp the two sensors' difference does not show still carries some traffic).
+     */
+    let rampsKey: unknown = null;
+    let rampFlows: RampFlow[] = [];
+    const rampsNow = (): RampFlow[] => {
+      refreshEdges();
+      if (rampsKey === speedSrc) return rampFlows;
+      rampsKey = speedSrc;
+      const all = [...chunks.values()].flatMap((c) => c.ramps);
+      const edgeOf = all.map((r) => edgeAt(r.s));
+      rampFlows = all.map((r, i) => {
+        const f = flowOf.get(edgeIds[edgeOf[i]]);
+        const same = all.filter((o, j) => o.kind === r.kind && edgeOf[j] === edgeOf[i]).length;
+        const vph = f ? Math.max((r.kind === 'on' ? f.net : -f.net) / same, 0) : 0;
+        return { ...r, rate: Math.min(Math.max(vph, RAMP_FLOOR_VPH), RAMP_MAX_VPH) / 3600 };
+      });
+      return rampFlows;
+    };
+    /** Measured speed (street m per trip second) at `dist`, and free-flow speed there. */
+    const speedAt = (dist: number): { v: number; free: number } => {
+      refreshEdges();
       if (!edgeIds.length) return { v: 25, free: 28 };
       const k = edgeAt(dist);
       const e = speedOf.get(edgeIds[k]);
@@ -436,14 +482,13 @@ export class TripScene {
     const findExits = (sp: StreetPath) => {
       exits = [];
       if (!P) return;
-      const k = P.length / Math.max(sp.length_m, 1);
       const c = new THREE.Vector3();
       const r = new THREE.Vector3();
       const far = new THREE.Vector3();
       let prev = '';
       for (const st of sp.streets) {
         const name = st.name || st.ref;
-        const at = st.from_m * k;
+        const at = fromRaw(P, st.from_m);
         if (prev && name && name !== prev && at > 120 && at < P.length - 50) {
           pointAt(P, at - 60, 0, c);
           pointAt(P, at - 60, 10, r);
@@ -459,10 +504,11 @@ export class TripScene {
     };
     let streetName = '';
     const emitStreet = (s: number) => {
-      if (!path?.streets.length) return;
+      if (!path?.streets.length || !P) return;
+      const raw = toRaw(P, s);
       let name = '';
       for (const st of path.streets) {
-        if (st.from_m > s) break;
+        if (st.from_m > raw) break;
         name = st.name || st.ref || name;
       }
       if (name && name !== streetName) {
@@ -501,7 +547,8 @@ export class TripScene {
           clearIncidents();
           clearAlts();
           if (continuous) {
-            for (const [k, c] of [...chunks.entries()]) if (!c.builder || (k + 1) * BUILDING_CHUNK_M > forkOld) dropChunk(k);
+            const forkRaw = P ? toRaw(P, forkOld) : forkOld;
+            for (const [k, c] of [...chunks.entries()]) if (!c.builder || (k + 1) * BUILDING_CHUNK_M > forkRaw) dropChunk(k);
           } else {
             for (const k of [...chunks.keys()]) dropChunk(k);
           }
@@ -575,8 +622,8 @@ export class TripScene {
     };
 
     const loadChunk = (c: number) => {
-      if (chunks.has(c) || !P || !corridor || c < 0 || c * BUILDING_CHUNK_M > P.length) return;
-      const chunk: Chunk = { builder: null, group: new THREE.Group() };
+      if (chunks.has(c) || !P || !corridor || c < 0 || c * BUILDING_CHUNK_M > P.raw[P.n - 1]) return;
+      const chunk: Chunk = { builder: null, group: new THREE.Group(), ramps: [] };
       chunks.set(c, chunk);
       street.add(chunk.group);
       const token = loadToken;
@@ -587,6 +634,8 @@ export class TripScene {
         .then((data) => {
           if (disposed || token !== loadToken || chunks.get(c) !== chunk) return;
           chunk.builder = new ChunkBuilder(data, cor, sp, c, BUILDING_CHUNK_M, chunkMats);
+          chunk.ramps = (data.ramps ?? []).map((r) => ({ s: fromRaw(sp, r.s_m), kind: r.kind, side: r.side }));
+          rampsKey = null;
         })
         .catch(() => undefined); // keep the (empty) chunk so a failed look-up is not retried every frame
     };
@@ -658,6 +707,14 @@ export class TripScene {
     /** Lateral offset of a car (m right of the path), easing across a lane change, and its yaw offset. */
     const laneOf = (c: TrafficCar): { lat: number; yawOff: number } => {
       const ln = LANES[c.lane];
+      // Joining from an on-ramp / leaving by an off-ramp: it comes in from (or drifts out to) the ramp's side.
+      if (c.merge < 1 || c.leave > 0) {
+        const k = c.merge < 1 ? 1 - c.merge : c.leave;
+        const dk = c.merge < 1 ? -1 / MERGE_TIME : 1 / MERGE_TIME;
+        const shift = c.rampSide * RAMP_SHIFT_M;
+        const latRate = shift * 6 * k * (1 - k) * dk;
+        return { lat: ln.off + shift * smooth(k), yawOff: Math.max(Math.min(Math.atan(latRate / Math.max(c.v, 2)), 0.25), -0.25) };
+      }
       if (c.change >= 1) return { lat: ln.off, yawOff: 0 };
       const from = LANES[c.from].off;
       const latRate = ((ln.off - from) * 6 * c.change * (1 - c.change)) / LC_TIME;
@@ -960,6 +1017,22 @@ export class TripScene {
       return out;
     };
     const laneNumber = () => OUR_LANES.length - OUR_LANES.indexOf(egoLane);
+    /** Measured flow where the ego is, its density per lane and the next ramp (for the HUD). */
+    const trafficNow = (): WaymoStatus['traffic'] => {
+      const f = flowAt(egoS);
+      if (!f) return null;
+      const h = headwayAt(egoS);
+      const next = rampFlows.find((r) => r.s > egoS && r.s - egoS < 1000);
+      const span = Math.max(env.hi - env.lo, 1);
+      const sameDir = sim.cars.filter((c) => LANES[c.lane].dir > 0 && c.s >= env.lo && c.s <= env.hi).length;
+      return {
+        vph: Math.round(f.vph / 10) * 10,
+        lanes: f.lanes,
+        perKm: h ? Math.round(1000 / h) : 0,
+        shown: Math.round((sameDir * 1000) / span / OUR_LANES.length),
+        ramp: next ? `${next.kind === 'on' ? 'on-ramp' : 'off-ramp'} in ${Math.round((next.s - egoS) / 10) * 10} m` : null,
+      };
+    };
     const status = (d: Decision, roadV: number): WaymoStatus => {
       const v = planSpeed(plan, 0) ?? egoV;
       return {
@@ -973,6 +1046,7 @@ export class TripScene {
         lane: laneNumber(),
         lanes: OUR_LANES.length,
         laneChange,
+        traffic: trafficNow(),
       };
     };
     const decide = (now: number, hold: number, roadV: number, side: number[], behind: number) => {
@@ -1052,6 +1126,22 @@ export class TripScene {
       signalLane = null;
       startChange(next, `route: ${r.exit.name} in ${Math.max(Math.round((r.exit.s - egoS) / 10) * 10, 0)} m, leaves from the ${r.exit.side} lane`);
     };
+    /** The on-ramp ahead joining the ego's carriageway within RAMP_YIELD_M, and the lane its traffic joins. */
+    const rampAhead = (): { r: RampFlow; lane: number } | null => {
+      const r = rampFlows.find((o) => o.kind === 'on' && o.s - egoS > 30 && o.s - egoS < RAMP_YIELD_M);
+      return r ? { r, lane: sim.edgeLane(r.side) } : null;
+    };
+    /** Moving over, when safe, from the lane an on-ramp's traffic is about to join (as drivers are taught to). */
+    const yieldToRamp = () => {
+      const a = rampAhead();
+      if (!a || egoLane !== a.lane || egoChange < 1 || egoV < 3 || tripT - lastChangeT < LANE_PAUSE_S) return;
+      const r = routeLane();
+      if (r && r.target === egoLane) return; // its own exit is on that side: it stays
+      const i = OUR_LANES.indexOf(egoLane);
+      const next = OUR_LANES[i + (a.r.side > 0 ? 1 : -1)];
+      if (next === undefined || !laneSafe(next).ok) return;
+      startChange(next, `on-ramp in ${Math.round((a.r.s - egoS) / 10) * 10} m: ~${Math.round(a.r.rate * 3600 / 10) * 10} veh/h joining (PeMS flow), making room`);
+    };
     const chooseLane = (d: Decision, side: number[], behind: number) => {
       if (egoChange < 1 || tripT - lastChangeT < LANE_PAUSE_S) return;
       // Behind the replay (stuck in a slow lane): a smaller edge is enough to pass.
@@ -1069,6 +1159,8 @@ export class TripScene {
         const sc = alt.mean_v;
         const gain = sc - cur;
         debug.lanePlans = [Math.round(cur * 10) / 10, ...d.alternatives!.map((a) => Math.round(a.mean_v * 10) / 10)];
+        // Not into the lane an on-ramp just ahead is feeding.
+        if (l === rampAhead()?.lane) return;
         // Near an interchange only moves towards its side are worth it.
         if (r && Math.abs(OUR_LANES.indexOf(l) - OUR_LANES.indexOf(r.target)) > Math.abs(OUR_LANES.indexOf(egoLane) - OUR_LANES.indexOf(r.target))) return;
         // Faster by LANE_GAIN to move left; back to the right when that lane flows (almost) as fast.
@@ -1120,6 +1212,8 @@ export class TripScene {
         return dir > 0 ? Math.max(sp.v, 1.2) : Math.max(sp.free * 0.9, 8);
       },
       hazards,
+      headway: headwayAt,
+      ramps: [],
     };
     const p = new THREE.Vector3();
     const ahead = new THREE.Vector3();
@@ -1206,12 +1300,15 @@ export class TripScene {
           decide(now, hold, road.v, sideLanes(), replayS - egoS);
         }
         steerToRoute();
+        yieldToRamp();
         placeIncidents();
         emitStreet(s);
-        const c = Math.floor(s / BUILDING_CHUNK_M);
+        // Building chunks are cut along the server's street, whose distances differ from the path's at rounded corners.
+        const sRaw = toRaw(P, s);
+        const c = Math.floor(sRaw / BUILDING_CHUNK_M);
         loadChunk(c);
         loadChunk(c + 1);
-        if (s - c * BUILDING_CHUNK_M > BUILDING_CHUNK_M * 0.5) loadChunk(c + 2);
+        if (sRaw - c * BUILDING_CHUNK_M > BUILDING_CHUNK_M * 0.5) loadChunk(c + 2);
         for (const k of [...chunks.keys()]) if (k < c - 1) dropChunk(k);
         buildChunks();
 
@@ -1220,6 +1317,7 @@ export class TripScene {
         env.lo = Math.max(s - WINDOW_BACK_M, 0);
         env.hi = Math.min(s + WINDOW_AHEAD_M, P.length);
         env.hazards = hazards;
+        env.ramps = rampsNow();
         const n = Math.ceil(tripDt / MAX_SIM_DT);
         for (let i = 0; i < n; i++) sim.step(tripDt / n, env);
         const flash = Math.floor(now / 400) % 2 === 0;

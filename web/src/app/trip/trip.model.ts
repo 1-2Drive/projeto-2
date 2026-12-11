@@ -78,6 +78,11 @@ export interface EdgeTraffic {
   predicted_kmh: number;
   free_kmh: number;
   status: TrafficStatus;
+  /** Typical flow (veh/h, all lanes) of the link's sensors at this weekday and time (PeMS D7), and its lanes. */
+  flow_vph?: number;
+  lanes?: number;
+  /** Flow at the link's end minus at its start: traffic joining (+) or leaving (-) by its ramps (veh/h). */
+  net_vph?: number;
 }
 
 export interface Incident {
@@ -167,6 +172,8 @@ export interface TripState {
   insight?: TripInsight | null;
   replan?: Replan | null;
   replay?: { start: string; reason: string } | null;
+  /** Where the traffic flow (car count) comes from. */
+  flow_source?: string | null;
 }
 
 export interface TrafficMetrics {
@@ -210,6 +217,19 @@ export interface Building {
 export interface SideRoad {
   kind: string;
   ring: KmPoint[];
+}
+
+/** A real (OSM) motorway ramp joining ('on') or leaving ('off') the route, `side` +1 on its right. */
+export interface Ramp {
+  s_m: number;
+  kind: 'on' | 'off';
+  side: 1 | -1;
+}
+
+export interface BuildingChunk {
+  buildings: Building[];
+  roads: SideRoad[];
+  ramps?: Ramp[];
 }
 
 export const BUILDING_CHUNK_M = 1500;

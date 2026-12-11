@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import { mulberry32 } from '../scene/look/random';
-import { Corridor, GeoBuf, Path, STEP_M, Y } from './scene-road';
+import { Corridor, GeoBuf, Path, STEP_M, Y, fromRaw } from './scene-road';
 import { Building, SideRoad } from './trip.model';
 
 // One chunk of real surroundings (OpenStreetMap through the backend): building footprints extruded to their
@@ -398,8 +398,8 @@ export class ChunkBuilder {
 
   private placeTrees(): void {
     const P = this.path;
-    const i0 = Math.max(0, Math.floor((this.chunk * this.chunkM) / STEP_M));
-    const i1 = Math.min(P.n - 1, Math.floor(((this.chunk + 1) * this.chunkM) / STEP_M));
+    const i0 = Math.max(0, Math.floor(fromRaw(P, this.chunk * this.chunkM) / STEP_M));
+    const i1 = Math.min(P.n - 1, Math.floor(fromRaw(P, (this.chunk + 1) * this.chunkM) / STEP_M));
     const out: TreeSpot[] = [];
     for (let i = i0; i < i1; i += 3) {
       for (const side of [1, -1]) {

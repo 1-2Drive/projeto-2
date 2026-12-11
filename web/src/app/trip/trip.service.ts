@@ -3,8 +3,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 
 import { serverUrl } from '../sandbox/sandbox.service';
 import {
-  Building,
-  SideRoad,
+  BuildingChunk,
   StreetPath,
   RoadNetwork,
   RerouteOffer,
@@ -183,8 +182,8 @@ export class TripService {
   }
 
   /** Building footprints along one ~1.5 km stretch of that route. */
-  buildings(nodes: string[], chunk: number): Promise<{ buildings: Building[]; roads: SideRoad[] }> {
-    return this.request<{ buildings: Building[]; roads: SideRoad[] }>('POST', '/route/buildings', { nodes, chunk });
+  buildings(nodes: string[], chunk: number): Promise<BuildingChunk> {
+    return this.request<BuildingChunk>('POST', '/route/buildings', { nodes, chunk });
   }
 
   /** Decision of the Waymo-trained models (closed-loop speed plan over their trajectory predictions), as in City. */

@@ -4,7 +4,9 @@
  * path and time is trip time (the replay's seconds), so the scene can run it at any replay speed.
  *
  * Same-direction lanes take the speed the real sensor measures on the road segment as their desired
- * speed, so a jam shows up as a dense, crawling queue and free flow as sparse, fast traffic.
+ * speed, and the spacing the measured flow gives (density = flow / speed, per lane), so a jam shows up as a
+ * dense, crawling queue and free flow as sparse, fast traffic. Cars join at the real on-ramps and leave at the
+ * off-ramps at the rate the flow difference between the sensors says.
  */
 
 export interface Lane {
@@ -35,7 +37,28 @@ export interface TrafficCar {
   hazard: boolean;
   /** Trip time until the next lane-change decision. */
   think: number;
+  /** Joining from a ramp: progress 0..1 (1 = in its lane) and the side (+1 right) it comes from. */
+  merge: number;
+  /** Leaving by an off-ramp: progress 0..1 (0 = not leaving); it is removed at 1. */
+  leave: number;
+  rampSide: number;
 }
+
+/** A ramp along the path: where (m), whether cars join or leave there, on which side (+1 right), and how many (veh per trip second). */
+export interface RampFlow {
+  s: number;
+  kind: 'on' | 'off';
+  side: 1 | -1;
+  rate: number;
+}
+
+/** Sideways distance (m) a car covers between the ramp and its lane, and how long joining / leaving takes (trip s). */
+export const RAMP_SHIFT_M = 4.5;
+export const MERGE_TIME = 4;
+const LEAVE_TIME = 3;
+/** Same-direction cars this far before an on-ramp move away from its lane when they can (m). */
+const MERGE_COURTESY_M = 250;
+const MERGE_COURTESY = 0.5;
 
 export interface IdmParams {
   /** Comfortable acceleration and deceleration (m/s²). */
@@ -82,6 +105,9 @@ export interface TrafficEnv {
   desired: (s: number, dir: 1 | -1) => number;
   /** Stretches (m along the path) where same-direction drivers put their hazard lights on. */
   hazards: [number, number][];
+  /** Mean front-to-front spacing (m) of same-direction cars in a lane at `s`, from the measured flow; null: unknown. */
+  headway?: (s: number) => number | null;
+  ramps?: RampFlow[];
 }
 
 /** IDM acceleration of a car at speed `v` wanting `v0`, `gap` metres (bumper to bumper) behind a leader closing at `dv` (v - v_leader). */
@@ -163,7 +189,7 @@ export class TrafficSim {
     let lead: TrafficCar | null = null;
     let follow: TrafficCar | null = null;
     for (const c of this.cars) {
-      if (c.lane !== lane && !(c.change < 1 && c.from === lane)) continue;
+      if (c.leave > 0.4 || (c.lane !== lane && !(c.change < 1 && c.from === lane))) continue;
       const d = (c.s - s) * dir;
       if (d >= 0 && (!lead || (lead.s - s) * dir > d)) lead = c;
       if (d < 0 && (!follow || (follow.s - s) * dir < d)) follow = c;
@@ -180,13 +206,16 @@ export class TrafficSim {
         c.v = Math.max(c.v + c.acc * dt, 0);
         c.s += this.lanes[c.lane].dir * c.v * dt;
         if (c.change < 1) c.change = Math.min(c.change + dt / LC_TIME, 1);
+        if (c.merge < 1) c.merge = Math.min(c.merge + dt / MERGE_TIME, 1);
+        if (c.leave > 0) c.leave = Math.min(c.leave + dt / LEAVE_TIME, 1);
         c.think -= dt;
       }
       this.separate(env.ego);
       this.laneChanges(env);
+      this.ramps(dt, env);
       for (const c of this.cars) c.hazard = this.lanes[c.lane].dir === 1 && env.hazards.some(([a, b]) => c.s >= a && c.s <= b);
     }
-    this.cars.splice(0, this.cars.length, ...this.cars.filter((c) => c.s >= env.lo - 30 && c.s <= env.hi + 30));
+    this.cars.splice(0, this.cars.length, ...this.cars.filter((c) => c.leave < 1 && c.s >= env.lo - 30 && c.s <= env.hi + 30));
     this.spawn(env);
   }
 
@@ -194,6 +223,7 @@ export class TrafficSim {
   private slots(ego: Ego | null): Slot[][] {
     const out: Slot[][] = this.lanes.map(() => []);
     for (const c of this.cars) {
+      if (c.leave > 0.4) continue; // already on the off-ramp
       const add = (l: number) => out[l].push({ car: c, p: c.s * this.lanes[l].dir, v: c.v, len: c.len });
       add(c.lane);
       if (c.change < 1 && c.from !== c.lane) add(c.from);
@@ -303,6 +333,8 @@ export class TrafficSim {
       const egoGap = ego && egoLanes(ego).includes(c.lane) ? (c.s - ego.s) * dir - (c.len + ego.len) / 2 : Infinity;
       const yieldEgo = ego !== null && (ego.catchUp || !slowDriver(c)) && egoGap > 0 && egoGap < 8 + ego.v * IDM.T * 1.5 && ego.v > c.v * 0.9;
       if (yieldEgo) c.think = 0.4;
+      // Just before an on-ramp, cars in the lane it joins move over to let the joining traffic in.
+      const merging = dir === 1 && c.merge >= 1 && (env.ramps ?? []).some((r) => r.kind === 'on' && r.s - c.s > 0 && r.s - c.s < MERGE_COURTESY_M && c.lane === this.edgeLane(r.side));
       let best = -1;
       let bestGain = LC_THRESHOLD;
       for (const side of [-1, 1]) {
@@ -335,7 +367,7 @@ export class TrafficSim {
         }
         // The right-hand lanes are the higher `off` ones in the ego's direction.
         const toRight = this.lanes[target].off * dir > this.lanes[c.lane].off * dir;
-        const gain = aNew - aHere - POLITENESS * followerLoss + (toRight ? KEEP_RIGHT : -KEEP_RIGHT) + (yieldEgo ? 1 : 0);
+        const gain = aNew - aHere - POLITENESS * followerLoss + (toRight ? KEEP_RIGHT : -KEEP_RIGHT) + (yieldEgo ? 1 : 0) + (merging ? MERGE_COURTESY : 0);
         if (gain > bestGain) {
           bestGain = gain;
           best = target;
@@ -372,7 +404,7 @@ export class TrafficSim {
       while (this.cars.length < this.max && guard++ < 400) {
         const car = this.make(li, 0, 0);
         const v = Math.min(env.desired(at, dir) * car.vf, dir === 1 ? Infinity : lastV + 3);
-        const gap = equilibriumSpacing(v, 0, this.sparsity(v), IDM) + (car.len + lastLen) / 2;
+        const gap = this.spacing(v, car.len, lastLen, dir === 1 ? env.headway?.(at) : null);
         const s = top || cars.length ? at + gap : at + gap * this.rand();
         if (s > env.hi) break;
         at = s;
@@ -394,7 +426,7 @@ export class TrafficSim {
       while (this.cars.length < this.max && guard++ < 400) {
         const car = this.make(li, 0, 0);
         const v = dir === 1 ? Math.min(env.desired(at, dir) * car.vf, lastV + 3) : env.desired(at, dir) * car.vf;
-        const gap = equilibriumSpacing(v, 0, this.sparsity(v), IDM) + (car.len + lastLen) / 2;
+        const gap = this.spacing(v, car.len, lastLen, dir === 1 ? env.headway?.(at) : null);
         const s = at - gap;
         if (s < env.lo) break;
         at = s;
@@ -406,6 +438,72 @@ export class TrafficSim {
         this.cars.push(car);
       }
     });
+  }
+
+  /**
+   * Front-to-front distance to the next car spawned: the measured flow's mean spacing (randomised ±40 %) when
+   * known, never closer than a queue at that speed; otherwise a stretch of the equilibrium spacing.
+   */
+  private spacing(v: number, len: number, lastLen: number, headway: number | null | undefined): number {
+    const tight = equilibriumSpacing(v, 0, 1, IDM) + (len + lastLen) / 2;
+    if (headway && Number.isFinite(headway)) return Math.max(headway * (0.6 + this.rand() * 0.8), tight);
+    return equilibriumSpacing(v, 0, this.sparsity(v), IDM) + (len + lastLen) / 2;
+  }
+
+  /** Same-direction lane on one side of the carriageway (+1 the rightmost). */
+  edgeLane(side: number): number {
+    let best = -1;
+    this.lanes.forEach((l, i) => {
+      if (l.dir === 1 && (best < 0 || (l.off - this.lanes[best].off) * side > 0)) best = i;
+    });
+    return best;
+  }
+
+  private rampDue = new Map<number, number>();
+
+  /** Cars join at on-ramps (when their lane has room) and leave at off-ramps, at the measured rates. */
+  private ramps(dt: number, env: TrafficEnv): void {
+    const ego = env.ego;
+    for (const r of env.ramps ?? []) {
+      if (r.s < env.lo || r.s > env.hi) continue;
+      const lane = this.edgeLane(r.side);
+      if (lane < 0) continue;
+      if (r.kind === 'off') {
+        // Cars of that lane passing the ramp leave with the share its rate is of the lane's flow.
+        for (const c of this.cars) {
+          if (c.lane !== lane || c.change < 1 || c.merge < 1 || c.leave > 0) continue;
+          if (c.s >= r.s && c.s - c.v * dt < r.s && this.rand() < Math.min(r.rate * this.headwayAt(env, r.s, c.v), 0.6)) {
+            c.leave = 1e-3;
+            c.rampSide = r.side;
+          }
+        }
+        continue;
+      }
+      const due = Math.min((this.rampDue.get(r.s) ?? this.rand()) + r.rate * dt, 2);
+      this.rampDue.set(r.s, due);
+      if (due < 1 || this.cars.length >= this.max) continue;
+      // Joins where the ramp meets the lane, just past the nose, when the gap there takes it.
+      const s = r.s + 20;
+      const v = env.desired(s, 1) * 0.75;
+      const car = this.make(lane, s, v);
+      if (car.kind === 2) car.kind = 1;
+      const near = this.neighbours(lane, s);
+      const room = (o: { s: number; v: number; len: number } | null, ahead: boolean) =>
+        !o || (ahead ? o.s - s : s - o.s) - (o.len + car.len) / 2 > IDM.s0 + (ahead ? 0 : o.v * IDM.T * 0.6);
+      const egoRoom = !ego || !egoLanes(ego).includes(lane) || Math.abs(s - ego.s) > (car.len + ego.len) / 2 + IDM.s0 + ego.v * IDM.T * 0.8;
+      if (!room(near.lead, true) || !room(near.follow, false) || !egoRoom) continue;
+      if (near.lead) car.v = Math.min(car.v, near.lead.v + 1);
+      car.merge = 0;
+      car.rampSide = r.side;
+      this.cars.push(car);
+      this.rampDue.set(r.s, due - 1);
+    }
+  }
+
+  /** Spacing (m) of the lane's flow at `s` divided by speed: the lane's flow is v / headway (veh per trip s). */
+  private headwayAt(env: TrafficEnv, s: number, v: number): number {
+    const h = env.headway?.(s);
+    return h && v > 0.5 ? h / v : 2;
   }
 
   /** Headway stretch: queues are tight, free-flowing traffic leaves longer and more varied gaps. */
@@ -435,6 +533,9 @@ export class TrafficSim {
       vf: kind === 2 ? 0.9 : rightmost && this.rand() < SLOW_SHARE * 2 ? 0.86 + this.rand() * 0.04 : 1.02 + this.rand() * 0.14,
       hazard: false,
       think: this.rand() * 2,
+      merge: 1,
+      leave: 0,
+      rampSide: 1,
     };
   }
 }

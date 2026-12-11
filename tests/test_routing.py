@@ -49,6 +49,8 @@ def test_trip_endpoints_end_to_end(traffic):
         if s["arrived"]:
             break
     assert s["arrived"] and s["summary"]["minutes"] > 5
+    assert s["flow_source"] and all(e["flow_vph"] >= 0 and e["lanes"] >= 1 for e in s["edges"])
+    assert sum(e["flow_vph"] > 0 for e in s["edges"]) > len(s["edges"]) / 2
 
 
 def test_replan_on_new_sample_and_offer_expires_without_stopping_the_car(traffic):
@@ -103,3 +105,18 @@ def test_routes_and_3d_road_never_turn_back(traffic):
             assert reversals(road["points"]) == 0
             assert len(road["anchors_m"]) == len(nodes)
             assert all(x <= y for x, y in zip(road["anchors_m"], road["anchors_m"][1:]))
+
+
+def test_ramp_detects_on_and_off_ramps_driven_with_the_route():
+    import numpy as np
+
+    from src.routing.streets import _ramp
+
+    path = np.stack([np.arange(0, 1000, 5.0), np.zeros(200)], axis=1)  # eastbound route along y = 0
+    s = path[:, 0].copy()
+    on = np.array([[400.0, -60], [450, -30], [500, -3]])  # joins from y < 0 (the right of an eastbound road)
+    assert _ramp(on, path, s, (False, False)) == {"s_m": 500.0, "kind": "on", "side": 1}
+    off = np.array([[600.0, 3], [650, 30], [700, 60]])  # leaves to the left
+    assert _ramp(off, path, s, (False, False)) == {"s_m": 600.0, "kind": "off", "side": -1}
+    assert _ramp(on[::-1], path, s, (False, False)) is None  # drawn against the route: the other carriageway
+    assert _ramp(on, path, s, (False, True)) is None  # its end is a tile cut, not where it joins

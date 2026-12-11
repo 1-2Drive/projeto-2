@@ -126,6 +126,11 @@
             <div class="waymo lane" title="Every 1.2 s the models also plan along the lanes beside the car; it moves over when that plan is clearly faster and the gaps there are safe, and keeps right otherwise.">
               Lane {{ w.lane }}/{{ w.lanes }}@if (w.laneChange; as lc) { · moved {{ lc.dir }}: {{ lc.why }}}
             </div>
+            @if (w.traffic; as t) {
+              <div class="waymo flow" title="Cars on the road come from the measured flow of these sensors (PeMS District 7, typical flow for this weekday and time, 2019): cars per km per lane = flow / (lanes x measured speed). Cars join at the real (OpenStreetMap) on-ramps and leave at the off-ramps at the rate the sensors' flow difference gives.">
+                Flow {{ t.vph | number: '1.0-0' }} veh/h · {{ t.lanes }} lanes · {{ t.perKm }} cars/km/lane (shown {{ t.shown }})@if (t.ramp) { · {{ t.ramp }}}
+              </div>
+            }
           } @else {
             <div class="waymo off">Waymo models · waiting for the decision server</div>
           }
