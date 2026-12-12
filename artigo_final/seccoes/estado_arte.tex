@@ -1,62 +1,50 @@
-% ~5,5 páginas — é a secção principal do artigo.
+% Cerca de 2,5 páginas. Equilíbrio entre as duas UC: 2.1 e 2.2 tratam da
+% previsão (AAUTIA); 2.3 e 2.4 do planeamento e da decisão (PLNTDIA).
 \section{Estado da arte}
 \label{sec:estado-arte}
+
+Esta secção revê o estado da arte nas duas vertentes do trabalho: a previsão
+de movimento com aprendizagem automática
+(\cref{sec:dados-metricas,sec:previsao}) e o planeamento e a tomada de
+decisão que usam essa previsão (\cref{sec:planeamento,sec:integracao}). A
+\cref{sec:sintese} resume as lacunas que este trabalho procura preencher.
 
 % ---------------------------------------------------------------
 \subsection{Dados e métricas de previsão}
 \label{sec:dados-metricas}
 
-A investigação em previsão de movimento apoia-se em conjuntos de dados
-públicos. O WOMD~\cite{ettinger2021large} tem mais de 100\,000 cenas de
-\un{20}{s}, num total de 574 horas a \un{10}{Hz}, com as trajetórias de
-veículos, peões e ciclistas, o mapa da zona e o estado dos semáforos. Este
-último é pouco fiável: nas interseções com semáforos, 71,7\,\% dos estados estão
-em falta ou são desconhecidos e, com os estados registados, em 15,7\,\% das cenas
-há um veículo que passa no vermelho; os autores publicam uma versão
-corrigida~\cite{yan2026improving}, mas este trabalho usa a original. A tarefa oficial fornece
-\un{1}{s} de histórico e pede a previsão dos \un{8}{s} seguintes. O
-Argoverse~\cite{chang2019argoverse} tem 324\,557 sequências de \un{5}{s},
-com \un{2}{s} observados e \un{3}{s} a prever, e distingue-se por
-publicar, ao lado dos modelos neuronais, referências não neuronais:
-velocidade constante e regressão por vizinhos mais próximos.
-
-As métricas habituais medem distâncias entre a trajetória prevista e a
-real~\cite{chang2019argoverse,ettinger2021large}. O erro médio de
-deslocamento (ADE) é a média dessa distância ao longo do horizonte; o
-erro final (FDE) é a distância no último instante. Quando o modelo propõe
-$K$ trajetórias, considera-se a melhor delas (minADE, minFDE). Neste trabalho
-prevê-se uma única trajetória por veículo, pelo que a métrica é o FDE.
+O WOMD~\cite{ettinger2021large} reúne mais de 100\,000 cenas de \un{20}{s}
+(574 horas a \un{10}{Hz}, em seis cidades dos EUA), com as trajetórias de
+veículos, peões e ciclistas, o mapa e o estado dos semáforos, distribuídas em
+janelas de \un{9,1}{s}: \un{1}{s} de histórico, o instante atual e \un{8}{s} a
+prever. O estado dos semáforos é pouco fiável: 71,7\,\% dos estados nas
+interseções com semáforos estão em falta ou são
+desconhecidos~\cite{yan2026improving}; este trabalho usa os dados originais.
+O Argoverse~\cite{chang2019argoverse} (\un{2}{s} observados, \un{3}{s} a
+prever) publica, ao lado dos modelos neuronais, referências não neuronais. O
+erro médio de deslocamento (ADE) é a distância média entre a trajetória
+prevista e a real ao longo do horizonte, e o erro final (FDE) é a distância no
+último instante; com $K$ trajetórias propostas, conta a melhor (minADE,
+minFDE)~\cite{chang2019argoverse,ettinger2021large}. Neste trabalho prevê-se
+uma trajetória por veículo e usa-se o FDE.
 
 % ---------------------------------------------------------------
 \subsection{Previsão de movimento}
 \label{sec:previsao}
 
-A classificação mais citada separa os modelos em três níveis: os físicos,
-que só usam a dinâmica do veículo; os baseados em manobras, que primeiro
-reconhecem a intenção do condutor; e os que consideram a interação entre
-veículos~\cite{lefevre2014survey}. Uma revisão mais recente organiza os
-métodos pela técnica: modelos físicos, aprendizagem automática clássica,
-aprendizagem profunda e aprendizagem por
-reforço~\cite{huang2022survey}; uma revisão de 2026 propõe uma nova
-taxonomia~\cite{madjid2026trajectory}. Este trabalho explora a segunda destas famílias, a
+Os modelos de previsão dividem-se em físicos, baseados em manobras e
+conscientes da interação~\cite{lefevre2014survey} ou, pela técnica, em
+físicos, de aprendizagem automática clássica, de aprendizagem profunda e de
+aprendizagem por reforço~\cite{huang2022survey}. Este trabalho usa a
 aprendizagem automática clássica.
 
 \paragraph{Modelos físicos.}
-Assumem que o veículo mantém a velocidade, a aceleração ou a taxa de
-viragem atuais. São os modelos usados no seguimento de
-veículos com filtros de Kalman, contexto em que foram
-comparados~\cite{schubert2008comparison}. Não precisam de treino,
-mas só são fiáveis a muito curto prazo, abaixo de um
-segundo~\cite{lefevre2014survey}: ignoram a estrada, os semáforos e os
-outros veículos.
-
-Ainda assim, são referências difíceis de superar e, por isso, qualquer
-modelo aprendido deve ser comparado com elas. Na previsão de peões, a
-velocidade constante superou modelos neuronais do estado da arte nos
-conjuntos de dados habituais~\cite{scholler2020constant}. Para veículos,
-a \cref{tab:baselines} reúne valores publicados. A diferença em relação aos
-modelos aprendidos cresce com o horizonte, e no WOMD o erro da velocidade
-constante ultrapassa \un{5}{m} logo aos \un{3}{s}.
+Assumem velocidade, aceleração ou taxa de viragem constantes e só são fiáveis
+abaixo de um segundo~\cite{lefevre2014survey}, mas são referências difíceis de
+superar: na previsão de peões, a velocidade constante superou modelos
+neuronais do estado da arte~\cite{scholler2020constant}. A
+\cref{tab:baselines} reúne valores publicados para veículos; no WOMD, o erro
+da velocidade constante passa os \un{5}{m} logo aos \un{3}{s}.
 
 \begin{table}[t]
 \centering
@@ -81,210 +69,131 @@ WOMD & \un{8}{s} & minADE & 11,0 & 1,34 (LSTM, $K{=}6$)
 \end{table}
 
 \paragraph{Aprendizagem automática clássica.}
-Antes das redes profundas, a previsão fazia-se com classificadores e
-regressores sobre variáveis construídas manualmente. Em autoestrada, um \emph{random forest}
-estima a probabilidade de cada manobra e uma regressão por misturas
-gaussianas converte-a numa distribuição de
-trajetórias~\cite{schlechtriemen2015when}. O estudo mais sistemático
-nesta linha, com mais de 30\,000~km de dados de autoestrada, concluiu que
-o \emph{random forest} classifica as manobras melhor do que um perceptrão
-multicamada e do que um classificador bayesiano ingénuo, e obteve um erro
-lateral mediano inferior a \un{0,21}{m} a
-\un{5}{s}~\cite{wirthmuller2021teaching}. O Argoverse dá o contraponto:
-a regressão por vizinhos mais próximos, aplicada diretamente às
-trajetórias passadas, fica ao nível da velocidade constante
-(\un{7,88}{m} contra \un{7,89}{m} a
-\un{3}{s})~\cite{chang2019argoverse}. O modelo, por si só, não chega: o que conta são
-as variáveis que recebe.
-
-Os \emph{random forests}~\cite{breiman2001random} e o \emph{gradient
-boosting}~\cite{friedman2001greedy} são hoje os modelos de referência
-para dados tabulares. Os trabalhos referidos concentram-se, porém, em classificar
-manobras em contextos específicos, sobretudo a mudança de faixa em
-autoestrada. Na pesquisa bibliográfica realizada para este artigo, não se encontrou nenhum
-trabalho que aplique modelos clássicos à regressão de trajetórias no WOMD, em meio
-urbano.
+Em autoestrada, um \emph{random forest} estima a probabilidade de cada
+manobra, convertida depois numa distribuição de
+trajetórias~\cite{schlechtriemen2015when}; com mais de 30\,000~km de dados, o
+\emph{random forest} classificou as manobras melhor do que um perceptrão
+multicamada, com um erro lateral mediano inferior a \un{0,21}{m} a
+\un{5}{s}~\cite{wirthmuller2021teaching}. Mais recentemente, o
+\emph{gradient boosting}~\cite{friedman2001greedy} (LightGBM) superou uma rede
+LSTM na intenção de mudança de faixa, com teste em locais não vistos, embora,
+em rampas, o F1 macro desça de 0,90 para 0,78 entre 1 e
+\un{3}{s}~\cite{shi2026multiscenario}. Em contrapartida, a regressão por
+vizinhos mais próximos sobre as trajetórias passadas fica ao nível da
+velocidade constante~\cite{chang2019argoverse}: o que conta são as variáveis.
+Estes trabalhos classificam manobras em autoestrada; não se encontrou nenhum
+que aplique \emph{random forests}~\cite{breiman2001random} ou \emph{gradient
+boosting} à regressão de trajetórias no WOMD, em meio urbano.
 
 \paragraph{Aprendizagem profunda.}
-Os melhores resultados atuais vêm de redes neuronais que recebem as
-trajetórias e o mapa quase em bruto. A VectorNet representa faixas e
-agentes como vetores ligados num grafo~\cite{gao2020vectornet}; o Motion
-Transformer, que liderou a tabela do WOMD, atinge um minFDE de
-\un{1,22}{m} com seis trajetórias propostas, em média sobre os horizontes
-de 3, 5 e \un{8}{s}~\cite{shi2022motion}; o seu sucessor, o MTR++, prevê vários
-agentes em simultâneo~\cite{shi2024mtr}, e outros modelos tratam as trajetórias como sequências de símbolos
-discretos, à maneira dos modelos de linguagem~\cite{seff2023motionlm}. Estes números não são diretamente comparáveis
-com os de uma previsão única. Em contrapartida, estes modelos exigem grandes volumes
-de dados e treino em GPU, e cada previsão é difícil de explicar.
+Os melhores resultados no WOMD vêm de redes neuronais que recebem as
+trajetórias e o mapa quase em bruto, como o Motion Transformer, que liderou a
+tabela do WOMD~\cite{shi2022motion}. Exigem grandes volumes de dados e treino
+em GPU, e cada previsão é difícil de explicar. No entanto, \emph{deep learning}
+não é usado neste trabalho.
 
-A \cref{tab:familias} resume as três famílias.
-
-\begin{table}[t]
-\centering
-\caption{Famílias de modelos de previsão de movimento.}
-\label{tab:familias}
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}llll@{}}
-\toprule
-Família & Entrada & Treino & Explicação da previsão \\
-\midrule
-Física~\cite{schubert2008comparison} & estado atual & nenhum & total (uma fórmula) \\
-Clássica~\cite{wirthmuller2021teaching} & variáveis tabulares & CPU, poucos dados
-  & peso de cada variável \\
-Profunda~\cite{gao2020vectornet,shi2022motion} & trajetórias e mapa & GPU, muitos dados
-  & limitada \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-\paragraph{Duas ideias que não dependem do modelo.}
-A primeira é o referencial. Os modelos centrados no agente, que descrevem
-a cena a partir da posição e da orientação do veículo a prever, são
-invariantes a translações e rotações e dominam as classificações
-públicas~\cite{su2022narrowing,shi2022motion}. A segunda é aprender uma
-correção em vez da trajetória inteira: parte-se da previsão de um modelo
-baseado em conhecimento e o modelo aprendido estima apenas o resíduo, o
-que melhora a exatidão e a generalização a cenas
-novas~\cite{bahari2021injecting}. O PERL aplica-a ao seguimento de veículos: uma
-rede neuronal corrige a previsão de um modelo de seguimento de Newell, e a
-combinação dá a melhor previsão quando há poucos dados de
-treino~\cite{long2025physical}. Neste trabalho, o modelo físico é a velocidade
-constante e a correção é aprendida por árvores, em duas dimensões e em meio
-urbano. Ambas as ideias se aplicam a modelos clássicos e
-são a base da abordagem da \cref{sec:abordagem}.
+\paragraph{Duas ideias independentes do modelo.}
+Os modelos centrados no agente, que descrevem a cena no referencial do veículo
+a prever, são invariantes a translações e rotações e dominam as classificações
+públicas~\cite{su2022narrowing,shi2022motion}. E aprender apenas a correção a
+um modelo baseado em conhecimento melhora a exatidão e a
+generalização~\cite{bahari2021injecting}; num modelo de seguimento corrigido
+por uma rede neuronal, dá a melhor previsão quando há poucos dados de
+treino~\cite{long2025physical}. Ambas as ideias se aplicam a modelos clássicos
+e são a base da abordagem (\cref{sec:abordagem}).
 
 % ---------------------------------------------------------------
-\subsection{Planeamento de movimento}
+\subsection{Planeamento e decisão}
 \label{sec:planeamento}
 
-O planeamento divide-se habitualmente em níveis: a rota na rede viária, a
-decisão de comportamento (seguir, ceder, mudar de faixa), o planeamento de
-movimento, que produz uma trajetória, e o
-controlo~\cite{paden2016survey}. No planeamento de movimento há três
-grandes famílias: pesquisa em grafos, amostragem e otimização
-numérica~\cite{paden2016survey}.
+O planeamento divide-se em rota, decisão de comportamento, planeamento de
+movimento e controlo, e o planeamento de movimento usa pesquisa em grafos,
+amostragem ou otimização numérica~\cite{paden2016survey}.
 
 \paragraph{Pesquisa em grafos.}
-O espaço de estados é discretizado e procura-se o caminho de menor custo.
-O A* expande primeiro os estados com menor soma entre o custo acumulado
-e uma estimativa do custo restante; se essa heurística nunca sobrestimar o custo real,
-a solução é ótima~\cite{hart1968formal}. Para lidar com obstáculos móveis, o
-tempo e a velocidade passam a fazer parte do estado. O trabalho mais
-próximo do aqui
-proposto pesquisa num espaço definido pelo tempo, a distância percorrida, a faixa e a
-velocidade discreta, trata os outros veículos como obstáculos no
-espaço-tempo, previstos com velocidade constante e uma margem de
-segurança, e usa como heurística o custo de um problema
-relaxado~\cite{ajanovic2018search}.
-
-\paragraph{Decomposição caminho-velocidade.}
-Uma simplificação clássica resolve o problema em dois passos: primeiro
-um caminho que evita os obstáculos fixos, depois um perfil de velocidade
-ao longo dele que evita os obstáculos móveis no plano distância-tempo
-(S--T)~\cite{kant1986toward}. Em estrada, o caminho natural é o eixo da
-faixa, e as trajetórias descrevem-se em coordenadas de Frenet (distância
-ao longo da faixa e desvio lateral), nas quais são gerados polinómios que
-minimizam a variação da aceleração~\cite{werling2010optimal}. O planeador
-EM do Apollo, de uso industrial, segue esta decomposição: otimiza o
-caminho e a velocidade em separado, com programação dinâmica para uma
-solução grosseira e programação quadrática para a
-refinar~\cite{fan2018baidu}.
-
-\paragraph{Modelos de seguimento.}
-O Intelligent Driver Model (IDM) calcula a aceleração a partir da
+O A* expande primeiro os estados com menor soma entre o custo acumulado e uma
+estimativa do custo restante; se a heurística nunca sobrestimar o custo real,
+a solução é ótima~\cite{hart1968formal}. Com obstáculos móveis, o tempo e a
+velocidade entram no estado: o trabalho mais próximo deste pesquisa sobre o
+tempo, a distância, a faixa e a velocidade, trata os outros veículos como
+obstáculos no espaço-tempo, previstos com velocidade constante, e usa como
+heurística o custo de um problema relaxado~\cite{ajanovic2018search}. A
+decomposição caminho-velocidade escolhe primeiro um caminho e depois um perfil
+de velocidade no plano distância-tempo (S--T)~\cite{kant1986toward}; em
+estrada, o caminho é o eixo da faixa, em coordenadas de
+Frenet~\cite{werling2010optimal}, e o planeador EM do Apollo segue esta
+decomposição~\cite{fan2018baidu}. Nos simuladores, os outros veículos são
+habitualmente controlados pelo IDM, que calcula a aceleração a partir da
 distância e da velocidade relativa ao veículo da
-frente~\cite{treiber2000congested}; é o modelo que controla os outros
-veículos nos simuladores
-atuais~\cite{karnchanachari2024towards,gulino2023waymax}.
+frente~\cite{treiber2000congested,karnchanachari2024towards}.
 
-\paragraph{Porquê pesquisa neste trabalho.}
-Com ações discretas (acelerar, manter, travar) e obstáculos que ocupam
-zonas do plano distância-tempo, o problema tem uma formulação natural como grafo. A
-pesquisa é determinística: a mesma entrada dá sempre o mesmo plano, ao
-contrário dos métodos por amostragem, que são aleatórios por
-construção~\cite{karaman2011sampling}. Além disso, não requer uma solução
-inicial, ao contrário dos métodos por otimização. O próprio planeador
-do Apollo obtém essa solução através de uma pesquisa~\cite{fan2018baidu}.
-Uma pré-publicação de 2026, de um só autor, combina quatro fontes de caminho,
-entre elas o A*, com quatro métodos de trajetória, entre eles a pesquisa no plano
-S--T. Os melhores dos dezasseis planeadores ficam a menos de 3 pontos do
-PDM-Closed (\cref{sec:integracao}) no nuPlan e superam o planeador aprendido do
-sistema de ponta a ponta UniAD com a mesma perceção; a pesquisa S--T foi, porém, o método mais fraco,
-porque, com os pesos afinados, quase não acelerava. Contra veículos que viram na
-direção do veículo autónomo não houve ganho, porque as previsões não o
-antecipam~\cite{look2026old}.
+\paragraph{Deliberativo, reativo e híbrido.}
+Um controlador reativo segue uma política fixa, sem modelo do mundo; um
+planeador deliberativo otimiza um objetivo sobre um modelo; muitos sistemas
+combinam os dois~\cite[secção~26.9]{russell2021artificial}. Neste trabalho, o
+A* é a componente deliberativa e o replaneamento a cada \un{0,5}{s} dá a
+reatividade. A pesquisa é determinística e não precisa de uma solução inicial,
+e continua competitiva: numa pré-publicação de 2026, os melhores de dezasseis
+planeadores clássicos, entre eles o A* e a pesquisa S--T, ficaram a menos de 3
+pontos do PDM-Closed (\cref{sec:integracao}) no nuPlan, embora a pesquisa
+S--T, com os pesos afinados, quase não acelerasse~\cite{look2026old}.
 
 % ---------------------------------------------------------------
 \subsection{Da previsão ao planeamento}
 \label{sec:integracao}
 
-\paragraph{Formas de integração.}
-Uma revisão recente distingue três: sequencial, em que a previsão é feita
-primeiro e entra no planeador como dado de entrada ou termo de custo; não
-dirigida, em que as duas tarefas são resolvidas em conjunto; e
-bidirecional, em que o plano influencia a
-previsão~\cite{hagedorn2025integration}. A abordagem deste trabalho é
-sequencial. A sua limitação conhecida é tratar os outros agentes como obstáculos
-que não reagem, o que torna o veículo defensivo; modelar o efeito das próprias
-ações nos outros condutores dá comportamentos mais
-eficientes~\cite{sadigh2016planning}.
+\paragraph{Integração e interação.}
+A integração pode ser sequencial (a previsão entra no planeador), não dirigida
+(as duas tarefas em conjunto) ou bidirecional (o plano influencia a
+previsão)~\cite{hagedorn2025integration}. Este trabalho é sequencial: trata os
+outros como obstáculos que não reagem, o que torna o veículo
+defensivo~\cite{sadigh2016planning}; em termos de teoria de jogos, prevê-os
+como agentes de nível 0, que agem sem considerar os restantes. O
+GameFormer modela níveis superiores, em que cada agente responde aos outros,
+supostos de nível $k-1$, e obtém os menores erros de posição na tarefa de
+interação do WOMD~\cite{huang2023gameformer}; o DTPP condiciona a previsão a
+cada plano candidato numa árvore de planos e, no nuPlan, supera o planeamento
+numa só etapa, embora este previsse melhor~\cite{huang2024dtpp}.
+
+\paragraph{Decisão sob incerteza.}
+Distingue-se o risco, com probabilidades conhecidas ou estimadas, da
+incerteza, sem elas~\cite[secção~9.4]{sharda2015business}. Uma previsão
+pontual com margem fixa não diz com que probabilidade a margem é excedida.
+Muthali \emph{et al.}\ combinam regressão de quantis, calibração conformal e
+análise de alcançabilidade em conjuntos que o planeador evita e, em cenas do
+WOMD, mantêm a cobertura aos \un{3}{s} em 0,965, contra 0,80 sem
+calibração~\cite{muthali2023multi}.
 
 \paragraph{Uma previsão melhor dá um plano melhor?}
-Não necessariamente. A exatidão medida em dados fixos não acompanha de
-forma fiável o desempenho na condução, por duas razões: o plano do veículo
-altera o comportamento dos outros, e um preditor mais pesado atrasa o
-planeador~\cite{tran2023what}. O exemplo
-mais forte é o PDM-Closed, um planeador por regras que prevê os outros
-veículos com velocidade constante e escolhe entre propostas geradas pelo
-IDM: no nuPlan obteve 92 e 93 pontos em simulação, face a 72 e 73 do
-melhor planeador aprendido (com e sem veículos reativos), apesar de ter
-a pior pontuação quando avaliado apenas em ciclo aberto, face ao
-registo~\cite{dauner2023parting}. Em 2025, o CaRL, aprendido por reforço com
-perceção exata e recompensado sobretudo por completar o percurso, chegou a 90,6 e
-91,3 pontos (com e sem veículos reativos), contra 92,1 e 92,8 do PDM-Closed na
-mesma avaliação. Os autores ainda consideram os métodos por regras o estado da
-arte, embora uma variante afinada para a métrica do nuPlan tenha superado o
-PDM-Closed~\cite{jaeger2025carl}.
+Não necessariamente: o plano altera o comportamento dos outros, e um preditor
+mais pesado atrasa o planeador~\cite{tran2023what}. O PDM-Closed, um
+planeador por regras que prevê os outros com velocidade constante e escolhe
+entre propostas geradas pelo IDM, obteve 92 e 93 pontos no nuPlan, face a 72 e
+73 do melhor planeador aprendido, apesar de ser o pior em ciclo
+aberto~\cite{dauner2023parting}.
 
 \paragraph{Como se avalia um planeador.}
-Em ciclo aberto, compara-se o plano com o registo. No nuScenes, em que 73,9\,\%
-dos dados são de condução em linha reta, um modelo que só recebe o estado do
-próprio veículo (velocidade, aceleração, orientação e comando de navegação) iguala
-arquiteturas complexas no erro de deslocamento e na taxa de colisão; os autores
-notam ainda que os agentes do registo não reagem ao plano~\cite{li2024ego}. Em
-ciclo fechado, o plano é executado num simulador e o planeador volta a
-decidir a cada passo. Os outros veículos podem repetir o registo, sem
-reagir, ou ser controlados por um modelo reativo como o
-IDM~\cite{karnchanachari2024towards}; como o IDM gera um trânsito pouco diverso,
-uma versão recente do nuPlan substitui-o por agentes
-aprendidos~\cite{peng2026nuplanr}. O nuPlan mede colisões da responsabilidade
-do próprio veículo, permanência na zona transitável, progresso, tempo até à colisão e
-conforto~\cite{karnchanachari2024towards}; o Waymax oferece as mesmas
-duas opções sobre as cenas do WOMD~\cite{gulino2023waymax}. O NAVSIM fica a meio
-caminho: executa o plano durante \un{4}{s} contra agentes que não reagem e pontua
-colisões, permanência na zona transitável, progresso, tempo até à colisão e
-conforto. Esta pontuação ordena os planeadores de forma mais próxima do ciclo
-fechado do nuPlan do que os erros de deslocamento, embora ignore a reação dos
-outros e a acumulação de erros; nas suas cenas, mais difíceis, o estado do próprio
-veículo já não chega~\cite{dauner2024navsim}. Por isso, neste trabalho o plano é
-avaliado pelas consequências face ao futuro registado (colisões, folgas,
-travagens), e não pela distância ao condutor, e é depois confirmado em ciclo
-fechado. A repetição
-do registo tem um defeito conhecido: quando o plano se afasta do que
-aconteceu, a simulação diverge e surgem colisões com veículos que, na
-realidade, teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}.
+Em ciclo aberto, compara-se o plano com o registo, o que favorece modelos
+simples: no nuScenes, um modelo que só recebe o estado do próprio veículo
+iguala arquiteturas complexas~\cite{li2024ego}. Em ciclo fechado, o plano é
+executado num simulador, com os outros a repetir o registo ou controlados
+pelo IDM; o nuPlan mede colisões, permanência na zona transitável,
+progresso, tempo até à colisão e conforto~\cite{karnchanachari2024towards}, e
+o Waymax oferece as mesmas opções sobre o WOMD~\cite{gulino2023waymax}. A
+repetição do registo faz surgir colisões com veículos que, na realidade,
+teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}. Por
+isso, neste trabalho o plano é avaliado pelas consequências face ao futuro
+registado (colisões, folgas, travagens) e depois em ciclo fechado.
 
 % ---------------------------------------------------------------
 \subsection{Síntese}
 \label{sec:sintese}
 
-Da revisão saem três conclusões que orientam o resto do trabalho.
-Em primeiro lugar, a velocidade constante é a referência obrigatória e o seu erro
-no WOMD é conhecido (\cref{tab:baselines}). Em segundo lugar, os modelos clássicos
-têm resultados sólidos na classificação de manobras em autoestrada, mas
-não foram encontrados trabalhos que os usem para prever trajetórias no
-WOMD. Em terceiro lugar, o ganho em exatidão só é relevante se se
-refletir no plano, e
-isso mede-se com o planeador, não com o erro de previsão. Tanto quanto
-foi possível apurar, não existe uma comparação, com um planeador por
-pesquisa sobre estes dados, entre quatro fontes de previsão: sem previsão,
-velocidade constante, modelo clássico e futuro real.
+Em síntese, a velocidade constante é a referência obrigatória
+(\cref{tab:baselines}); os modelos clássicos são competitivos a classificar
+manobras em autoestrada, mas não se encontraram trabalhos que os usem para
+prever trajetórias no WOMD; a pesquisa em grafos continua competitiva no
+planeamento; e o ganho em exatidão só conta se se refletir no plano. Tanto
+quanto foi possível apurar, não existe uma avaliação de um planeador por
+pesquisa alimentado por modelos clássicos, comparado com a velocidade
+constante e com a ausência de previsão, nas cenas do WOMD e em ciclo fechado.
