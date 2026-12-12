@@ -5,56 +5,118 @@
 A \cref{fig:arquitetura} resume a arquitetura. O veículo autónomo observa o último segundo de
 todos os utentes da via e dos semáforos, os modelos aprendidos prevêem os
 \un{3}{s} seguintes de cada um (veículos e peões) e o planeador A* escolhe o perfil de velocidade
-que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhum comportamento do tipo \aspas{parar se houver um peão} está escrito no código.
+que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhuma regra como \aspas{parar se houver um peão} está no código.
 
-\begin{figure}[tbp]
+\begin{figure}[!htb]
 \centering
+\scalebox{0.85}{%
 \begin{tikzpicture}[
-    node distance=3.5mm and 6mm,
-    caixa/.style={draw=corEscura, rounded corners=2pt, align=center,
-      font=\scriptsize, inner sep=2.5pt, minimum height=7mm, text width=21mm},
-    modelo/.style={caixa, fill=corEscura!10},
-    decis/.style={draw=corEscura, diamond, aspect=2.2, align=center,
-      font=\scriptsize, inner sep=0pt, text width=17mm},
+    node distance=3mm and 3mm,
+    caixa/.style={draw=corEscura, fill=white, rounded corners=2pt, align=center,
+      font=\fontsize{6.5}{7.6}\selectfont, inner sep=1.5pt, minimum height=9mm},
+    modelo/.style={caixa, fill=corEscura!12},
+    decis/.style={draw=corEscura, fill=white, diamond, aspect=1.8, align=center,
+      font=\fontsize{6.5}{7.6}\selectfont, inner sep=0pt, text width=9mm},
+    zona/.style={rounded corners=5pt, inner xsep=1.8mm, inner ysep=2mm},
+    titulo/.style={font=\scriptsize\bfseries, text=corEscura, inner sep=1.5pt},
     seta/.style={-{Stealth[length=1.6mm]}, draw=corEscura},
-    rot/.style={font=\tiny, inner sep=1pt}]
-  \node[caixa] (mundo) {Mundo simulado\\(cidade, IDM, semáforos, peões aleatórios)};
-  \node[caixa, right=of mundo] (obs) {Observação\\último segundo\\(\un{10}{Hz})};
-  \node[caixa, right=of obs] (var) {Variáveis\\(veículo, peão,\\semáforo, mapa)};
-  \node[modelo, below=of var] (mv) {Veículos:\\\emph{gradient boosting}\\+ intervalos};
-  \node[modelo, left=of mv] (mp) {Peões: intenção\\+ trajetória\\(limiar 0,45)};
-  \node[caixa, left=of mp] (traj) {Trajetórias\\previstas\\(\un{3}{s})};
-  \node[caixa, below=of traj] (astar) {Planeador A*\\$(s,v,t)$, restrições\\e custos};
-  \node[decis, right=of astar] (ver) {Plano\\seguro?};
-  \node[caixa, right=of ver] (trav) {Travagem\\de emergência\\(contada)};
-  \node[caixa, below=of ver] (acc) {Aceleração\\do veículo\\autónomo};
+    rot/.style={font=\tiny, inner sep=1pt, text=corEscura}]
+  % linha principal, da esquerda para a direita: começa no mundo
+  \node[caixa, text width=14mm] (mundo) {Mundo simulado\\(cidade, IDM, semáforos, peões aleatórios)};
+  \node[caixa, text width=12.5mm, right=of mundo] (obs) {Observação\\último segundo\\(\un{10}{Hz})};
+  \node[caixa, text width=13mm, right=of obs] (var) {Variáveis\\(veículo, peão,\\semáforo, mapa)};
+  \node[modelo, text width=15mm, above right=0.5mm and 3.5mm of var.east, anchor=south west] (mv)
+    {Veículos:\\\emph{gradient boosting}\\+ intervalos};
+  \node[modelo, text width=15mm, below right=0.5mm and 3.5mm of var.east, anchor=north west] (mp)
+    {Peões: intenção\\+ trajetória\\(limiar 0,45)};
+  \node[caixa, text width=12.5mm, right=3.5mm of mv.south east, anchor=west] (traj)
+    {Trajetórias\\previstas\\(\un{3}{s})};
+  \node[caixa, text width=14mm, right=4mm of traj] (astar) {Planeador A*\\$(s,v,t)$, restrições\\e custos};
+  \node[caixa, text width=12.5mm, right=4mm of astar] (acc) {Aceleração\\do veículo\\autónomo};
+  \node[decis, below=3mm of astar] (ver) {Plano\\seguro?};
+  \node[caixa, text width=17.5mm, below=3mm of ver] (trav) {Travagem\\de emergência\\(contada)};
+  % zonas: aprendizagem automática e planeamento
+  \begin{scope}[on background layer]
+    \node[zona, fill=corEscura!6, fit=(var) (mv) (mp) (traj)] (zml) {};
+    \node[zona, fill=corAviso!10, fit=(astar) (ver) (trav) (astar |- mv.north)] (zpl) {};
+  \end{scope}
+  \node[titulo, anchor=south west] at (zml.north west) {Previsão (aprendizagem automática)};
+  \node[titulo, anchor=south west] at (zpl.north west) {Planeamento};
+  % ligações
   \draw[seta] (mundo) -- (obs);
   \draw[seta] (obs) -- (var);
-  \draw[seta] (var) -- (mv);
-  \draw[seta] (mv) -- (mp);
-  \draw[seta] (mp) -- (traj);
+  \draw[seta] (var.east) -- ++(1.5mm,0) |- (mv.west);
+  \draw[seta] (var.east) -- ++(1.5mm,0) |- (mp.west);
+  \draw[seta] (mv.east) -- ++(1.5mm,0) |- (traj.west);
+  \draw[seta] (mp.east) -- ++(1.5mm,0) |- (traj.west);
   \draw[seta] (traj) -- (astar);
   \draw[seta] (astar) -- (ver);
-  \draw[seta] (ver) -- node[rot, above] {não} (trav);
-  \draw[seta] (ver) -- node[rot, right] {sim} (acc);
-  \draw[seta] (trav) |- (acc);
-  \coordinate (L) at ([xshift=-5mm]astar.west);
-  \draw[seta] (acc.west) -- (L |- acc.west) -- (L |- mundo.west) -- (mundo.west);
-\end{tikzpicture}
+  \draw[seta] (ver.east) -| node[rot, pos=0.25, above] {sim} (acc.south);
+  \draw[seta] (ver) -- node[rot, right] {não} (trav);
+  \draw[seta] (trav.east) -| (acc.south);
+  % ciclo fechado: a aceleração muda o mundo, que volta a ser observado
+  \coordinate (cima) at ([yshift=4.5mm]zml.north);
+  \draw[seta] (acc.north) -- (acc.north |- cima)
+    -- node[rot, above] {ciclo fechado: decisão a cada \un{0,5}{s}} (cima -| mundo.north) -- (mundo.north);
+\end{tikzpicture}}
 \caption{Fluxo de ponta a ponta: o mundo é observado, os modelos aprendidos prevêem veículos e peões,
-  o A* planeia a velocidade e a aceleração escolhida fecha o ciclo (decisão a cada \un{0,5}{s}).}
+  o A* planeia a velocidade e a aceleração escolhida fecha o ciclo (decisão a cada \un{0,5}{s}). A azul,
+  a previsão; a laranja, o planeamento.}
 \label{fig:arquitetura}
 \end{figure}
 
 \subsection{Dados}
 
-Os dados são cenas da versão de \un{20}{s} do WOMD, a \un{10}{Hz}. Uma amostra de
-veículos é um par (veículo, instante): um instante por segundo, com os veículos a menos de \un{55}{m} do
-veículo autónomo, em movimento e observados sem falhas no segundo anterior. Obtêm-se 14\,844 amostras de 2\,005
-veículos em 487 cenas. O alvo é o deslocamento 1, 3 e \un{5}{s} depois. A validação é cruzada em cinco partes,
+Os dados de veículos são as 487 cenas do primeiro ficheiro de treino do WOMD, na versão de \un{9,1}{s}
+a \un{10}{Hz} (\cref{sec:dados-metricas}). Uma amostra de
+veículos é um par (veículo, instante): um instante por segundo, entre 1 e \un{6}{s}, com os veículos a menos de \un{55}{m} do
+veículo autónomo, em movimento e observados sem falhas no segundo anterior. Obtêm-se 14\,844 amostras de 4\,197
+veículos (26 por cena, em mediana). O alvo é o deslocamento 1, 3 e \un{5}{s} depois; o de \un{5}{s} só existe
+em 56\% das amostras, porque a cena acaba ou o veículo deixa de ser visto. A validação é cruzada em cinco partes,
 agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas outras 365). Os ficheiros originais da Waymo nunca são alterados. Os peões têm uma tabela própria:
 17\,751 amostras de 1\,313 cenas, com os mesmos alvos e ainda um alvo binário de intenção, o peão estar sobre uma
 passadeira nos \un{3}{s} seguintes (27,8\% de positivos).
+
+\paragraph{Natureza dos dados.}
+Cada cena regista o mapa (faixas, limites da estrada, passadeiras, linhas de paragem), o estado dos
+semáforos e a posição, a velocidade, a orientação e o tamanho de cada veículo, peão e ciclista
+(\cref{fig:dados}, esquerda). É tráfego urbano lento e denso, sobretudo junto a cruzamentos: na maior
+parte das amostras há um veículo à frente, numa em cada três um semáforo, e o próprio veículo autónomo
+está muitas vezes parado. A maioria dos veículos segue em frente a um ritmo semelhante; travar e virar
+são os casos menos frequentes, mas são os que importam para o planeador. A matriz de correlação
+(\cref{fig:dados}, direita) mostra o que a abordagem aproveita: o avanço a \un{3}{s} acompanha quase
+só a velocidade atual, o que explica a força da velocidade constante, e o desvio lateral acompanha a
+taxa de viragem. A aceleração quase não se reflete no avanço: falta prever os desvios ao movimento
+atual, a correção que o modelo aprende.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.85\textwidth]{figuras/dados.pdf}
+\caption{Esquerda: uma cena vista de cima, no referencial do veículo autónomo (preto, parado num
+  vermelho): estrada e faixas a cinzento, linhas de paragem com a cor do semáforo, peões a laranja,
+  veículos em movimento a azul com o último segundo (cheio) e os \un{3}{s} seguintes (tracejado).
+  Direita: correlação de Pearson entre variáveis de entrada e o deslocamento a \un{3}{s} (abaixo e à
+  direita das linhas); valor indicado se $|r| \geq 0{,}3$.}
+\label{fig:dados}
+\end{figure}
+
+\paragraph{Análise exploratória.}
+A \cref{fig:exploratoria} mostra o conjunto das amostras. À volta do veículo autónomo, os outros
+veículos concentram-se na estrada em que ele circula, à frente e atrás, e numa faixa transversal, a rua
+que a cruza: a forma típica de um cruzamento. Três segundos depois, cada um no seu referencial,
+os veículos formam um leque: a maioria avança em linha reta, até cerca de \un{50}{m}; quem trava fica a
+poucos metros; as viragens espalham-se para cada lado até cerca de \un{15}{m}. A velocidade constante
+prevê sempre o eixo central; o modelo tem de reproduzir o resto do leque.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.9\textwidth]{figuras/dados_exploratoria.pdf}
+\caption{Todas as amostras de veículos. Esquerda: onde estão os outros veículos no referencial do
+  veículo autónomo (preto, virado para cima); cor mais escura, mais amostras. Centro: onde está cada
+  veículo \un{3}{s} depois, no seu próprio referencial, colorido pela manobra (2\% avançam mais de
+  \un{55}{m} e ficam fora do gráfico). Direita: frequência de cada manobra.}
+\label{fig:exploratoria}
+\end{figure}
 
 \subsection{Modelos de previsão}
 
