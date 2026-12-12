@@ -46,7 +46,7 @@ neuronais do estado da arte~\cite{scholler2020constant}. A
 \cref{tab:baselines} reúne valores publicados para veículos; no WOMD, o erro
 da velocidade constante passa os \un{5}{m} logo aos \un{3}{s}.
 
-\begin{table}[t]
+\begin{table}[!htb]
 \centering
 \caption{Erros publicados do modelo de velocidade constante e de modelos aprendidos
   na previsão de veículos, em metros, com uma trajetória proposta por
@@ -92,7 +92,7 @@ tabela do WOMD~\cite{shi2022motion}. Exigem grandes volumes de dados e treino
 em GPU, e cada previsão é difícil de explicar. No entanto, \emph{deep learning}
 não é usado neste trabalho. A \cref{tab:familias} resume as três famílias.
 
-\begin{table}[t]
+\begin{table}[!htb]
 \centering
 \caption{Famílias de modelos de previsão de movimento.}
 \label{tab:familias}
@@ -102,13 +102,13 @@ não é usado neste trabalho. A \cref{tab:familias} resume as três famílias.
 \toprule
 Família & Entrada & Treino & Explicação da previsão \\
 \midrule
-Modelos cinemáticos\newline (velocidade ou aceleração constante, CTRV)~\cite{schubert2008comparison}
+Modelos cinemáticos\newline (velocidade ou aceleração constante, CTRV)~\cite{lefevre2014survey}
   & estado atual & nenhum & total (uma fórmula) \\ \addlinespace
 Aprendizagem supervisionada com variáveis construídas\newline (árvores de decisão, \emph{random
   forest}, \emph{gradient boosting})~\cite{wirthmuller2021teaching}
   & variáveis tabulares & CPU, poucos dados & importância de cada variável \\ \addlinespace
 Redes neuronais profundas\newline (LSTM, redes de grafos,
-  \emph{transformers})~\cite{deo2018convolutional,gao2020vectornet,shi2022motion}
+  \emph{transformers})~\cite{deo2018convolutional,shi2022motion}
   & trajetórias e mapa em bruto & GPU, muitos dados & limitada \\
 \bottomrule
 \end{tabular}
@@ -117,7 +117,7 @@ Redes neuronais profundas\newline (LSTM, redes de grafos,
 \paragraph{Duas ideias independentes do modelo.}
 Os modelos centrados no agente, que descrevem a cena no referencial do veículo
 a prever, são invariantes a translações e rotações e dominam as classificações
-públicas~\cite{su2022narrowing,shi2022motion}. E aprender apenas a correção a
+públicas~\cite{shi2022motion}. E aprender apenas a correção a
 um modelo baseado em conhecimento melhora a exatidão e a
 generalização~\cite{bahari2021injecting}; num modelo de seguimento corrigido
 por uma rede neuronal, dá a melhor previsão quando há poucos dados de
@@ -210,8 +210,8 @@ progresso, tempo até à colisão e conforto~\cite{karnchanachari2024towards}, e
 o Waymax oferece as mesmas opções sobre o WOMD~\cite{gulino2023waymax}. A
 repetição do registo faz surgir colisões com veículos que, na realidade,
 teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}. Por
-isso, neste trabalho o plano é avaliado pelas consequências face ao futuro
-registado (colisões, folgas, travagens) e depois em ciclo fechado.
+isso, aqui o plano é avaliado face ao futuro registado (colisões, folgas,
+travagens) e depois em ciclo fechado.
 
 % ---------------------------------------------------------------
 \subsection{Síntese}

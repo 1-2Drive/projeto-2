@@ -4,7 +4,7 @@
 
 Os sistemas de condução autónoma organizam-se, em geral, numa cadeia de
 módulos: perceção, previsão do movimento dos restantes utentes da via,
-planeamento e controlo~\cite{paden2016survey,schwarting2018planning}. A
+planeamento e controlo~\cite{paden2016survey}. A
 previsão e o planeamento são interdependentes. Um plano só é seguro se
 tiver em conta a posição que os outros veículos vão ocupar nos segundos
 seguintes. Esse futuro, porém, é desconhecido e tem de ser estimado a partir do
@@ -20,7 +20,7 @@ volumes reduzidos de dados e permitem identificar as
 variáveis que mais pesam na previsão.
 No que respeita ao planeamento, importa saber se uma previsão mais precisa
 resulta num plano melhor. Para o avaliar, as trajetórias previstas são integradas,
-como obstáculos móveis, num planeador de velocidade baseado em pesquisa A*.
+como obstáculos móveis, num planeador A* de velocidade.
 
 Os dados são do Waymo Open Motion Dataset
 (WOMD)~\cite{ettinger2021large}, que contém as trajetórias reais dos

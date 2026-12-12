@@ -5,10 +5,11 @@
 A \cref{fig:arquitetura} resume a arquitetura. O veículo autónomo observa o último segundo de
 todos os utentes da via e dos semáforos, os modelos aprendidos prevêem os
 \un{3}{s} seguintes de cada um (veículos e peões) e o planeador A* escolhe o perfil de velocidade
-que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhum comportamento do tipo \aspas{parar se houver um peão} está escrito no código.
+que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhuma regra como \aspas{parar se houver um peão} está no código.
 
-\begin{figure}[tbp]
+\begin{figure}[!htb]
 \centering
+\scalebox{0.85}{%
 \begin{tikzpicture}[
     node distance=3mm and 3mm,
     caixa/.style={draw=corEscura, fill=white, rounded corners=2pt, align=center,
@@ -57,10 +58,10 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
   \coordinate (cima) at ([yshift=4.5mm]zml.north);
   \draw[seta] (acc.north) -- (acc.north |- cima)
     -- node[rot, above] {ciclo fechado: decisão a cada \un{0,5}{s}} (cima -| mundo.north) -- (mundo.north);
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{Fluxo de ponta a ponta: o mundo é observado, os modelos aprendidos prevêem veículos e peões,
   o A* planeia a velocidade e a aceleração escolhida fecha o ciclo (decisão a cada \un{0,5}{s}). A azul,
-  a previsão (aprendizagem automática); a laranja, o planeamento.}
+  a previsão; a laranja, o planeamento.}
 \label{fig:arquitetura}
 \end{figure}
 
@@ -76,18 +77,6 @@ agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas o
 17\,751 amostras de 1\,313 cenas, com os mesmos alvos e ainda um alvo binário de intenção, o peão estar sobre uma
 passadeira nos \un{3}{s} seguintes (27,8\% de positivos).
 
-\begin{figure}[t]
-\centering
-\includegraphics{figuras/dados.pdf}
-\caption{Esquerda: uma cena dos dados vista de cima, no referencial do veículo autónomo (preto,
-  parado num vermelho). Limites da estrada a cinzento-escuro, faixas a cinzento-claro, linhas de paragem
-  com o estado do semáforo (vermelho ou verde), peões a laranja; veículos em movimento a azul, com o
-  último segundo (linha cheia) e os \un{3}{s} seguintes (tracejado). Direita: correlação de Pearson entre
-  variáveis de entrada e o deslocamento a \un{3}{s} no referencial de cada veículo (abaixo e à direita
-  das linhas), com o valor quando $|r| \geq 0{,}3$.}
-\label{fig:dados}
-\end{figure}
-
 \paragraph{Natureza dos dados.}
 Cada cena regista o mapa (faixas, limites da estrada, passadeiras, linhas de paragem), o estado dos
 semáforos e a posição, a velocidade, a orientação e o tamanho de cada veículo, peão e ciclista
@@ -97,27 +86,37 @@ está muitas vezes parado. A maioria dos veículos segue em frente a um ritmo se
 são os casos menos frequentes, mas são os que importam para o planeador. A matriz de correlação
 (\cref{fig:dados}, direita) mostra o que a abordagem aproveita: o avanço a \un{3}{s} acompanha quase
 só a velocidade atual, o que explica a força da velocidade constante, e o desvio lateral acompanha a
-taxa de viragem. A aceleração quase não se reflete no avanço: o que falta prever são os desvios ao
-movimento atual, e é essa correção que o modelo aprende.
+taxa de viragem. A aceleração quase não se reflete no avanço: falta prever os desvios ao movimento
+atual, a correção que o modelo aprende.
 
-\begin{figure}[t]
+\begin{figure}[!htb]
 \centering
-\includegraphics{figuras/dados_exploratoria.pdf}
+\includegraphics[width=0.85\textwidth]{figuras/dados.pdf}
+\caption{Esquerda: uma cena vista de cima, no referencial do veículo autónomo (preto, parado num
+  vermelho): estrada e faixas a cinzento, linhas de paragem com a cor do semáforo, peões a laranja,
+  veículos em movimento a azul com o último segundo (cheio) e os \un{3}{s} seguintes (tracejado).
+  Direita: correlação de Pearson entre variáveis de entrada e o deslocamento a \un{3}{s} (abaixo e à
+  direita das linhas); valor indicado se $|r| \geq 0{,}3$.}
+\label{fig:dados}
+\end{figure}
+
+\paragraph{Análise exploratória.}
+A \cref{fig:exploratoria} mostra o conjunto das amostras. À volta do veículo autónomo, os outros
+veículos concentram-se na estrada em que ele circula, à frente e atrás, e numa faixa transversal, a rua
+que a cruza: a forma típica de um cruzamento. Três segundos depois, cada um no seu referencial,
+os veículos formam um leque: a maioria avança em linha reta, até cerca de \un{50}{m}; quem trava fica a
+poucos metros; as viragens espalham-se para cada lado até cerca de \un{15}{m}. A velocidade constante
+prevê sempre o eixo central; o modelo tem de reproduzir o resto do leque.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.9\textwidth]{figuras/dados_exploratoria.pdf}
 \caption{Todas as amostras de veículos. Esquerda: onde estão os outros veículos no referencial do
   veículo autónomo (preto, virado para cima); cor mais escura, mais amostras. Centro: onde está cada
   veículo \un{3}{s} depois, no seu próprio referencial, colorido pela manobra (2\% avançam mais de
   \un{55}{m} e ficam fora do gráfico). Direita: frequência de cada manobra.}
 \label{fig:exploratoria}
 \end{figure}
-
-\paragraph{Análise exploratória.}
-A \cref{fig:exploratoria} mostra o conjunto das amostras. À volta do veículo autónomo, os outros
-veículos concentram-se na estrada em que ele circula, à frente e atrás, e numa faixa transversal, a rua
-que a cruza: a forma típica de um cruzamento. Três segundos depois, vistos cada um do seu referencial,
-os veículos formam um leque: a maioria avança em linha reta, até cerca de \un{50}{m}; quem trava fica a
-poucos metros; as viragens espalham-se para cada lado até cerca de \un{15}{m}. A velocidade constante
-prevê sempre um ponto sobre o eixo central, e é o resto do leque que o modelo tem de reproduzir a partir
-de um segundo de passado. As manobras estão desequilibradas: seguir em frente é mais de metade dos casos.
 
 \subsection{Modelos de previsão}
 
