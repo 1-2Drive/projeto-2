@@ -38,7 +38,7 @@ físicos, de aprendizagem automática clássica, de aprendizagem profunda e de
 aprendizagem por reforço~\cite{huang2022survey}. Este trabalho usa a
 aprendizagem automática clássica.
 
-\paragraph{Modelos físicos.}
+\paragraph{Modelos cinemáticos.}
 Assumem velocidade, aceleração ou taxa de viragem constantes e só são fiáveis
 abaixo de um segundo~\cite{lefevre2014survey}, mas são referências difíceis de
 superar: na previsão de peões, a velocidade constante superou modelos
@@ -90,7 +90,29 @@ Os melhores resultados no WOMD vêm de redes neuronais que recebem as
 trajetórias e o mapa quase em bruto, como o Motion Transformer, que liderou a
 tabela do WOMD~\cite{shi2022motion}. Exigem grandes volumes de dados e treino
 em GPU, e cada previsão é difícil de explicar. No entanto, \emph{deep learning}
-não é usado neste trabalho.
+não é usado neste trabalho. A \cref{tab:familias} resume as três famílias.
+
+\begin{table}[t]
+\centering
+\caption{Famílias de modelos de previsão de movimento.}
+\label{tab:familias}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{2.3cm}%
+  >{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{2.4cm}@{}}
+\toprule
+Família & Entrada & Treino & Explicação da previsão \\
+\midrule
+Modelos cinemáticos\newline (velocidade ou aceleração constante, CTRV)~\cite{schubert2008comparison}
+  & estado atual & nenhum & total (uma fórmula) \\ \addlinespace
+Aprendizagem supervisionada com variáveis construídas\newline (árvores de decisão, \emph{random
+  forest}, \emph{gradient boosting})~\cite{wirthmuller2021teaching}
+  & variáveis tabulares & CPU, poucos dados & importância de cada variável \\ \addlinespace
+Redes neuronais profundas\newline (LSTM, redes de grafos,
+  \emph{transformers})~\cite{deo2018convolutional,gao2020vectornet,shi2022motion}
+  & trajetórias e mapa em bruto & GPU, muitos dados & limitada \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \paragraph{Duas ideias independentes do modelo.}
 Os modelos centrados no agente, que descrevem a cena no referencial do veículo
