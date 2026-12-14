@@ -94,7 +94,9 @@ def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=Non
         return JSONResponse({str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"], "target": p["target"]} for t, p in out.items()})
 
     if traffic is not None:
-        add_routes(app, traffic, lock, bad_request)
+        # The trips have their own lock: they share no state with the decision models, so a 1-2 s Waymo decision
+        # never holds back a trip step.
+        add_routes(app, traffic, threading.Lock(), bad_request)
 
     return app
 

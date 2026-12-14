@@ -171,7 +171,19 @@ def _unit(dx: float, dy: float) -> Tuple[float, float]:
 
 def _end_direction(net: Network, a: str, b: str, at_start: bool) -> Tuple[float, float]:
     """Travel direction where the link a->b starts (or ends): over its first (last) ~150 m of real road, else the
-    straight line between the sensors."""
+    straight line between the sensors. Cached per link (A* asks for the same ones millions of times); the cache
+    follows the geometry dict, so assigning a new one invalidates it."""
+    geo_id, cache = net.__dict__.get("_dir_cache", (None, None))
+    if geo_id != id(net.geometry):
+        cache = {}
+        net.__dict__["_dir_cache"] = (id(net.geometry), cache)
+    key = (a, b, at_start)
+    if key not in cache:
+        cache[key] = _compute_end_direction(net, a, b, at_start)
+    return cache[key]
+
+
+def _compute_end_direction(net: Network, a: str, b: str, at_start: bool) -> Tuple[float, float]:
     geo = net.geometry.get(f"{a}>{b}")
     if geo and len(geo) >= 2:
         pts = geo if at_start else geo[::-1]
@@ -201,10 +213,14 @@ def astar(net: Network, start: str, goal: str, minutes: TravelTime, banned_nodes
     def heading_after(state_ref, a: str, b: str):
         return (a, b) if net.edge_between(a, b).length_km >= HEADING_MIN_KM else state_ref
 
+    bit = net.__dict__.get("_node_bit")
+    if bit is None or len(bit) != len(net.nodes):
+        bit = net.__dict__["_node_bit"] = {n: 1 << k for k, n in enumerate(net.nodes)}
     ref0 = (came_from, start) if came_from is not None else None
     s0 = (start, ref0)
     best = {s0: 0.0}
     came: Dict[tuple, tuple] = {}
+    seen = {s0: bit[start]}  # sensors on the path to each state, as a bit mask
     heap = [(h(start), 0.0, 0, s0)]
     tie = 1
     while heap:
@@ -218,13 +234,9 @@ def astar(net: Network, start: str, goal: str, minutes: TravelTime, banned_nodes
                 path.append(came[path[-1]])
             return g, [s[0] for s in path[::-1]]
         rdir = _end_direction(net, *ref, at_start=False) if ref is not None else None
-        visited = {node}
-        s = state
-        while s in came:
-            s = came[s]
-            visited.add(s[0])
+        visited = seen[state]
         for eid, nb in net.out[node]:
-            if nb in banned_nodes or nb in visited or (node, nb) in banned_edges:
+            if nb in banned_nodes or visited & bit[nb] or (node, nb) in banned_edges:
                 continue
             e = net.edges[eid]
             if rdir is not None and e.length_km >= HEADING_MIN_KM:
@@ -236,6 +248,7 @@ def astar(net: Network, start: str, goal: str, minutes: TravelTime, banned_nodes
             if ng < best.get(nstate, math.inf):
                 best[nstate] = ng
                 came[nstate] = state
+                seen[nstate] = visited | bit[nb]
                 heapq.heappush(heap, (ng + h(nb), ng, tie, nstate))
                 tie += 1
     if arrive_radius_km == 0:

@@ -32,7 +32,7 @@ de intenção tem AUC de 0,988 e F1 de 0,73 (regra fixa: 0,66), e o erro aos \un
 
 \subsection{Planeamento nas cenas críticas}
 
-Em 269 cenas críticas de teste, cada plano é avaliado contra o futuro real (\cref{tab:planeamento}).
+Em 269 cenas críticas, cada plano é avaliado face ao futuro real (\cref{tab:planeamento}).
 
 \begin{table}[!htbp]
 \centering
@@ -56,8 +56,9 @@ Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a
 
 \subsection{Modo Trip}
 
-No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é de \un{4,79}{km/h}, contra \un{5,57}{km/h} da
-persistência ($-14$\,\%, $R^2=0{,}84$). Em seis pares origem--destino, os desvios pouparam \un{1,3--3,5}{min} e a chegada coincidiu com o ETA.
+No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é \un{4,79}{km/h}, contra 5,57 da persistência ($-14$\,\%, $R^2=0{,}84$);
+em dados PeMS de 2026 é 5,5 contra 3,3, e o modelo retreinado iguala a persistência e serve o modo ao vivo.
+Em seis viagens, os desvios pouparam \un{1,3--3,5}{min} (chegada no ETA).
 
 
 \subsection{Sistema de ponta a ponta}

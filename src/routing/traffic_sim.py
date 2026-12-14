@@ -287,13 +287,20 @@ class TripManager:
         scored = []
         for idx in self.rng.permutation(self.starts)[:MINE_CANDIDATES]:
             idx = int(idx)
-            found = diverse_routes(self.net, origin, destination, self._minutes_fn(self.forecast(idx)))
-            if len(found) < 2:
-                continue
-            etas = [c for c, _ in found]
-            k_sel = self._choose(etas, arrive_by)
-            gap = etas[k_sel] - min(etas)
-            nodes = found[k_sel][1]
+            f0 = self._minutes_fn(self.forecast(idx))
+            if arrive_by is None:  # the planner takes the fastest route: one A*, the alternatives only for the winners
+                fastest = astar(self.net, origin, destination, f0)
+                if fastest is None:
+                    continue
+                found, gap, nodes = None, 0.0, fastest[1]
+            else:
+                found = diverse_routes(self.net, origin, destination, f0)
+                if len(found) < 2:
+                    continue
+                etas = [c for c, _ in found]
+                k_sel = self._choose(etas, arrive_by)
+                gap = etas[k_sel] - min(etas)
+                nodes = found[k_sel][1]
             if len(nodes) < 3:
                 continue
             first = self.net.edge_between(nodes[0], nodes[1])
@@ -302,7 +309,7 @@ class TripManager:
             best = astar(self.net, nodes[1], destination, f1, banned_nodes={origin}, came_from=origin)
             if best is not None:
                 saving = cur - best[0] - gap
-                if saving >= self._needed(cur + f1(first)):
+                if saving >= self._needed(cur + f1(first)) and (found or len(diverse_routes(self.net, origin, destination, f0)) >= 2):
                     scored.append((saving, idx))
         for _, idx in sorted(scored, reverse=True)[:12]:
             if self._offers_first(origin, destination, arrive_by, idx):
