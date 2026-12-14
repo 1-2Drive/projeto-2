@@ -6,10 +6,10 @@ import { ViewStateService } from './view-state.service';
 describe('ViewStateService', () => {
   afterEach(() => history.replaceState(null, '', '/'));
 
-  it('starts with the chase camera and the ML mode', () => {
+  it('starts with the chase camera on the city screen', () => {
     const view = TestBed.inject(ViewStateService);
     expect(view.camera()).toBe('chase');
-    expect(view.mode()).toBe('ml');
+    expect(view.screen()).toBe('city');
   });
 
   it('cycles the cameras in the order of the toolbar', () => {
@@ -46,17 +46,17 @@ describe('ViewStateService', () => {
     localStorage.clear();
   });
 
-  it('reads the ?cam= and ?mode= deep links and ignores unknown values', () => {
-    history.replaceState(null, '', '/?cam=top&mode=cv');
+  it('reads the ?cam= and ?screen= deep links and ignores unknown values', () => {
+    history.replaceState(null, '', '/?cam=top&screen=trip');
     const view = TestBed.inject(ViewStateService);
     expect(view.camera()).toBe('top');
-    expect(view.mode()).toBe('cv');
+    expect(view.screen()).toBe('trip');
 
     TestBed.resetTestingModule();
-    history.replaceState(null, '', '/?cam=cabin&mode=oracle');
+    history.replaceState(null, '', '/?cam=cabin&screen=oracle');
     const other = TestBed.inject(ViewStateService);
     expect(other.camera()).toBe('chase');
-    expect(other.mode()).toBe('ml');
+    expect(other.screen()).toBe('city');
   });
 
   it('toggles layers', () => {

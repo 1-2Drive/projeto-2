@@ -16,6 +16,8 @@ const decision: Decision = {
   uncertainty: { '5': { heading: 0, '1s': { fwd: [8, 12], lat: [-0.3, 0.3] }, '3s': { fwd: [25, 35], lat: [-1, 1] } } },
   min_distance: 4.2,
   clearance_violation: false,
+  stop_s: null,
+  stop_reason: null,
   ml_agents: 1,
   expansions: 900,
   timing_ms: { features: 1, predict: 20, plan: 150 },
@@ -45,10 +47,10 @@ describe('SandboxService', () => {
     const scenario = data.scenario()!;
     expect(scenario.id).toBe(SANDBOX_ID);
     expect(scenario.numSteps).toBe(1); // the first state of everyone is recorded before showing it
-    expect(scenario.tracks).toHaveLength(65); // 33 vehicles (the ego included) and 32 pedestrians
+    expect(scenario.tracks).toHaveLength(91); // extended city: vehicles (ego included), cyclists, parked cars and pedestrians
     expect(scenario.sdc.states[0]?.z).toBeCloseTo(0.8); // Waymo convention: centre of the box
     expect(scenario.city.lanes.length).toBeGreaterThan(0);
-    expect(scenario.lights[0].length).toBe(80);
+    expect(scenario.lights[0].length).toBe(64);
     expect(TestBed.inject(PlaybackService).playing()).toBe(true);
   });
 
@@ -84,7 +86,7 @@ describe('SandboxService', () => {
     expect(kept(scenario.sdc.states)).toBeLessThanOrEqual(KEEP_STEPS + 100);
     expect(kept(scenario.lights)).toBeLessThanOrEqual(KEEP_STEPS + 100);
     expect(scenario.sdc.states[2000]).toBeDefined(); // the latest steps, at the same indices
-    expect(scenario.lights[2000]).toHaveLength(80);
+    expect(scenario.lights[2000]).toHaveLength(64);
     expect(scenario.sdc.firstStep).toBeGreaterThan(2000 - KEEP_STEPS - 100);
   });
 
@@ -108,14 +110,11 @@ describe('SandboxService', () => {
     expect(TestBed.inject(FeedbackService).toastText()).toContain('serve_sandbox.py');
   });
 
-  it('uses the prediction chosen with the CV / ML buttons, and stops cleanly', () => {
+  it('always plans with the ML predictions, and stops cleanly', () => {
     serve(true);
     const sandbox = TestBed.inject(SandboxService);
-    const view = TestBed.inject(ViewStateService);
     sandbox.start();
-    view.setMode('cv');
-    TestBed.tick();
-    expect((sandbox as unknown as { pilot: { source: string } }).pilot.source).toBe('cv');
+    expect((sandbox as unknown as { pilot: { source: string } }).pilot.source).toBe('ml');
     sandbox.stop();
     expect(sandbox.active()).toBe(false);
     expect(TestBed.inject(PlaybackService).playing()).toBe(false);

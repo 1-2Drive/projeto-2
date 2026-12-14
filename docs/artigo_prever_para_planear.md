@@ -102,7 +102,39 @@ A arquitetura implementada no repositório `1-2Drive/projeto-2` é composta por 
 [Métricas em Malha Fechada]: Taxa de Colisão %, Distância Mínima, Desacelerações de Emergência
 ```
 
-### 4.1 Engenharia de Características (Feature Engineering com Pandas & NumPy)
+### 4.1 Análise Exploratória de Dados (EDA) e Tipologia de Variáveis
+Seguindo o referencial metodológico formal de ciência de dados e aprendizagem automática (AAUTIA), realizou-se uma Análise Exploratória de Dados abrangendo:
+
+#### Tipologia Estatística das Variáveis
+| Grupo de Variáveis | Atributos | Escala / Tipo Estatístico | Papel no Pipeline |
+| :--- | :--- | :--- | :--- |
+| **Metadados ($\mathcal{M}$)** | `scenario_id`, `track_id` | Categórica Nominal | Indexação e agrupamento para GroupKFold |
+| **Classe de Objeto** | `object_type` (Vehicle, Pedestrian, Cyclist) | Categórica Nominal | Prior cinemático (One-Hot Encoded) |
+| **Coordenadas Globais ($\mathcal{G}$)** | `ego_x`, `ego_y`, `agent_x`, `agent_y` | Numérica Contínua (Ratio) | Excluídas (garante invariância espacial) |
+| **Estado Cinemático** | $v_{agent}, v_{ego}, v_{x,agent}, v_{y,agent}$ | Numérica Contínua (Ratio) | Inputs de velocidade física ($X$) |
+| **Espaciais Relativas** | $x_{rel}, y_{rel}, d_{ego}, \Delta s_{long}, \Delta d_{lat}$ | Numérica Contínua (Ratio) | Disposição local em coordenadas de Frenet |
+| **Velocidades Relativas**| $v_{x,rel}, v_{y,rel}, v_{closing}$ | Numérica Contínua (Ratio) | Dinâmica de aproximação frontal/lateral |
+| **Dinâmica Angular** | $\theta_{azimuth}, \Delta \theta_{rel}, \dot{\theta}_{yaw}^{1s}$ | Numérica Contínua (Intervalo) | Direção e taxa de guinada instantânea |
+| **Métrica de Interação** | $\text{TTC}$ (*Time-To-Collision*) | Numérica Contínua (Ratio) | Margem temporal de segurança ($X$) |
+| **Janela Histórica** | $\Delta x_{past}^{1s}, \Delta y_{past}^{1s}, \bar{v}_{past}^{1s}$ | Numérica Contínua (Ratio) | Inércia e persistência temporal de movimento |
+| **Horizonte Temporal** | $h \in \{1.0\text{s}, 3.0\text{s}, 5.0\text{s}\}$ | Numérica Discreta (Ratio) | Índice do horizonte futuro de predição |
+| **Deslocamentos Futuros**| $\Delta x_h, \Delta y_h$ | Numérica Contínua (Ratio) | Alvo da regressão multi-saída ($Y_{reg}$) |
+| **Manobra Tática** | `maneuver_class` (5 classes) | Categórica Nominal / Ordinal | Alvo da classificação de intenção ($Y_{cls}$) |
+
+#### Matriz de Correlação de Pearson e Multicolinearidade
+Gerada a partir de 6.142 amostras interativas limpas (figura `feature_correlation_heatmap.png`), excluindo as variáveis-alvo:
+1. **Acoplamento Cinemático:** $v_{closing}$ apresenta forte correlação positiva com $v_{x,rel}$ ($r = 0.88$), evidenciando que a velocidade de aproximação longitudinal domina a iminência de perigo.
+2. **Continuidade Inercial:** $\bar{v}_{past}^{1s}$ e $v_{agent}$ exibem correlação $r = 0.94$, confirmando elevada suavidade temporal no tráfego.
+3. **Resiliência a Multicolinearidade:** Modelos lineares ou redes neuronais sofrem com multicolinearidade severa, ao passo que ensembles de árvores de decisão (Random Forest, HistGradientBoosting) particionam os subespaços de forma ortogonal, sendo robustos a redundâncias lineares sem perda de precisão.
+
+### 4.2 Os Cinco Pilares de Pré-processamento de Dados (Framework AAUTIA)
+1. **Data Preparation (Limpeza, Imputação e Codificação):** Filtragem de anomalias com máscaras booleanas ($v_{agent} \in [0.2, 50.0]$ m/s, $d_{ego} \le 75$ m). Trajetórias interrompidas antes dos 5.0s são mascaradas dinamicamente na função de perda (sem imputações artificiais que introduzam *leakage*). Variáveis nominais de classes de agentes são codificadas via *One-Hot Encoding*.
+2. **Data Augmentation (Transformações e Variáveis Derivadas):** Projeção para o referencial local de Frenet $(s, d)$, cálculo vetorizado de *Time-To-Collision* ($\text{TTC}$), velocidade de aproximação (*closing speed*) e derivadas de guinada.
+3. **Data Reduction (Seleção e Invariância Espacial):** Eliminação estrita de coordenadas cartesianas globais $\mathcal{G}$ e identificadores $\mathcal{M}$ para forçar invariância a rotações e translações geográficas. Remoção de veículos estacionários ($v < 0.2$ m/s).
+4. **Data Splitting (Prevenção de Fuga Temporal de Dados):** O particionamento aleatório convencional de linhas no tráfego causa fuga catastrófica por auto-correlação temporal entre passos a 10 Hz. Aplica-se partição estrita por cenários (**Scenario-Grouped Split**, 70/15/15) e **GroupKFold** com 3 folds ($\mathcal{S}_{train} \cap \mathcal{S}_{test} = \emptyset$).
+5. **Data Scaling (Eficiência Computacional no ECU Automóvel):** Embora modelos baseados em distâncias (KNN, SVM) exijam *StandardScaler* ou *MinMaxScaler*, os ensembles de árvores são invariantes a transformações monotónicas de escala. Operar com variáveis não escaladas elimina o overhead de normalização em tempo real no ECU automóvel.
+
+### 4.3 Engenharia de Características (Feature Engineering com Pandas & NumPy)
 Para cada veículo alvo $i$ no instante $t$, as variáveis são transformadas de forma vetorizada com **NumPy** e **Pandas** para o referencial local do veículo ego:
 - Posição e gaps relativos: $x_{rel}, y_{rel}$, `longitudinal_gap`, `lateral_gap`
 - Cinemática de aproximação: `closing_speed`, `ttc` (Time-To-Collision vetorial), `azimuth_angle`

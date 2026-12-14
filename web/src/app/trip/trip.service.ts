@@ -1,0 +1,189 @@
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+
+import { serverUrl } from '../sandbox/sandbox.service';
+import {
+  RoadNetwork,
+  RerouteOffer,
+  TRIP_POLL_MS,
+  TRIP_SPEEDS,
+  TrafficMetrics,
+  TripPlan,
+  TripRoute,
+  TripState,
+} from './trip.model';
+
+export type TripStatus = 'idle' | 'planning' | 'planned' | 'driving' | 'offer' | 'arrived';
+
+/**
+ * State machine of a trip: plan (alternatives) → pick one → drive (poll /step every second) →
+ * a reroute offer pauses the polling until the user answers → arrival. Every number comes from
+ * the backend.
+ */
+@Injectable({ providedIn: 'root' })
+export class TripService {
+  readonly network = signal<RoadNetwork | null>(null);
+  readonly metrics = signal<TrafficMetrics | null>(null);
+  readonly status = signal<TripStatus>('idle');
+  readonly routes = signal<TripRoute[]>([]);
+  readonly selectedId = signal<string | null>(null);
+  readonly state = signal<TripState | null>(null);
+  readonly offer = signal<RerouteOffer | null>(null);
+  /** Message of the last failed request (backend offline, ...); `retry()` repeats it. */
+  readonly error = signal<string | null>(null);
+  readonly speedIndex = signal(0);
+
+  readonly selectedRoute = computed(() => this.routes().find((r) => r.id === this.selectedId()) ?? null);
+  readonly simSeconds = computed(() => TRIP_SPEEDS[this.speedIndex()].seconds);
+
+  private readonly base = serverUrl();
+  private tripId: string | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private inFlight = false;
+  private retryAction: (() => void) | null = null;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.stopPolling());
+  }
+
+  /** Loads the road network and the forecaster metrics (both are cheap and independent). */
+  async load(): Promise<void> {
+    this.error.set(null);
+    const [network, metrics] = await Promise.allSettled([
+      this.request<RoadNetwork>('GET', '/route/network'),
+      this.request<TrafficMetrics>('GET', '/route/metrics'),
+    ]);
+    if (network.status === 'fulfilled') this.network.set(network.value);
+    else this.fail(network.reason, () => void this.load());
+    if (metrics.status === 'fulfilled') this.metrics.set(metrics.value);
+  }
+
+  async plan(origin: string, destination: string, arriveByMin: number | null): Promise<void> {
+    this.stopPolling();
+    this.error.set(null);
+    this.status.set('planning');
+    try {
+      const plan = await this.request<TripPlan>('POST', '/route/trip', {
+        origin,
+        destination,
+        arrive_by_min: arriveByMin,
+      });
+      this.tripId = plan.trip_id;
+      this.routes.set(plan.routes);
+      this.selectedId.set(plan.selected);
+      this.state.set(null);
+      this.offer.set(null);
+      this.status.set('planned');
+    } catch (err) {
+      this.status.set('idle');
+      this.fail(err, () => void this.plan(origin, destination, arriveByMin));
+    }
+  }
+
+  async select(routeId: string): Promise<void> {
+    if (this.status() !== 'planned' || !this.tripId) return;
+    try {
+      const res = await this.request<{ selected: string }>('POST', `/route/${this.tripId}/select`, { route_id: routeId });
+      this.selectedId.set(res.selected);
+    } catch (err) {
+      this.fail(err, () => void this.select(routeId));
+    }
+  }
+
+  start(): void {
+    if (this.status() !== 'planned') return;
+    this.error.set(null);
+    this.status.set('driving');
+    this.startPolling();
+  }
+
+  setSpeed(index: number): void {
+    if (index >= 0 && index < TRIP_SPEEDS.length) this.speedIndex.set(index);
+  }
+
+  async answerOffer(accept: boolean): Promise<void> {
+    const offer = this.offer();
+    if (!offer || !this.tripId) return;
+    try {
+      const state = await this.request<TripState>('POST', `/route/${this.tripId}/offer`, { offer_id: offer.id, accept });
+      this.offer.set(null);
+      this.apply(state);
+    } catch (err) {
+      this.fail(err, () => void this.answerOffer(accept));
+    }
+  }
+
+  /** Back to the planner. */
+  newTrip(): void {
+    this.stopPolling();
+    this.tripId = null;
+    this.routes.set([]);
+    this.selectedId.set(null);
+    this.state.set(null);
+    this.offer.set(null);
+    this.error.set(null);
+    this.status.set('idle');
+  }
+
+  retry(): void {
+    const action = this.retryAction;
+    this.error.set(null);
+    this.retryAction = null;
+    action?.();
+  }
+
+  /** One polling tick; public so the timer and the tests share it. */
+  async tick(): Promise<void> {
+    if (this.status() !== 'driving' || !this.tripId || this.inFlight) return;
+    this.inFlight = true;
+    try {
+      const state = await this.request<TripState>('POST', `/route/${this.tripId}/step`, { seconds: this.simSeconds() });
+      if (this.status() === 'driving') this.apply(state);
+    } catch (err) {
+      this.stopPolling();
+      this.fail(err, () => this.startPolling());
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  private apply(state: TripState): void {
+    this.state.set(state);
+    if (state.arrived) {
+      this.stopPolling();
+      this.status.set('arrived');
+    } else if (state.offer) {
+      this.stopPolling();
+      this.offer.set(state.offer);
+      this.status.set('offer');
+    } else {
+      this.status.set('driving');
+      if (!this.timer) this.startPolling();
+    }
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.timer = setInterval(() => void this.tick(), TRIP_POLL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private fail(err: unknown, retry: () => void): void {
+    const detail = err instanceof Error ? err.message : String(err);
+    this.error.set(`Cannot reach the trip server at ${this.base} (${detail}).`);
+    this.retryAction = retry;
+  }
+
+  private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    const res = await fetch(this.base + path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as T;
+  }
+}

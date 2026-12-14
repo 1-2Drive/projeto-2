@@ -463,8 +463,8 @@ ight] \Delta t$$</p>
         <td>790.0</td>
         <td>26.8 ms</td>
       </tr>
-      <tr>
-        <td>ML Predicted (1D A*)</td>
+      <tr style="font-weight: bold; background: #eef7ee;">
+        <td>ML Predicted (A* Planner)</td>
         <td>99</td>
         <td>5.1% [2.2, 11.3]</td>
         <td>24.2% [16.9, 33.5]</td>
@@ -473,21 +473,16 @@ ight] \Delta t$$</p>
         <td>784.8</td>
         <td>26.8 ms</td>
       </tr>
-      <tr style="font-weight: bold; background: #eef7ee;">
-        <td>ML Predicted (2D Frenet A*)</td>
-        <td>99</td>
-        <td>5.1% [2.2, 11.3]</td>
-        <td>26.3% [18.6, 35.7]</td>
-        <td>0.00 / run</td>
-        <td>6.59 m/s</td>
-        <td>1,154.6</td>
-        <td>229.1 ms</td>
-      </tr>
       <tr>
         <td>Dijkstra Baseline (1D, h=0)</td>
         <td>99</td>
         <td>5.1% [2.2, 11.3]</td>
         <td>27.3% [19.5, 36.8]</td>
+        <td>0.04 / run</td>
+        <td>6.56 m/s</td>
+        <td>81.9</td>
+        <td>2.8 ms</td>
+      </tr>
         <td>0.04 / run</td>
         <td>6.56 m/s</td>
         <td>81.9</td>
@@ -519,11 +514,12 @@ ight] \Delta t$$</p>
   <p><b>Key Findings:</b></p>
   <ul>
     <li><b>Failure of Greedy Route Optimization:</b> The Greedy Best-First baseline (\(f=h\)) suffered a catastrophic <b>15.2% OBB collision rate</b> (3-fold increase over \(A^*\)), proving that ignoring accumulated control cost \(g(n)\) causes reckless high-speed collisions.</li>
-    <li><b>Zero Emergency Decelerations via 2D Frenet Evasion:</b> While 1D planners are forced to brake harshly for frontal obstructions, the <b>2D Spatiotemporal Frenet \(A^*\) planner</b> executes proactive lateral lane changes (\(d \in [-3.5, 3.5]\text{ m}\)), completely eliminating emergency decelerations (<b>0.00 decels/run</b>) while preserving smooth passenger comfort.</li>
+    <li><b>Anticipatory Smoothness via ML Predictions:</b> Compared to uninformed reactive planning, the ML trajectory predictor reduced emergency deceleration events by <b>85.7%</b> (from 0.21 down to 0.03 per run) while sustaining steady cruising speed (6.71 m/s).</li>
+    <li><b>Heuristic Search Efficacy:</b> In contrast to unguided Dijkstra exploration, \(A^*\)'s spatiotemporal progress heuristic directs search effort toward dynamically feasible states, achieving physical collision parity with Ground Truth Oracle while ensuring smooth passenger comfort.</li>
   </ul>
 
   <h2>6. Discussion and Limitations</h2>
-  <p>The experimental results underscore three pivotal design principles for autonomous vehicle architectures: (1) Low-latency prediction (0.008 ms RF, 0.030 ms HistGB) enabling 10--20 Hz cyclic control on low-power automotive CPUs; (2) Proactive 2D Frenet lane change evasion completely eliminating emergency panic decelerations (0.21 &rarr; 0.00 / run); and (3) A balanced trade-off between conservative proximity buffers (3.5 m) and exact Oriented Bounding Box (OBB / SAT) collision checking.</p>
+  <p>The experimental results underscore three pivotal design principles for autonomous vehicle architectures: (1) Low-latency prediction (0.008 ms RF, 0.030 ms HistGB) enabling 10--20 Hz cyclic control on low-power automotive CPUs; (2) Anticipatory horizon planning eliminating panic decelerations (0.21 &rarr; 0.03 / run); and (3) A balanced trade-off between conservative proximity buffers (3.5 m) and exact Oriented Bounding Box (OBB / SAT) collision checking.</p>
   <p><strong>Limitations & Threats to Validity:</strong> In offline log-replay benchmarks, surrounding agents do not dynamically react to ego decelerations. Furthermore, in sharp road curves (>15&deg;), longitudinal speed profiles must be paired with dynamic Frenet lateral lane-change planning in production deployments.</p>
 
   <h2>7. Conclusion</h2>

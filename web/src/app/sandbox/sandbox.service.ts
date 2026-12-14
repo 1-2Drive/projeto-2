@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 
 import {
   ObstacleUncertainty,
@@ -15,7 +15,6 @@ import { PlanModeId } from '../models/view.model';
 import { FeedbackService } from '../services/feedback.service';
 import { PlaybackService } from '../services/playback.service';
 import { ScenarioDataService } from '../services/scenario-data.service';
-import { ViewStateService } from '../services/view-state.service';
 import { Autopilot, AutopilotSummary, Decision, Observation, PED_ID_OFFSET } from './autopilot';
 import { SIGNAL_STATE, citySignalLanes } from './city-map';
 import { SimLane, World, lightState } from './sim';
@@ -55,7 +54,7 @@ export interface LiveDecisionInfo {
   roundTripMs: number | null;
 }
 
-function serverUrl(): string {
+export function serverUrl(): string {
   const fromUrl = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('server');
   return fromUrl || DEFAULT_SERVER;
 }
@@ -70,7 +69,6 @@ function serverUrl(): string {
 export class SandboxService {
   private readonly data = inject(ScenarioDataService);
   private readonly playback = inject(PlaybackService);
-  private readonly view = inject(ViewStateService);
   private readonly feedback = inject(FeedbackService);
 
   readonly active = signal(false);
@@ -105,24 +103,19 @@ export class SandboxService {
   readonly url = serverUrl();
 
   constructor() {
-    // The ML / CV buttons choose the prediction the planner uses.
-    effect(() => {
-      const mode = this.view.mode();
-      if (this.pilot) this.pilot.source = mode === 'cv' ? 'cv' : 'ml';
-    });
     inject(DestroyRef).onDestroy(() => this.stop());
   }
 
   /** Starts a new run of the city (seed 11, as the prototype) and shows it. */
   start(seed = 11): void {
     this.stop();
-    const world = new World({ seed, agents: 32 });
+    const world = new World({ seed, agents: 32, extended: true });
     this.world = world;
     this.signalLanes = citySignalLanes(world.city);
-    if (this.view.mode() !== 'cv') this.view.setMode('ml');
     const pilot = new Autopilot(world, {
       decide: (obs) => this.decide(obs),
-      source: this.view.mode() === 'cv' ? 'cv' : 'ml',
+      pedestrians: (obs) => this.pedestrians(obs),
+      source: 'ml',
     });
     this.pilot = pilot;
     this.keptFrom = 0;
@@ -211,6 +204,19 @@ export class SandboxService {
     }
   }
 
+  /** The pedestrian model's answer for every pedestrian (the traffic yields to those about to cross). */
+  private async pedestrians(obs: object): Promise<Record<string, { uses_crosswalk: boolean; target: [number, number] }>> {
+    if (this.server() !== 'online') throw new Error('decision server offline');
+    const res = await fetch(`${this.url}/pedestrians`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(obs),
+      signal: AbortSignal.timeout(DECIDE_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`server answered ${res.status}`);
+    return res.json();
+  }
+
   private readonly frame = () => {
     const world = this.world;
     const pilot = this.pilot;
@@ -272,7 +278,7 @@ export class SandboxService {
       return t;
     };
     const tracks = [
-      ...world.vehicles.map((V) => track(V.id, 'VEHICLE', V.isEgo)),
+      ...world.vehicles.map((V) => track(V.id, V.kind === 'cyclist' ? 'CYCLIST' : 'VEHICLE', V.isEgo)),
       ...world.peds.map((p) => track(PED_ID_OFFSET + p.id, 'PEDESTRIAN', false)),
     ];
     return {
@@ -343,7 +349,7 @@ export class SandboxService {
 
     const predictions = new Map<number, Map<PredictionSource, Point2[]>>();
     for (const [id, p] of Object.entries(decision.predictions)) {
-      predictions.set(Number(id), new Map([[p.source, p.points.map(([x, y]) => ({ x, y }))]]));
+      predictions.set(Number(id), new Map([[p.source === 'none' ? 'cv' : p.source, p.points.map(([x, y]) => ({ x, y }))]]));
     }
     const uncertainty = new Map<number, ObstacleUncertainty>();
     for (const [id, u] of Object.entries(decision.uncertainty)) {
@@ -376,8 +382,8 @@ export class SandboxService {
     const t = decision.timing_ms;
     this.decision.set({
       t: t0,
-      source: obs.source,
-      stopReason: obs.stop_reason,
+      source: obs.source === 'none' ? 'cv' : obs.source,
+      stopReason: decision.stop_reason,
       mlAgents: decision.ml_agents,
       obstacles: Object.keys(decision.predictions).length,
       minDistance: decision.min_distance,

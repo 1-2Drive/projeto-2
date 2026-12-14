@@ -1,0 +1,31 @@
+{
+  "mode": "cv",
+  "seed": 10,
+  "simulatedSeconds": 300,
+  "distanceM": 755,
+  "meanSpeedKmh": 9.1,
+  "decisions": 600,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "hardBrakes": 8,
+  "maxDecelMs2": 6,
+  "rmsJerk": 7.46,
+  "egoRedLightViolations": 0,
+  "minGapM": 3.6,
+  "meanMlAgents": 0,
+  "meanDecisionMs": 370,
+  "meanFeaturesMs": 1.54,
+  "meanPredictMs": 0.02,
+  "meanPointModelsMs": 0,
+  "meanConeMs": 0,
+  "meanPlanMs": 13.58,
+  "stopReasonsAtDecisions": {
+    "red": 474,
+    "none": 90,
+    "yellow": 34,
+    "box": 2
+  },
+  "realSeconds": 223
+}

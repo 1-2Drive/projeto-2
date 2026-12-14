@@ -1,0 +1,25 @@
+{
+  "mode": "ml",
+  "seed": 2,
+  "simulatedSeconds": 300,
+  "distanceM": 854,
+  "meanSpeedKmh": 10.2,
+  "decisions": 600,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "hardBrakes": 11,
+  "maxDecelMs2": 6,
+  "rmsJerk": 8.59,
+  "egoRedLightViolations": 0,
+  "minGapM": 3.6,
+  "meanMlAgents": 5.7,
+  "meanDecisionMs": 384,
+  "stopReasonsAtDecisions": {
+    "red": 454,
+    "none": 121,
+    "yellow": 25
+  },
+  "realSeconds": 232
+}
