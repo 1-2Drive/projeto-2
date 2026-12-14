@@ -45,3 +45,19 @@ Resultados: `docs/real_traffic_results.json`.
 | | HistGB | 5.51 | 10.20 | 0.784 |
 
 HistGB vs persistência: MAE −14,0 % (+15) e −17,4 % (+30). Um modelo global (todos os sensores juntos), sem informação espacial dos vizinhos (adjacência) — margem para melhoria com features de sensores vizinhos.
+
+## Validação em 2026 (PeMS) e modo ao vivo
+`scripts/validate_pems_2026.py` descarrega os ficheiros públicos `station_5min` do PeMS D7 (1/11–9/12/2026) para os mesmos 207 detetores,
+pré-processa como o METR-LA e avalia só nas leituras reais (24 sensores bem medidos, teste 25/11–9/12). Resultados em
+`data/processed/pems2026_validation.json`:
+
+| +15 min | MAE (km/h) | Congestionado |
+|---|---|---|
+| HistGB de 2012 | 5.50 | 14.3 |
+| HistGB retreinado em 2026 | 3.32 | 6.3 |
+| Persistência | 3.27 | 6.2 |
+| Média histórica 2012 / 2026 | 12.90 / 6.81 | |
+
+O modelo de 2012 degrada-se em 2026; retreinado, iguala a persistência. Esse modelo (`data/processed/pems2026_models.joblib`, não versionado)
+prevê no modo ao vivo da Trip, que usa o feed PeMS de 5 min e os incidentes CHP (QuickMap) em tempo real.
+

@@ -51,7 +51,7 @@ function zoomFor(radiusKm: number, minSidePx: number, lat: number): number {
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   template: `<div class="geo-map-canvas"></div>`,
-  styleUrls: ['../../../node_modules/maplibre-gl/dist/maplibre-gl.css', './trip-geo-map.scss'],
+  styleUrl: './trip-geo-map.scss',
   host: { class: 'geo-map', '[class.compact]': 'compact()' },
 })
 export class TripGeoMap {

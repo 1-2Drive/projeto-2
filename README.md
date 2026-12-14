@@ -13,7 +13,7 @@ Dataset: [Waymo Open Motion Dataset](https://waymo.com/open/) (uso não comercia
 | Modelos ML | `src/models` | HistGB/RF de trajetória (ultraleves, CPU), classificador de manobra, intervalos conformais |
 | Planeador | `src/planning` | `SpeedPlanner` (A* espaço-tempo), A* 2D Frenet, avaliação em malha fechada |
 | Servidor | `scripts/serve_sandbox.py`, `src/sandbox` | FastAPI: treina os modelos no arranque e responde a `POST /decide` |
-| Trip (Waze) | `src/routing`, `web/src/app/trip` | Repete o METR-LA real (207 sensores de Los Angeles): HistGB prevê a velocidade a +15 min, A* com penalização gera rotas alternativas e propõe desvios; cartão "Model & planner" na UI. Sem dados sintéticos (`docs/real_traffic_dataset.md`). Limites: LA 2012, arestas em linha reta, ofertas de desvio raras |
+| Trip (Waze) | `src/routing`, `web/src/app/trip` | Condução numa autoestrada contínua de LA com o mapa real (OSM/MapLibre): repete o METR-LA (207 sensores, 2012), HistGB prevê a velocidade a +15 min, A* com penalização dá rotas alternativas e propõe desvios; o ego 3D é conduzido pelos modelos Waymo (mudanças de faixa, rampas com fluxo PeMS). Modo **ao vivo** ("Now"): velocidades PeMS atuais + incidentes CHP, previsão pelo modelo retreinado em 2026. Sem dados sintéticos (`docs/real_traffic_dataset.md`) |
 | UI 3D | `web/` | Angular + Three.js; o ego conduz com as decisões do servidor |
 | Artigo | `artigo_final/`, `docs/` | Relatório e documentação |
 
@@ -33,6 +33,9 @@ export WAYMO_DATA_DIR=/caminho/para/tfrecords
 .venv/bin/python scripts/serve_sandbox.py               # servidor em :8770
 cd web && npm install && npm start                      # UI em http://localhost:4200
 ```
+
+Validação do modelo de tráfego em dados PeMS de 2026 (descarrega ficheiros públicos, cria o modelo do modo ao vivo):
+`PYTHONPATH=. .venv/bin/python scripts/validate_pems_2026.py`. `PTP_NO_LIVE=1` desliga o modo ao vivo no servidor.
 
 Testes: `.venv/bin/pytest` e `cd web && npm test`. Verificação headless da simulação
 (com o servidor a correr): `cd web && node --no-warnings scripts/sandbox-loop.mjs --seconds 300 --source ml --seed 1`.
@@ -56,6 +59,8 @@ Simulação 3D headless (300 s, seeds 1, 5, 6, 7): depois de verificar o plano n
 4 (CV), todas por avanço lento contra uma fila parada. Uma seed de CV passou um semáforo vermelho.
 
 ## Limitações conhecidas
+
+- Trip: só 23 dos 207 sensores METR-LA têm leituras reais no PeMS atual (os restantes são imputados pelo PeMS); os incidentes CHP só existem ao vivo e não penalizam o planeador; as poupanças dos desvios são de poucos minutos.
 
 - `data/processed/train|val|test.csv` não são derivados do `predict_to_plan_samples.csv` atual
   (versões diferentes do pré-processamento): o servidor usa o segundo e `run_predict_to_plan.py` os primeiros.
