@@ -88,3 +88,7 @@
 \setlength{\floatsep}{8pt plus 2pt minus 2pt}
 \setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
 \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+
+% Não preferir quebrar a página antes de um título: evita espaços em branco no fundo
+% das páginas quando a seguir vem uma tabela que só cabe na página seguinte.
+\makeatletter\@secpenalty=0\makeatother
