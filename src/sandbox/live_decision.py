@@ -423,6 +423,17 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: O
         obs = {**obs, "agents": list(obs.get("agents", [])) + extra}
     t2 = time.perf_counter()
     s, v, a, xy, min_dist, plan, stop = plan_route(obs, trajectories)
+    # Other paths for the ego (e.g. the lanes beside it): the same predictions, one more plan each.
+    alternatives = []
+    for alt in obs.get("alt_paths") or []:
+        _, v_alt, _, _, d_alt, plan_alt, _ = plan_route({**obs, "path": alt}, trajectories)
+        alternatives.append(
+            {
+                "feasible": bool(plan_alt.feasible),
+                "mean_v": round(float(np.mean(v_alt)), 3),
+                "min_distance": None if not np.isfinite(d_alt) else round(d_alt, 2),
+            }
+        )
     t3 = time.perf_counter()
     return {
         "plan": [
@@ -439,6 +450,7 @@ def decide(obs: Dict[str, Any], models: Optional[BenchmarkModels], ped_models: O
         "ml_agents": sum(1 for s_ in used.values() if s_ == "ml"),
         "expansions": plan.expanded,
         "feasible": bool(plan.feasible),
+        "alternatives": alternatives,
         "timing_ms": {
             "features": round((t1 - t0) * 1000, 2),
             "predict": round((t2 - t1) * 1000, 2),

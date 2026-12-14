@@ -58,6 +58,13 @@ ML, A* 2D (Frenet) & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0 & 221 \\
 Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a previsão aprendida e a velocidade constante a diferença
 \emph{não} é significativa. O A* 2D é o único sem travagens bruscas, com oito vezes mais tempo.
 
+\subsection{Modo Trip}
+
+No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é \un{4,79}{km/h}, contra 5,57 da persistência ($-14$\,\%, $R^2=0{,}84$);
+em dados PeMS de 2026 é 5,5 contra 3,3, e o modelo retreinado iguala a persistência e serve o modo ao vivo.
+Em seis viagens, os desvios pouparam \un{1,3--3,5}{min} (chegada no ETA).
+
+
 \subsection{Sistema de ponta a ponta}
 
 O sistema completo corre numa cidade sintética com semáforos, tráfego IDM e peões que esperam um tempo aleatório e atravessam

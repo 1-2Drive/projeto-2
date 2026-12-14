@@ -145,6 +145,12 @@ seguintes, com limiar (0,45) aprendido nos dados; um modelo de regressão prevê
 velocidade constante. Se a probabilidade ultrapassa o limiar, acrescenta-se uma trajetória que atravessa a passadeira
 à velocidade aprendida. Para o planeador, é mais um obstáculo.
 
+\subsection{Modo Trip: rotas em tráfego real}
+
+O modo Trip repete o METR-LA~\cite{li2018dcrnn} (207 sensores de Los Angeles, 2012), com divisão temporal (70/10/20\,\%) e sem dados sintéticos.
+Um \emph{HistGradientBoosting} prevê a velocidade de cada sensor aos \un{15}{min}; no grafo do DCRNN, o A* dá a rota mais rápida e a penalização~\cite{abraham2013alternative}
+as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa o PeMS e os incidentes da CHP; o ego 3D é conduzido pelos modelos do Waymo.
+
 \subsection{Planeador}
 
 Usam-se dois planeadores A* sobre a decomposição caminho-velocidade (\cref{sec:planeamento}). O do
