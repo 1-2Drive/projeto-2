@@ -8,6 +8,9 @@
 } @else {
   <div class="right-col">
     <app-hud />
+    @if (view.camera() === 'cockpit') {
+      <app-cockpit-panel />
+    }
     <app-planning-panel />
   </div>
 

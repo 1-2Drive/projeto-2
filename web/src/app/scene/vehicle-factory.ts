@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { Cabin } from './cockpit';
 import { loadPersonGeometry } from './look/pedestrian-walk';
 import {
   EGO_LENGTH,
@@ -37,6 +38,8 @@ export class VehicleFactory {
   private ego: { group: THREE.Group; rig: WheelRig } | null = null;
   private clio: { template: THREE.Group; rig: WheelRig; length: number; width: number; height: number } | null = null;
   personGeometry: THREE.BufferGeometry | null = null;
+  /** The Urus's size and driver side once it has loaded, for the driver-seat camera. */
+  egoCabin: Cabin | null = null;
   /** Called whenever a model arrives, so that layers can swap their placeholders. */
   onChange: () => void = () => undefined;
 
@@ -54,6 +57,7 @@ export class VehicleFactory {
           const group = new THREE.Group();
           group.add(n.group);
           this.ego = { group, rig: rigUrus(group) };
+          this.egoCabin = { length: n.dims.L, width: n.dims.W, height: n.dims.H, side: n.side };
           this.onChange();
         })
         .catch((err) => {

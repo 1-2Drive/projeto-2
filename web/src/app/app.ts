@@ -1,6 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, effect, inject } from '@angular/core';
 
+import { CockpitPanel } from './components/cockpit-panel/cockpit-panel';
 import { Credits } from './components/credits/credits';
 import { Hud } from './components/hud/hud';
 import { PlanningPanel } from './components/planning-panel/planning-panel';
@@ -17,7 +18,7 @@ import { Trip } from './trip/trip';
 @Component({
   selector: 'app-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, Viewer, Credits, ModeSwitch, Hud, PlanningPanel, Toolbar, Trip],
+  imports: [DecimalPipe, Viewer, Credits, ModeSwitch, Hud, PlanningPanel, CockpitPanel, Toolbar, Trip],
   templateUrl: './app.html',
   styleUrl: './app.scss',
   host: { '(window:keydown)': 'onKey($event)' },
@@ -51,6 +52,8 @@ export class App {
     const key = event.key;
     if (key.toLowerCase() === 'c') {
       this.view.cycleCamera();
+    } else if (key.toLowerCase() === 'e') {
+      this.view.toggleCockpit();
     } else if (key === ' ') {
       this.playback.toggle();
     } else {

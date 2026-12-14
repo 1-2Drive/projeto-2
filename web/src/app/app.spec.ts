@@ -46,12 +46,12 @@ describe('App', () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const buttons = Array.from(fixture.nativeElement.querySelectorAll('app-toolbar button')) as HTMLButtonElement[];
-    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Orbit', 'Chase', 'Top', 'Pause', '1×']);
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Orbit', 'Chase', 'Top', 'Driver seat', 'Pause', '1×']);
     const pressed = buttons.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent?.trim());
     expect(pressed).toEqual(['Chase']);
     // The label says what it does; aria-pressed as well would read "Pause, pressed".
-    expect(buttons[3].hasAttribute('aria-pressed')).toBe(false);
-    expect(buttons[3].classList).toContain('on');
+    expect(buttons[4].hasAttribute('aria-pressed')).toBe(false);
+    expect(buttons[4].classList).toContain('on');
 
     buttons[2].click(); // Top
     await fixture.whenStable();
@@ -98,13 +98,27 @@ describe('App', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
     expect(view.camera()).toBe('top');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'C' }));
-    expect(view.camera()).toBe('orbit');
+    expect(view.camera()).toBe('cockpit');
 
     const input = document.createElement('input');
     document.body.appendChild(input);
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
-    expect(view.camera()).toBe('orbit');
+    expect(view.camera()).toBe('cockpit');
     input.remove();
+  });
+
+  it('goes in and out of the driver seat with the E key, with its calibration panel', async () => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const view = TestBed.inject(ViewStateService);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('app-cockpit-panel')).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }));
+    expect(view.camera()).toBe('cockpit');
+    await fixture.whenStable();
+    expect(el.querySelectorAll('app-cockpit-panel input[type=range]')).toHaveLength(3);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'E' }));
+    expect(view.camera()).toBe('chase');
   });
 
   it('pauses and plays from the keyboard', async () => {
