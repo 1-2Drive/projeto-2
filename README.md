@@ -21,6 +21,17 @@ Os modelos são treinados a partir de `data/processed/predict_to_plan_samples.cs
 cenário, afinação por validação cruzada, calibração dos intervalos). Nada é fixo no código.
 Os TFRecords originais nunca são alterados (só lidos).
 
+## Dados
+
+- **Tráfego real de LA (modo Trip)**, versionado em `data/raw/traffic/`: METR-LA 2012
+  (`metr-la.h5`, `adj_mx.pkl`, `sensor_locations.csv`, 207 sensores) e PeMS D7 de 2026
+  (`pems_d7_2026/`, ficheiros diários públicos da Caltrans).
+- **Waymo Open Motion Dataset (modo City e modelos)**: os 14 TFRecords usados (`training.tfrecord-00000..00009`,
+  `training_20s.tfrecord-00000..00001`, `testing.tfrecord-00000`, `validation.tfrecord-00000`, ~4,9 GB) não estão
+  no repositório, porque a licença da Waymo não permite redistribuí-los e cada ficheiro excede o limite do GitHub.
+  Descarregar em <https://waymo.com/open/download/> (conta Google + aceitar a licença) e apontar `WAYMO_DATA_DIR`
+  para a pasta. As amostras já extraídas para treino (`data/processed/*_samples.csv`, `train/val/test.csv`) estão versionadas.
+
 ## Como correr
 
 ```bash

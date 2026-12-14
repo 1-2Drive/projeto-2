@@ -1,5 +1,7 @@
 # Raw data protection - Waymo raw TFRecord dataset must not be committed
-data/raw/
+# (licence forbids redistribution). Public traffic data (METR-LA, PeMS) is versioned.
+data/raw/*
+!data/raw/traffic/
 *.tfrecord
 *.tfrecord*
 *.tfrecords
