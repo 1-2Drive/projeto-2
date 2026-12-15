@@ -110,6 +110,28 @@ describe('SandboxService', () => {
     expect(TestBed.inject(FeedbackService).toastText()).toContain('serve_sandbox.py');
   });
 
+  it('holds simulated time at 1× while an online server owes a usable plan', async () => {
+    serve(true);
+    const sandbox = TestBed.inject(SandboxService);
+    sandbox.start();
+    await sandbox.checkServer();
+    const state = sandbox as unknown as {
+      frame(): void; last: number; rafId: number;
+      pilot: { inFlight: boolean; world: { t: number } };
+    };
+    cancelAnimationFrame(state.rafId);
+    state.pilot.inFlight = true;
+    state.last = performance.now() - 100;
+    state.frame();
+    expect(state.pilot.world.t).toBe(0);
+    expect(sandbox.waitingForDecision()).toBe(true);
+    cancelAnimationFrame(state.rafId);
+    state.pilot.inFlight = false;
+    state.last = performance.now() - 100;
+    state.frame();
+    expect(state.pilot.world.t).toBeGreaterThan(0);
+  });
+
   it('always plans with the ML predictions, and stops cleanly', () => {
     serve(true);
     const sandbox = TestBed.inject(SandboxService);

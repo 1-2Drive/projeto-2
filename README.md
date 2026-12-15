@@ -50,6 +50,11 @@ Validação do modelo de tráfego em dados PeMS de 2026 (descarrega ficheiros p�
 
 Testes: `.venv/bin/pytest` e `cd web && npm test`. Verificação headless da simulação
 (com o servidor a correr): `cd web && node --no-warnings scripts/sandbox-loop.mjs --seconds 300 --source ml --seed 1`.
+Para guardar os tempos, as manobras e as infrações da City, acrescentar
+`--output ../reports/city/minha-execucao.json --strict`. O modo `--strict` devolve um código de erro
+se detetar um contacto, uma infração de vermelho ou STOP, falhas nos pedidos de decisão ou nenhuma passagem concluída.
+Os casos `--case stop-left` e `--case red-right` reproduzem manobras em cruzamentos sem outros agentes.
+Os resultados da comparação estão em [reports/city/README.md](reports/city/README.md).
 
 ## Resultados validados
 

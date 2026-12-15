@@ -77,6 +77,7 @@ export class SandboxService {
   readonly decision = signal<LiveDecisionInfo | null>(null);
   /** True while the ego follows a recent plan; false while the demo's IDM drives it. */
   readonly following = signal(false);
+  readonly waitingForDecision = signal(false);
   /** Age of the latest plan in simulated seconds, or null before the first one. */
   readonly planAge = signal<number | null>(null);
   /**
@@ -152,6 +153,7 @@ export class SandboxService {
     this.planAge.set(null);
     this.simRate.set(null);
     this.following.set(false);
+    this.waitingForDecision.set(false);
     this.data.planFollowed.set(false);
   }
 
@@ -224,11 +226,13 @@ export class SandboxService {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
-    // Faster than real time, the simulation waits for each decision (as web/scripts/sandbox-loop.mjs
-    // does): otherwise the server's latency, times the speed, would make every plan stale on arrival.
-    const lockstep = this.playback.speed() > 1;
+    // At higher speeds wait for every decision. At 1× keep moving while the current plan is
+    // usable, then wait for the pending answer instead of switching briefly to IDM.
+    const waitingForPlan = () => pilot.inFlight && (
+      this.playback.speed() > 1 || (this.server() === 'online' && !pilot.following())
+    );
     const simBefore = world.t;
-    if (this.playback.playing() && !(lockstep && pilot.inFlight)) {
+    if (this.playback.playing() && !waitingForPlan()) {
       this.acc += dt * this.playback.speed();
       let n = 0;
       while (this.acc >= SIM_DT && n++ < 30) {
@@ -237,11 +241,13 @@ export class SandboxService {
         this.acc -= SIM_DT;
         if (pilot.needsDecision()) {
           const t0 = world.t;
-          pilot.replan().then(() => this.onDecision(t0));
-          if (lockstep && pilot.inFlight) {
-            this.acc = 0;
-            break;
-          }
+          pilot.replan().then(() => {
+            if (this.pilot === pilot) this.onDecision(t0);
+          });
+        }
+        if (waitingForPlan()) {
+          this.acc = 0;
+          break;
         }
       }
     } else {
@@ -257,6 +263,7 @@ export class SandboxService {
     this.playback.time.set(Math.max(0, Math.min(latest, world.t * 10 - 1)));
     const following = pilot.following();
     this.following.set(following);
+    this.waitingForDecision.set(this.playback.playing() && waitingForPlan());
     this.data.planFollowed.set(following);
     this.summaryClock += dt;
     if (this.summaryClock > 0.5) {

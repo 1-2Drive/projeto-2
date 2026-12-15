@@ -1,0 +1,99 @@
+{
+  "mode": "ml",
+  "seed": 1,
+  "simulatedSeconds": 45,
+  "distanceM": 204,
+  "meanSpeedKmh": 16.3,
+  "decisions": 90,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "contactLog": [],
+  "hardBrakes": 1,
+  "maxDecelMs2": 4.67,
+  "rmsJerk": 3.99,
+  "egoRedLightViolations": 0,
+  "egoStopSignRuns": 0,
+  "events": 0,
+  "minGapM": 3.6,
+  "meanMlAgents": 8,
+  "meanDecisionMs": 268,
+  "meanFeaturesMs": 2.14,
+  "meanPredictMs": 24.22,
+  "meanPointModelsMs": 3.71,
+  "meanConeMs": 4.34,
+  "meanPlanMs": 23.75,
+  "stopReasonsAtDecisions": {
+    "none": 82,
+    "box": 8
+  },
+  "realSeconds": 25.29,
+  "scenario": "city",
+  "safety": {
+    "contactsAt60Hz": 0,
+    "redLightsAtBumper": 0,
+    "missedStops": 0,
+    "passed": true
+  },
+  "contactsAt60Hz": [],
+  "instances": [
+    {
+      "id": 1,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "0,0:E",
+      "startSimS": 3.067,
+      "durationSimS": 12.933,
+      "entry": {
+        "t": 12.85,
+        "signal": "stop",
+        "speedMs": 2.004
+      },
+      "continuousStopS": 2.667,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 2,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "0,-1:S",
+      "startSimS": 19.283,
+      "durationSimS": 14.5,
+      "entry": {
+        "t": 30.083,
+        "signal": "stop",
+        "speedMs": 1.458
+      },
+      "continuousStopS": 2.8,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 3,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "0,-2:S",
+      "startSimS": 36.2,
+      "durationSimS": 5.8,
+      "entry": {
+        "t": 39.25,
+        "signal": "yellow",
+        "speedMs": 5.32
+      },
+      "continuousStopS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    }
+  ]
+}

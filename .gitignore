@@ -10,6 +10,7 @@ data/raw/*
 # Environment and Python
 .env
 .venv/
+.venv-*/
 env/
 venv/
 __pycache__/

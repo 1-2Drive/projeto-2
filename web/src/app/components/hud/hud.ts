@@ -17,7 +17,7 @@ import { ScenarioDataService } from '../../services/scenario-data.service';
       <dt>Speed</dt>
       <dd>{{ egoSpeedKmh() === null ? '–' : (egoSpeedKmh() | number: '1.0-0') + ' km/h' }}</dd>
       <dt>State</dt>
-      <dd>{{ sandbox.following() ? 'A* plan' : 'IDM' }}</dd>
+      <dd>{{ sandbox.following() ? 'A* plan' : sandbox.waitingForDecision() ? 'Waiting for plan' : 'IDM' }}</dd>
       <dt>Collisions · red lights</dt>
       <dd>{{ sandbox.summary() ? sandbox.summary()!.collisions + ' · ' + sandbox.summary()!.egoRedLightViolations : '–' }}</dd>
     </dl>

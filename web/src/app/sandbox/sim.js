@@ -834,6 +834,7 @@ export class World {
     const L = this.city.lanes;
     for (const V of this.vehicles) if (!V.isEgo || this.egoCruising()) this.#ensureQueue(V);
     for (const V of this.vehicles) V.acc = this.#accel(V);
+    this.#brakeForEgoStop(dt);
     for (const V of this.vehicles) {
       V.v = Math.max(0, V.v + V.acc * dt);
       V.s += V.v * dt;
@@ -853,6 +854,7 @@ export class World {
           if (V.isEgo) this.stats.egoStopSignRuns++;
         }
         V.dwell = 0;
+        V.stopDone = undefined;
         V.s -= lane.length;
         V.lane = V.queue.shift();
       }
@@ -880,20 +882,43 @@ export class World {
     }
   }
 
+  /** Keep the bumper behind an unreleased STOP while the discrete plan is being followed. */
+  #brakeForEgoStop(dt) {
+    const V = this.ego;
+    const lane = this.city.lanes[V.lane];
+    if (lane.kind !== 'road' || V.stopDone === lane.id || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
+    const room = Math.max(0, lane.length - V.s - V.length / 2 - 0.5);
+    // Position tracking and the plan's jerk filter can delay braking. Leave a margin by starting at
+    // 2.5 m/s², then bound the next integration step as the bumper approaches the clearance.
+    const speed = Math.min(Math.sqrt(2 * 2.5 * room), room / dt);
+    const suggestedSpeed = V.v + V.acc * dt;
+    if (suggestedSpeed > speed) V.acc = Math.min(V.acc, Math.max(-6, (speed - V.v) / dt));
+  }
+
   /** Stop sign: stop at the line, wait 2 s, and go when nobody is in the junction and nobody has waited longer. */
   #stopSign(V, dt) {
     const lane = this.city.lanes[V.lane];
     if (lane.kind !== 'road' || V.stopDone === V.lane || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
     const toLine = lane.length - V.s - V.length / 2;
-    if (toLine > 6 || V.v > 0.3) {
-      if (toLine > 6) V.dwell = 0;
+    if (toLine < 0 || toLine > 6 || V.v > 0.3) {
+      V.dwell = 0;
       return;
     }
     V.dwell = (V.dwell ?? 0) + dt;
     if (V.dwell < 2) return;
     const inter = lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
     const L = this.city.lanes;
-    const busy = this.vehicles.some((W) => W !== V && ((L[W.lane].kind === 'connector' && L[W.lane].inter === inter) || (W.dwell > V.dwell && W.dwell > 2 && L[W.lane].kind === 'road' && L[W.lane].approachKey.startsWith(`${inter}:`))));
+    const busy = this.vehicles.some((W) => {
+      if (W === V) return false;
+      const approach = L[W.lane];
+      if (approach.kind === 'connector') return approach.inter === inter;
+      if (!approach.approachKey.startsWith(`${inter}:`)) return false;
+      if (W.dwell > V.dwell && W.dwell > 2) return true;
+      // On a side street, allow time to clear the junction before priority traffic arrives.
+      if (lightState(this.city, approach.approachKey, this.t) !== 'free' || W.v <= 0.3) return false;
+      const frontToLine = approach.length - W.s - W.length / 2;
+      return frontToLine <= 8 + W.v * 3;
+    });
     if (!busy) V.stopDone = V.lane;
   }
 

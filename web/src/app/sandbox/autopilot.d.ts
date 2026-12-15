@@ -64,6 +64,7 @@ export interface AutopilotSummary {
   maxDecelMs2: number;
   rmsJerk: number;
   egoRedLightViolations: number;
+  egoStopSignRuns: number;
   minGapM: number | null;
   meanMlAgents: number;
   meanDecisionMs: number;

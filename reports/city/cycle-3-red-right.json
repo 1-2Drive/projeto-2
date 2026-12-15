@@ -1,0 +1,76 @@
+{
+  "mode": "ml",
+  "seed": 11,
+  "simulatedSeconds": 24,
+  "distanceM": 74,
+  "meanSpeedKmh": 11.1,
+  "decisions": 48,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "contactLog": [],
+  "hardBrakes": 0,
+  "maxDecelMs2": 2.7,
+  "rmsJerk": 2.53,
+  "egoRedLightViolations": 0,
+  "egoStopSignRuns": 0,
+  "events": 0,
+  "minGapM": null,
+  "meanMlAgents": 0,
+  "meanDecisionMs": 291,
+  "meanFeaturesMs": 0.93,
+  "meanPredictMs": 0.25,
+  "meanPointModelsMs": 0,
+  "meanConeMs": 0,
+  "meanPlanMs": 36.97,
+  "stopReasonsAtDecisions": {
+    "red": 22,
+    "none": 26
+  },
+  "realSeconds": 13.993,
+  "scenario": "red-right",
+  "safety": {
+    "contactsAt60Hz": 0,
+    "redLightsAtBumper": 0,
+    "missedStops": 0,
+    "passed": true
+  },
+  "contactsAt60Hz": [],
+  "instances": [
+    {
+      "id": 1,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "-2,-2:W",
+      "startSimS": 0.017,
+      "durationSimS": 14.883,
+      "entry": {
+        "t": 11.683,
+        "signal": "green",
+        "speedMs": 1.751
+      },
+      "continuousStopS": 5.167,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 2,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "-2,-1:N",
+      "startSimS": 18.2,
+      "durationSimS": 5.8,
+      "entry": null,
+      "continuousStopS": 0.333,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": false,
+      "score": null
+    }
+  ]
+}

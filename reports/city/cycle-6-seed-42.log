@@ -1,0 +1,58 @@
+t=30 s  95 m  11.4 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=60 s  165 m  9.9 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=90 s  297 m  11.9 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=120 s  374 m  11.2 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=150 s  513 m  12.3 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=180 s  713 m  14.3 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=210 s  816 m  14 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=240 s  859 m  12.9 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=270 s  997 m  13.3 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=300 s  1110 m  13.3 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=330 s  1201 m  13.1 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=360 s  1256 m  12.6 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=390 s  1379 m  12.7 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=420 s  1454 m  12.5 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=450 s  1548 m  12.4 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=480 s  1638 m  12.3 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=510 s  1647 m  11.6 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=540 s  1659 m  11.1 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+t=570 s  1659 m  10.5 km/h  collisions 0  ego red 0  min gap 3.6 m  fallback 0.0%
+{
+  "mode": "ml",
+  "seed": 42,
+  "simulatedSeconds": 600,
+  "distanceM": 1786,
+  "meanSpeedKmh": 10.7,
+  "decisions": 1200,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "contactLog": [],
+  "hardBrakes": 26,
+  "maxDecelMs2": 6,
+  "rmsJerk": 7.27,
+  "egoRedLightViolations": 0,
+  "egoStopSignRuns": 0,
+  "events": 4,
+  "minGapM": 3.6,
+  "meanMlAgents": 8.5,
+  "meanDecisionMs": 410,
+  "meanFeaturesMs": 1.46,
+  "meanPredictMs": 21.32,
+  "meanPointModelsMs": 2.87,
+  "meanConeMs": 3.47,
+  "meanPlanMs": 18.47,
+  "stopReasonsAtDecisions": {
+    "none": 685,
+    "yellow": 27,
+    "red": 447,
+    "box": 41
+  },
+  "realSeconds": 502.586,
+  "contactsAt60Hz": 0,
+  "redLightsAtBumper": 0,
+  "missedStops": 0,
+  "passed": true,
+  "instances": 27
+}
