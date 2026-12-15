@@ -9,7 +9,7 @@
 
 import { Autopilot } from '../src/app/sandbox/autopilot.js';
 import { lightState, pointAt, World } from '../src/app/sandbox/sim.js';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { CityAudit } from './city-audit.mjs';
 
 const args = Object.fromEntries(
@@ -55,6 +55,7 @@ if (!Number.isFinite(SECONDS) || SECONDS <= 0 || !Number.isInteger(SEED)) {
 }
 const audit = new CityAudit(world);
 
+const traceRange = args.trace && args['trace-from'] ? [Number(args['trace-from']), Number(args['trace-to'] ?? SECONDS)] : null;
 const stopReasons = {};
 const started = Date.now();
 let nextReport = 30;
@@ -64,9 +65,19 @@ for (let i = 0; i < Math.round(SECONDS / DT); i++) {
     const reason = world.stopLineAhead(world.ego)?.reason ?? 'none';
     stopReasons[reason] = (stopReasons[reason] ?? 0) + 1;
     await pilot.replan();
+    if (args.strict && pilot.lastError) throw new Error('City decision failed; refusing a fallback validation', { cause: pilot.lastError });
   }
   world.step(DT);
   pilot.tick(DT);
+  if (traceRange && world.t >= traceRange[0] && world.t <= traceRange[1] && i % 15 === 0) {
+    const e = world.ego;
+    const near = world.peds.map((p) => ({ id: p.id, x: +p.x.toFixed(2), y: +p.y.toFixed(2), v: +(p.v ?? 0).toFixed(2), mode: p.mode, crossing: p.crossing, state: p.state, d: Math.hypot(p.x - e.x, p.y - e.y) }))
+      .sort((a, b) => a.d - b.d).slice(0, 3).map((p) => ({ ...p, d: +p.d.toFixed(2) }));
+    const watch = String(args['trace-vehicles'] ?? '').split(',').filter(Boolean).map(Number)
+      .map((id) => world.vehicles.find((V) => V.id === id)).filter(Boolean)
+      .map((V) => ({ id: V.id, x: +V.x.toFixed(2), y: +V.y.toFixed(2), v: +V.v.toFixed(2), lane: V.lane, s: +V.s.toFixed(2), acc: +V.acc?.toFixed(2) }));
+    appendFileSync(args.trace, JSON.stringify({ t: +world.t.toFixed(2), ego: { x: +e.x.toFixed(2), y: +e.y.toFixed(2), v: +e.v.toFixed(2), lane: e.lane, s: +e.s?.toFixed(2), yaw: +(e.yaw ?? e.heading ?? 0).toFixed(2) }, stop: world.stopLineAhead(e) ?? null, near, watch, dec: pilot.plan?.decision }) + '\n');
+  }
   audit.sample(DT);
   while (contactsReported < audit.contacts.length) {
     console.log('contact:', JSON.stringify(audit.contacts[contactsReported++]));
@@ -75,6 +86,8 @@ for (let i = 0; i < Math.round(SECONDS / DT); i++) {
     nextReport += 30;
     const s = pilot.summary();
     console.log(`t=${world.t.toFixed(0)} s  ${s.distanceM} m  ${s.meanSpeedKmh} km/h  collisions ${s.collisions}  ego red ${s.egoRedLightViolations}  min gap ${s.minGapM} m  fallback ${(s.fallbackShare * 100).toFixed(1)}%`);
+    if (args.snapshot) writeFileSync(args.snapshot, JSON.stringify({ t: world.t, ego: world.ego,
+      vehicles: world.vehicles, peds: world.peds, decision: pilot.plan?.decision }, null, 2) + '\n');
   }
 }
 const summary = { mode: args.idm ? 'idm' : SOURCE, seed: SEED, ...pilot.summary(), stopReasonsAtDecisions: stopReasons, realSeconds: (Date.now() - started) / 1000 };

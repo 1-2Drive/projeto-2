@@ -539,12 +539,36 @@ export class World {
     return best;
   }
 
+  /**
+   * Physical last line of defence for the ego: whatever the planner asks for, it neither accelerates
+   * towards nor drives into a person standing in the strip it is about to sweep. The pedestrian model
+   * can miss someone (e.g. a person who stopped for the car and now stands in front of it); the
+   * pedestrians, for their part, wait or walk round a car that has stopped (see #updatePeds), so this
+   * cannot deadlock against them.
+   */
+  #pedGuard(V, a) {
+    const cos = Math.cos(V.heading), sin = Math.sin(V.heading);
+    const stopDist = V.v * V.v / (2 * 4);
+    let gapMin = Infinity;
+    for (const p of this.peds) {
+      const dx = p.x - V.x, dy = p.y - V.y;
+      const gap = dx * cos + dy * sin - V.length / 2 - 0.3;
+      const across = Math.abs(-dx * sin + dy * cos);
+      if (gap < -0.8 || across > V.width / 2 + 0.6 || gap > stopDist + 1.5) continue;
+      gapMin = Math.min(gapMin, Math.max(gap, 0));
+    }
+    if (gapMin === Infinity) return a;
+    if (V.v <= 0.05) return Math.min(a, 0);
+    const brake = V.v * V.v / (2 * Math.max(gapMin - 0.5, 0.05));
+    return Math.min(a, -Math.min(9, brake));
+  }
+
   #accel(V) {
     const L = this.city.lanes;
     if (V.isEgo && this.status === 'arrived') return V.v > 0 ? -Math.min(4, 1 + V.v) : 0;
     if (V.isEgo && this.egoControl) {
       const a = this.egoControl(V);
-      if (a !== null && a !== undefined) return a;
+      if (a !== null && a !== undefined) return this.#pedGuard(V, a);
     }
 
     if (V.halt) {
@@ -598,7 +622,11 @@ export class World {
         if (W === V || W.v > 2 || Math.hypot(W.x - V.x, W.y - V.y) > 30 || L[W.lane].kind !== 'connector' || W.lane === V.lane) continue;
         for (let off = 1; off <= 25; off += 1) {
           const q = this.pathPoint(V, off);
-          if (Math.hypot(q.x - W.x, q.y - W.y) <= 2.6) {
+          const dx = q.x - W.x, dy = q.y - W.y;
+          const along = dx * Math.cos(W.heading) + dy * Math.sin(W.heading);
+          const across = -dx * Math.sin(W.heading) + dy * Math.cos(W.heading);
+          const margin = V.width / 2 + 0.3;
+          if (Math.abs(along) <= W.length / 2 + margin && Math.abs(across) <= W.width / 2 + margin) {
             const g = off - V.length / 2 - W.length / 4;
             if (g < gap) {
               gap = Math.max(g, 0.05);
@@ -753,12 +781,63 @@ export class World {
     for (const p of this.peds) {
       if (p.cross) {
         const c = p.cross;
-        if (this.extended && dt > 0 && c.done < 1.5) {
+        const blockedBy = (x, y, margin = 0.6) => this.vehicles.find((V) => {
+          const dx = x - V.x, dy = y - V.y;
+          const along = dx * Math.cos(V.heading) + dy * Math.sin(V.heading);
+          const across = -dx * Math.sin(V.heading) + dy * Math.cos(V.heading);
+          return Math.abs(along) < V.length / 2 + margin && Math.abs(across) < V.width / 2 + margin;
+        });
+        if (c.detour?.length) {
+          const target = c.detour[0];
+          const distance = Math.hypot(target.x - p.x, target.y - p.y);
+          const step = Math.min(c.speed * dt, distance);
+          const nx = p.x + (target.x - p.x) * step / Math.max(distance, 1e-9);
+          const ny = p.y + (target.y - p.y) * step / Math.max(distance, 1e-9);
+          if (blockedBy(nx, ny, 0.45)) {
+            // The car moved after the detour was planned (a turning car sweeps a different strip): plan it again, wider.
+            p.v = 0;
+            c.detourBlocked = (c.detourBlocked ?? 0) + dt;
+            if (c.detourBlocked > 1.5) {
+              c.detour = null;
+              c.detourBlocked = 0;
+              c.replans = (c.replans ?? 0) + 1;
+            }
+            continue;
+          }
+          c.detourBlocked = 0;
+          p.heading = Math.atan2(target.y - p.y, target.x - p.x);
+          p.x = nx;
+          p.y = ny;
+          p.v = c.speed;
+          if (distance <= step + 1e-9) c.detour.shift();
+          if (!c.detour.length) {
+            c.done = c.resumeAt;
+            p.heading = Math.atan2(c.y1 - c.y0, c.x1 - c.x0);
+          }
+          continue;
+        }
+        if (this.extended && dt > 0) {
           // A person does not walk into the side of a car that is right there.
           const f1 = Math.min(1, (c.done + c.speed * 0.8) / c.len);
           const nx = c.x0 + (c.x1 - c.x0) * f1;
           const ny = c.y0 + (c.y1 - c.y0) * f1;
-          if (this.vehicles.some((V) => Math.hypot(V.x - nx, V.y - ny) < V.length / 2 + 1.2 && Math.hypot(V.x - p.x, V.y - p.y) > V.length / 2 + 0.9)) {
+          const obstacle = blockedBy(nx, ny);
+          if (obstacle) {
+            // A stationary vehicle can occupy the crossing indefinitely. Walk around its
+            // nearest end, checking each actual step, then rejoin the original crossing.
+            if (obstacle.v <= 0.3) {
+              const ux = (c.x1 - c.x0) / c.len, uy = (c.y1 - c.y0) / c.len;
+              const vx = -uy, vy = ux;
+              const dx = obstacle.x - c.x0, dy = obstacle.y - c.y0;
+              const radius = (x, y) => Math.abs(x * Math.cos(obstacle.heading) + y * Math.sin(obstacle.heading)) * obstacle.length / 2
+                + Math.abs(-x * Math.sin(obstacle.heading) + y * Math.cos(obstacle.heading)) * obstacle.width / 2 + 0.8 + Math.min(2.4, 0.6 * (c.replans ?? 0));
+              const lateral = dx * vx + dy * vy;
+              const offset = lateral + (lateral > 0 ? -1 : 1) * radius(vx, vy);
+              const resume = Math.min(c.len - 0.01, Math.max(c.done, dx * ux + dy * uy + radius(ux, uy)));
+              const at = (s, off) => ({ x: c.x0 + ux * s + vx * off, y: c.y0 + uy * s + vy * off });
+              c.detour = [at(c.done, offset), at(resume, offset), at(resume, 0)];
+              c.resumeAt = resume;
+            }
             p.v = 0;
             continue;
           }
@@ -882,12 +961,22 @@ export class World {
     }
   }
 
-  /** Keep the bumper behind an unreleased STOP while the discrete plan is being followed. */
+  /** Bound plan tracking at stop lines, including a feasible stop on yellow. */
   #brakeForEgoStop(dt) {
     const V = this.ego;
     const lane = this.city.lanes[V.lane];
-    if (lane.kind !== 'road' || V.stopDone === lane.id || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
+    if (lane.kind !== 'road') return;
+    const state = lightState(this.city, lane.approachKey, this.t);
     const room = Math.max(0, lane.length - V.s - V.length / 2 - 0.5);
+    if (lane.length - V.s - V.length / 2 < 0) return;
+    // A yellow the ego could stop for stays a stop until the line: as the room shrinks the test
+    // would otherwise flip to "run it" at the last moment, and the light turns red with the bumper
+    // too close to stop.
+    const yellowStop = state === 'yellow' && (V.yellowStop === lane.id || V.v * V.v / (2 * 2.5) <= room);
+    if (yellowStop) V.yellowStop = lane.id;
+    else if (state !== 'red') V.yellowStop = undefined;
+    const mustStop = (state === 'stop' && V.stopDone !== lane.id) || state === 'red' || yellowStop;
+    if (!mustStop) return;
     // Position tracking and the plan's jerk filter can delay braking. Leave a margin by starting at
     // 2.5 m/s², then bound the next integration step as the bumper approaches the clearance.
     const speed = Math.min(Math.sqrt(2 * 2.5 * room), room / dt);
@@ -898,14 +987,20 @@ export class World {
   /** Stop sign: stop at the line, wait 2 s, and go when nobody is in the junction and nobody has waited longer. */
   #stopSign(V, dt) {
     const lane = this.city.lanes[V.lane];
-    if (lane.kind !== 'road' || V.stopDone === V.lane || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
+    if (lane.kind !== 'road' || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
     const toLine = lane.length - V.s - V.length / 2;
-    if (toLine < 0 || toLine > 6 || V.v > 0.3) {
-      V.dwell = 0;
-      return;
+    const released = V.stopDone === V.lane;
+    // Once braking would carry the bumper beyond the clearance, finish the entry.
+    // Revoking permission later strands traffic just beyond the STOP line.
+    if (released && toLine <= 0.5 + V.v * V.v / (2 * 3)) return;
+    if (!released) {
+      if (toLine < 0 || toLine > 6 || V.v > 0.3) {
+        V.dwell = 0;
+        return;
+      }
+      V.dwell = (V.dwell ?? 0) + dt;
+      if (V.dwell < 2) return;
     }
-    V.dwell = (V.dwell ?? 0) + dt;
-    if (V.dwell < 2) return;
     const inter = lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
     const L = this.city.lanes;
     const busy = this.vehicles.some((W) => {
@@ -913,13 +1008,19 @@ export class World {
       const approach = L[W.lane];
       if (approach.kind === 'connector') return approach.inter === inter;
       if (!approach.approachKey.startsWith(`${inter}:`)) return false;
-      if (W.dwell > V.dwell && W.dwell > 2) return true;
+      if (!released && W.dwell > 2 && (W.dwell > V.dwell || (W.dwell === V.dwell && W.id < V.id))) return true;
+      // Another STOP car already cleared to go (still rolling up to the line): two cars released
+      // together onto crossing paths meet in the middle of the junction and block each other for good.
+      if (!released && W.stopDone === W.lane && lightState(this.city, approach.approachKey, this.t) === 'stop') return true;
       // On a side street, allow time to clear the junction before priority traffic arrives.
       if (lightState(this.city, approach.approachKey, this.t) !== 'free' || W.v <= 0.3) return false;
       const frontToLine = approach.length - W.s - W.length / 2;
       return frontToLine <= 8 + W.v * 3;
     });
-    if (!busy) V.stopDone = V.lane;
+    // Permission to go can become stale while a plan waits or another car enters.
+    // Recheck until the bumper commits instead of keeping a permanent release.
+    if (busy && released) V.stopDone = undefined;
+    else if (!busy) V.stopDone = V.lane;
   }
 
   #replan() {

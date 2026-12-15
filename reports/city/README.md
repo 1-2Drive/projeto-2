@@ -49,3 +49,64 @@ Foram concluídas 214 manobras, das quais 210 obtiveram 100/100. Cinco das oito 
 Na seed 5, um peão contactou o ego parado aos 287,1 s. Na seed 11, um peão em travessia fora da passadeira contactou o ego parado aos 289,7 s. As passagens com vermelho ocorreram nas seeds 3 (duas) e 5 (uma). Os respetivos instantes, aproximações e scores estão em instances.csv. A contagem à frente do veículo usa a linha de paragem, enquanto os contadores originais do simulador verificam a saída da faixa pelo centro do veículo.
 
 O tempo real total foi 9 631,452 s. Inclui variações de carga e possíveis pausas da máquina, pelo que deve ser interpretado como duração observada da execução. Estes resultados cobrem apenas as seeds, durações e infrações verificadas nesta avaliação.
+
+## Correção das ocorrências da avaliação prolongada
+
+A proteção de seguimento do plano abrangia apenas os STOP. Agora também limita a velocidade na aproximação de um vermelho e de um amarelo quando existe distância para parar, mantendo uma margem de 0,5 m para a frente do veículo. A auditoria continua a usar a mesma linha e a mesma regra de pontuação; as infrações anteriores permanecem no ciclo 6.
+
+A proteção dos peões só atuava nos primeiros 1,5 m de travessia. Agora verifica a caixa orientada dos veículos durante toda a travessia, incluindo carros imobilizados. Se um carro parado bloquear o percurso, o peão contorna a extremidade mais próxima e regressa ao percurso original, verificando espaço livre a cada passo. A posição é integrada à velocidade de marcha, sem saltar sobre o obstáculo.
+
+No ciclo 7 intermédio, impedir apenas a aproximação do peão ao carro evitou contactos, mas criou uma fila bloqueada na seed 3: o ego terminou 600 s com apenas 544 m percorridos e oito manobras concluídas. O JSON e log `cycle-7-ml-seed-3` preservam esta regressão. Essa versão não foi considerada a correção final. A reprodução com desvio do peão já percorreu 660 m aos 180 s, passando o ponto de bloqueio.
+
+Os novos testes de regressão falham no simulador anterior e passam na versão corrigida: o plano que continua a acelerar não passa a frente no vermelho, e os peões a meio de uma passadeira ou travessia fora dela completam o percurso à volta de um carro parado sem sobreposição. Os quatro testes Node anteriores continuam a passar. O modo `--strict` agora interrompe imediatamente o teste se uma decisão falhar, impedindo uma avaliação longa involuntariamente feita pelo IDM.
+
+A avaliação seguinte (ciclo 8) expôs outro caso de STOP na seed 2: aos 20,717 s, um carro entrou no cruzamento e atingiu o ego parado durante a viragem à esquerda. A autorização de entrada tinha sido obtida antes de o ego iniciar a travessia e nunca era revalidada. A versão seguinte revoga essa autorização se o cruzamento ficar ocupado ou se se aproximar trânsito prioritário, até a frente do veículo se comprometer com a entrada. O novo teste de regressão reproduz a autorização desatualizada; também falha na versão anterior. A reprodução dos primeiros 30 s da seed 2 passou sem contactos, com 60 decisões ML e zero falhas.
+
+A cedência a um veículo parado dentro do cruzamento usava um raio fixo de 2,6 m, que não cobria a caixa do ego quando estava na diagonal. A verificação passou a usar a caixa orientada do veículo parado, alargada pela meia largura do veículo que se aproxima e uma margem de 0,3 m. Um teste reproduz a disposição dos dois carros no contacto da seed 2 e exige seis segundos sem sobreposição, com paragem do carro que se aproxima. A versão completa passa os oito testes Node.
+
+O ciclo 8 completo somou 80 minutos simulados e 218 manobras concluídas, 216 com score 100. Não houve contactos com peões nem infrações de vermelho ou STOP. Houve dois contactos com outros veículos, nas seeds 1 e 2, ambos com o ego parado, que motivaram as correções adicionais acima. A seed 7 terminou com uma travessia incompleta e paragem prolongada aos 1 273 m; os tempos e o score em branco dessa instância foram preservados. Os oito JSON e logs `cycle-8-seed-*` registam esta versão intermédia, que não é apresentada como a validação final.
+
+Para apoiar a depuração sem repetir uma corrida inteira, `sandbox-loop.mjs --snapshot caminho.json` guarda a cada 30 s o estado dos veículos, peões e plano. Estes diagnósticos opcionais não alteram a simulação nem a auditoria.
+
+No ciclo 10, as quatro corridas completas (seeds 2, 3, 6 e 7) terminaram sem contactos ou infrações, mas as seeds 3 e 6 ficaram bloqueadas. Os JSON e logs dessas quatro corridas estão preservados. Os ensaios interrompidos dos ciclos 9 e 10 não são apresentados como corridas completas nos CSV.
+
+A revogação de uma autorização STOP passou a respeitar a distância de travagem a 3 m/s² e a margem de 0,5 m: quando já não consegue parar antes da linha, o veículo termina a entrada. O teste de regressão também verifica este caso de compromisso tardio. Na previsão de ciclistas, um ciclista observado parado durante o último segundo, até 6 m antes de um STOP e alinhado com a linha, mantém a trajetória aprendida, mas deixa de receber uma segunda trajetória sintética que o fazia avançar a velocidade de marcha. Essa intenção adicional bloqueava indefinidamente o ego ao qual o ciclista estava a ceder passagem. Os quatro novos casos Python cobrem o ciclista parado no STOP, o ciclista em movimento, a linha já passada e o peão parado, preservando a previsão aprendida em todos.
+
+Uma reprodução do estado bloqueado da seed 6, com históricos inicializados a partir dos estados correntes e eventos aleatórios desativados, retomou a marcha e percorreu 98 m em 15 s, com 30 decisões ML e sem contactos ou infrações (`cycle-11-recovery-seed-6.json`). É um diagnóstico de recuperação e não entra nos scores das corridas longas.
+
+A interface foi executada no Chrome com a API online e condução `A* plan, ML predictions`. Foram verificadas mudança de câmara, pausa, retoma, reinício e atualização das métricas. Passaram 99 testes Angular, a compilação web e 141 testes Python de sandbox, planeamento de velocidade e regras de avaliação. Com Node 26 foi usado `NODE_OPTIONS=--no-experimental-webstorage` nos testes Angular para disponibilizar o `localStorage` do jsdom. O ambiente Python usa Python 3.11.18, NumPy 2.4.6, pandas 2.3.3 e scikit-learn 1.7.2.
+
+## Ciclos 11 a 13: dois contactos, uma passagem com vermelho e dois bloqueios
+
+Os ciclos 11 e 12 repetiram as oito seeds (1, 2, 3, 5, 6, 7, 11 e 42) durante 600 s simulados, com quatro APIs locais em paralelo e 1 200 decisões ML por corrida, sem decisões falhadas nem uso do IDM de recurso. Nenhum dos dois passou na totalidade, e as causas foram reproduzidas com a mesma seed (a simulação é determinística) usando `sandbox-loop.mjs --trace`, que regista o ego, os peões e veículos escolhidos.
+
+- **Ciclo 11** (231 manobras concluídas, 230 com score 100): um contacto com um peão na seed 1 (aos 548 s) e a seed 5 bloqueada aos 1 560 m durante cerca de 120 s.
+- **Ciclo 12** (212 concluídas, 211 com score 100): uma passagem da frente com o vermelho na seed 6 (aos 246 s, a 0,47 m/s) e a seed 5 bloqueada aos 1 042 m desde cerca dos 390 s. Estas duas versões intermédias ficam preservadas em `cycle-11-*` e `cycle-12-*`, mas não são a validação final.
+
+Causas e correções:
+
+1. **Contacto com o peão (seed 1).** O ego, parado à saída do STOP, arrancou com um peão parado 0,8 m à frente do para-choques. O peão tinha parado por causa do ego (um peão não anda contra a lateral de um carro), e o modelo de peões não o previu como travessia. O simulador só travava por peões segundo essa previsão. Agora o ego tem uma última proteção física: o plano não pode acelerar nem avançar para uma pessoa na faixa que vai varrer, e trava com a margem de 0,5 m. Os peões esperam ou contornam o carro parado, portanto não há bloqueio mútuo.
+2. **Bloqueio por cruzamento (seed 5, ciclo 11).** Dois carros, um vindo de cada STOP do mesmo cruzamento, foram libertados no mesmo instante, com trajetórias que se cruzam. Chocaram dentro do cruzamento, ficaram sobrepostos e pararam para sempre, bloqueando todas as aproximações. A regra dava prioridade a quem esperou mais tempo, mas dois carros com o mesmo tempo de espera, ou um já libertado e a rolar para a linha, não se viam. Agora um carro libertado conta como ocupação para os outros STOP do cruzamento e o empate é decidido pelo identificador.
+3. **Amarelo que passou a vermelho (seed 6, ciclo 12).** O ego decidiu travar num amarelo ainda exequível, mas à medida que a distância diminuía o teste passava a "não consigo parar" e deixava de travar; o semáforo mudou para vermelho com a frente a 0,2 m da linha, e o ego atravessou-a a 0,47 m/s. Um amarelo em que o ego decidiu parar passou a ser mantido como paragem até à linha.
+4. **Peão imobilizado a contornar um carro (seed 5, ciclo 12).** O desvio do peão tinha sido planeado quando o carro estava parado, mas o carro moveu-se a rodar à direita; o desvio passou a bater no novo retângulo do carro, o peão parou, e o carro parou à espera do peão. Um desvio bloqueado durante mais de 1,5 s é replaneado com mais folga. **Limitação:** o teste de regressão que escrevi para este caso passa também sem a correção (não consegui reproduzir a geometria exata num teste unitário); a validação desta correção é a seed 5 do ciclo 13, que passou de 1 042 m para 1 831 m sem bloqueio.
+
+Os novos testes Node para os pontos 1 a 3 falham sem a correção e passam com ela (13 testes Node passam em conjunto).
+
+### Ciclo 13: avaliação final desta versão
+
+| Seed | Simulado (s) | Real (s) | Distância (m) | Velocidade média (km/h) | Manobras concluídas | Score 100 | Contactos | Vermelhos à frente | STOP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 600 | 267.448 | 1756 | 10.5 | 26 | 26 | 0 | 0 | 0 |
+| 2 | 600 | 289.170 | 1962 | 11.8 | 28 | 28 | 0 | 0 | 0 |
+| 3 | 600 | 290.578 | 1936 | 11.6 | 29 | 29 | 0 | 0 | 0 |
+| 5 | 600 | 269.908 | 1831 | 11.0 | 27 | 27 | 0 | 0 | 0 |
+| 6 | 600 | 287.806 | 1520 | 9.1 | 22 | 22 | 0 | 0 | 0 |
+| 7 | 600 | 288.003 | 1661 | 10.0 | 25 | 25 | 0 | 0 | 0 |
+| 11 | 600 | 268.123 | 1943 | 11.7 | 28 | 28 | 0 | 0 | 0 |
+| 42 | 600 | 270.387 | 1619 | 9.7 | 24 | 24 | 0 | 0 | 0 |
+
+Foram verificados os oito JSON: 600 s simulados, 1 200 decisões, zero decisões falhadas, fallback 0, zero contactos a 60 Hz, zero vermelhos à frente do veículo, zero infrações de STOP e zero contadores do simulador. Concluíram-se 209 manobras, todas com 100/100. Quatro corridas terminaram com uma aproximação ainda em curso (seeds 2, 6, 11 e 42), que fica sem score; os tempos e scores por manobra estão em `instances.csv` (ciclos 12 e 13 incluídos) e os totais em `runs.csv`. Os casos isolados `cycle-13-stop-left` e `cycle-13-red-right` (24 s) passaram, com a primeira manobra a 100/100 em ambos.
+
+O tempo real somado foi 2 231,423 s com quatro corridas em paralelo; não é o tempo decorrido nem uma comparação com outro PC. A distância média por corrida (1 779 m) é inferior à do ciclo 11 (1 968 m): as correções tornam o ego mais cauteloso (mais paragens à espera de outros veículos e peões), e a velocidade média por corrida fica entre 9 e 12 km/h. Score 100 não prova fluidez, e a mesma seed não executa exatamente as mesmas manobras quando o comportamento muda. Estes resultados cobrem apenas as seeds, a duração e as regras verificadas (contactos do ego, vermelho e STOP).
+
+No Chrome, a City correu com a API online, `A* plan, ML predictions`, o ego a parar num STOP com peões na passadeira, e métricas sem falhas. Observação feita com a versão corrigida do simulador. Passaram 13 testes Node, 99 Angular, a compilação web e 141 testes Python. Um 404 de `renault_clio_moschino.glb` na consola é um modelo 3D opcional ausente, sem efeito na simulação.

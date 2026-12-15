@@ -83,7 +83,23 @@ def predict_pedestrians(obs: Dict[str, Any], models: Optional[PedestrianModels],
     out: Dict[int, Dict[str, Any]] = {}
     for kind, m in (("PEDESTRIAN", models), ("CYCLIST", cyclist_models)):
         if m is not None:
-            out.update(_predict_kind(pedestrian_features(obs, kind), m))
+            features = pedestrian_features(obs, kind)
+            predictions = _predict_kind(features, m)
+            if kind == "CYCLIST":
+                # Keep the learned trajectory, but do not add a synthetic walking-speed
+                # crossing for a cyclist observed stationary at a STOP. That extra intent
+                # could indefinitely block the vehicle to which the cyclist is yielding.
+                signs = [s for s in obs.get("signals", []) if s.get("stop_sign")]
+                for _, row in features.iterrows():
+                    if row["agent_speed"] > 0.3 or row["past_speed_mean"] > 0.3:
+                        continue
+                    c, s = np.cos(row["heading"]), np.sin(row["heading"])
+                    for sign in signs:
+                        dx, dy = sign["x"] - row["x"], sign["y"] - row["y"]
+                        if 0 <= c * dx + s * dy <= 6 and abs(-s * dx + c * dy) <= 1.5:
+                            predictions[int(row["id"])]["intent"] = None
+                            break
+            out.update(predictions)
     return out
 
 
