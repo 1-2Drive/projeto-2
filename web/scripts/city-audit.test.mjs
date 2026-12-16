@@ -362,3 +362,16 @@ test('a plan that only crawls holds the ego still, a plan that is setting off do
     assert.equal(pilot.control(world.ego) > 0, moves, `${speeds[0]}`);
   }
 });
+
+test('a priority car further up than its approach lane is always outside the STOP rule window', () => {
+  // #stopSign only looks at priority traffic already on the approach lane, within 8 m + 3 s of travel.
+  // That is enough while every such lane is longer than the window: if the map changes, look upstream.
+  const world = new World({ agents: 32, extended: true });
+  const junction = (lane) => lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
+  const roads = world.city.lanes.filter((l) => l.kind === 'road');
+  const stops = new Set(roads.filter((l) => lightState(world.city, l.approachKey, 0) === 'stop').map(junction));
+  const priority = roads.filter((l) => stops.has(junction(l)) && lightState(world.city, l.approachKey, 0) === 'free');
+  assert.ok(priority.length);
+  const longest = Math.max(...world.vehicles.map((V) => V.length));
+  for (const lane of priority) assert.ok(lane.length - longest / 2 > 8 + 3 * lane.speedLimit, `lane ${lane.id}`);
+});

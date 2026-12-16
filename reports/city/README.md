@@ -145,4 +145,6 @@ Oito seeds × 600 s, 1 200 decisões por corrida, zero falhadas.
 
 **Sem proteções:** só a seed 1 passa. As seeds 3, 5, 6 e 7 ultrapassam um STOP sem autorização e ficam paradas (nas seeds 5 e 7 aos 35 m). A seed 2 fica bloqueada aos 104 m, a 11 tem uma passagem com vermelho e um STOP, e a 42 passa 129 s sem progresso. **Portanto os 100/100 dependem das proteções do simulador e não demonstram que o planeador A*/ML, sozinho, conduz com segurança.** Corrigir o planeador nas paragens fica para trabalho seguinte.
 
-Limitações: a regra de prioridade do STOP só vê trânsito prioritário já na faixa de aproximação do cruzamento; a métrica de bloqueio ignora o tempo em vermelho ou amarelo; são 8 seeds de uma cidade sintética. O tempo parado por manobra está em `instances.csv` (`stopped_s`).
+A regra de prioridade do STOP só olha para a faixa de aproximação. Neste mapa isso chega: as vias prioritárias têm 53 m e a janela (8 m + 3 s de marcha) vai no máximo a 45,5 m, o que um teste Node passa a garantir.
+
+Limitações: a métrica de bloqueio ignora o tempo em vermelho ou amarelo; são 8 seeds de uma cidade sintética. O tempo parado por manobra está em `instances.csv` (`stopped_s`).
