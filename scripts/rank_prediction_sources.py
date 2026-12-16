@@ -131,6 +131,9 @@ def rank(matrix: pd.DataFrame, weights: Sequence[float]) -> pd.DataFrame:
 
 
 def main() -> None:
+    # Accented text: UTF-8 also when the output goes to a pipe or file (Windows would use cp1252 there)
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", default=str(ROOT / "data" / "processed" / "closed_loop_results.csv"),
                         help="resultados por episódio de scripts/evaluate_closed_loop.py")

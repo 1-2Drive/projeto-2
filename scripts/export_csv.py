@@ -22,7 +22,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from src.data.dataset_exporter import DatasetExporter
 from src.data.scenario_parser import ScenarioParser
-from src.data.tfrecord_reader import iter_scenarios
+from src.data.tfrecord_reader import iter_scenarios, select_shards
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
     out_path = Path(args.output_dir).resolve()
     print(f"Streaming and exporting up to {args.max_scenarios} scenarios to {out_path}...")
 
-    scenarios = list(iter_scenarios(max_scenarios=args.max_scenarios))
+    scenarios = list(iter_scenarios(select_shards(["training*"]), max_scenarios=args.max_scenarios))
     print(f"Decoded {len(scenarios)} scenarios.")
 
     s_parser = ScenarioParser()

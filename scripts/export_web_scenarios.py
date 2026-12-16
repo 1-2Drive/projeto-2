@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))  # the Waymo protos import themselves as `waymo_open_dataset`
 
-from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios  # noqa: E402
+from src.data.tfrecord_reader import iter_scenarios, select_shards  # noqa: E402
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline  # noqa: E402
 from src.models.benchmark_models import train_benchmark_models  # noqa: E402
 from src.models.trajectory_predictor import interval_coverage  # noqa: E402
@@ -96,7 +96,7 @@ def main():
     scenarios_dir = out / "scenarios"
     scenarios_dir.mkdir(parents=True, exist_ok=True)
     planners = make_planners()
-    shards = [s for s in discover_tfrecords() if not s.name.startswith("testing")]
+    shards = select_shards(["training*"])
 
     print(f"\n[2/3] Exporting up to {args.max_scenarios} '{args.split}' scenarios from {len(shards)} shard(s) to {out}...")
     index_rows = []

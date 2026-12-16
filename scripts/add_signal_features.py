@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))  # the waymo_open_dataset package lives inside src/
 
-from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
+from src.data.tfrecord_reader import iter_scenarios, select_shards
 from src.preprocessing.sequence_extractor import SequenceExtractor
 
 SIGNAL_COLS = ["signal_dist", "signal_stop", "signal_caution", "signal_go"]
@@ -70,7 +70,7 @@ def main():
     parser.add_argument("--files", nargs="+", default=["predict_to_plan_samples.csv"], help="tables in data/processed")
     parser.add_argument("--dry-run", action="store_true", help="compute and print, without writing")
     args = parser.parse_args()
-    shards = discover_tfrecords()
+    shards = select_shards(["training*"])
     for name in args.files:
         path = ROOT / "data" / "processed" / name
         df = pd.read_csv(path, dtype={"scenario_id": str})

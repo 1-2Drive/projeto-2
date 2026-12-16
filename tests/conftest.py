@@ -23,12 +23,17 @@ def requires_tensorflow():
 
 @pytest.fixture(scope="session")
 def waymo_shards(requires_tensorflow):
-    from src.data.tfrecord_reader import discover_tfrecords
+    from src.data.tfrecord_reader import FinalTestShardError, select_shards
 
     try:
-        return discover_tfrecords()
+        shards = select_shards(["training*"])  # never the validation file: it is the final test set
     except FileNotFoundError as error:
         pytest.skip(str(error))
+    except FinalTestShardError as error:  # e.g. the data folder is named "validation"
+        pytest.skip(f"the data folder holds the final test set, not development files: {error}")
+    if not shards:
+        pytest.skip("no training TFRecords in the data folder")
+    return shards
 
 
 @pytest.fixture(scope="session")

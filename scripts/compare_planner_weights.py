@@ -51,6 +51,13 @@ from src.planning.predictions import (  # noqa: E402
 from src.planning.scene_log import load_scene_logs  # noqa: E402
 from src.planning.scene_planning import SimulationConfig, episode_start_steps, run_episode  # noqa: E402
 from src.planning.speed_planner import PlannerConfig, SpeedPlanner  # noqa: E402
+from scripts.evaluate_closed_loop import (  # noqa: E402
+    add_location_options,
+    location_error,
+    location_settings,
+    refuse_final_test_mixups,
+    refuse_invalid_location_settings,
+)
 
 COMFORT = ("weight_acceleration", "weight_jerk")
 # perfil -> {peso: fator sobre o valor por omissão}
@@ -132,13 +139,20 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--max-scenes", type=int, default=None)
     parser.add_argument("--model", default="random_forest")
+    add_location_options(parser)
     args = parser.parse_args()
+    refuse_final_test_mixups(parser, args)
+    locations = location_settings(args)
+    refuse_invalid_location_settings(parser, locations)
 
     base, simulation_config, feature_settings = PlannerConfig(), SimulationConfig(), FeatureSettings()
     scenes = load_scene_logs(args.scenes)[: args.max_scenes]
     samples = pd.read_csv(args.samples, dtype={"scenario_id": "string"})
     samples = samples[samples.scenario_id.isin({s.scenario_id for s in scenes})]
-    location = location_groups(scenes)
+    try:
+        location = location_groups(scenes, **locations)
+    except ValueError as exc:
+        parser.error(location_error(locations, exc))
     samples = samples.assign(location=samples.scenario_id.map(location))
     places = np.array([location[s.scenario_id] for s in scenes])
     print(f"Cenas: {len(scenes)} em {len(set(places))} locais | perfis: {', '.join(args.profiles)} | fontes: {', '.join(args.sources)}")

@@ -16,7 +16,7 @@ O comando `python scripts/run_predict_to_plan.py` usa as três partições fixas
 Os CSV versionados contêm alvos históricos a 5 s. Para reconstruir esses alvos com os TFRecords de origem, preservando as linhas e as partições, indicar os ficheiros que cobrem todos os cenários:
 
 ```bash
-python scripts/refresh_5s_targets.py --files 'training*' 'validation*' --out-dir /tmp/predict-to-plan-refreshed
+python scripts/refresh_5s_targets.py --files 'training*' --out-dir /tmp/predict-to-plan-refreshed
 python scripts/run_predict_to_plan.py --splits-dir /tmp/predict-to-plan-refreshed
 ```
 

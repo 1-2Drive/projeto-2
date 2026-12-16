@@ -6,6 +6,11 @@ velocidade a intervalos regulares. Os outros objetos repetem o que fizeram na re
 Compara-se o que acontece quando o planeador recebe: nenhuma previsão, velocidade
 constante, o modelo aprendido, ou o futuro real.
 
+Há dois planeadores (--planner): a pesquisa A* (por omissão; --search escolhe a estratégia) e o
+planeador TOPSIS, que gera perfis de velocidade, põe de parte os que violam as restrições do A* e
+escolhe um com TOPSIS (opções --topsis-*). Com --planner topsis, os resultados vão por omissão
+para closed_loop_results_topsis.csv, e scripts/compare_planners.py compara-os com os do A*.
+
 Há dois modos:
 
   desenvolvimento (por omissão)  validação cruzada sobre as cenas dadas. As cenas dividem-se
@@ -17,17 +22,21 @@ Há dois modos:
 
 No fim correm verificações do próprio teste: aplicado ao condutor real tem de dar zero
 colisões, e com o futuro real o planeador tem de ficar abaixo de um limite. Se falharem, o
-programa termina com erro. A configuração usada fica guardada ao lado dos resultados.
+programa termina com erro. Com o planeador TOPSIS, a taxa com o futuro real é mostrada mas não
+termina o programa: aí é um resultado sobre o planeador, não um defeito do teste. A
+configuração usada fica guardada ao lado dos resultados.
 
 Requer os ficheiros criados por scripts/extract_planning_scenes.py.
 
 Uso:
     python scripts/evaluate_closed_loop.py
     python scripts/evaluate_closed_loop.py --duration 8 --horizon 5 --workers 4
+    python scripts/evaluate_closed_loop.py --planner topsis --workers 4
     python scripts/evaluate_closed_loop.py --test-scenes data/processed/test_scenes.pkl --out data/processed/final_test_results.csv
 """
 
 import argparse
+import inspect
 import json
 import subprocess
 import sys
@@ -37,6 +46,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, fields
 from itertools import combinations
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -62,6 +72,12 @@ from src.planning.scene_planning import (
     run_episode,
 )
 from src.planning.speed_planner import PlannerConfig, SpeedPlanner
+from src.decision.multicriteria import NORMALISATIONS
+from src.planning.topsis_planner import CRITERIA, PROGRESS, TopsisPlanner, TopsisPlannerConfig
+from scripts.rank_prediction_sources import parse_judgments
+from scripts.extract_planning_scenes import DEVELOPMENT_OUTPUTS, FINAL_TEST_OUTPUTS
+
+PLANNERS = ("astar", "topsis")
 
 OUTCOMES = {
     "at_fault_collision": "colisões por culpa do planeador",
@@ -69,20 +85,96 @@ OUTCOMES = {
     "red_light_crossed": "passagens com vermelho",
 }
 ORACLE_WITH_SIGNALS = "futuro real + sinais"
+# Parâmetros da deteção de locais, com os valores por omissão da própria função: decidem as partições.
+LOCATION_DEFAULTS = {name: p.default for name, p in inspect.signature(location_groups).parameters.items()
+                     if p.default is not inspect.Parameter.empty}
 # Medidas contínuas por episódio que também levam intervalo de confiança: coluna -> (nome, unidade).
 MEASURES = {
     "mean_abs_jerk": ("jerk médio: variação da aceleração por segundo conduzido", "m/s³"),
 }
 
 
+def make_planner(kind: str, planner_config: PlannerConfig, topsis_config: TopsisPlannerConfig) -> SpeedPlanner:
+    """O planeador escolhido em --planner: os dois têm a mesma interface e as mesmas restrições rígidas."""
+    return TopsisPlanner(planner_config, topsis_config) if kind == "topsis" else SpeedPlanner(planner_config)
+
+
+def planner_record(kind: str, topsis_config: TopsisPlannerConfig) -> dict:
+    """O que o .json da execução guarda sobre o planeador usado (os parâmetros comuns estão em "planeador")."""
+    if kind != "topsis":
+        return {"tipo": kind}
+    planner = TopsisPlanner(topsis=topsis_config)
+    return {
+        "tipo": kind,
+        "topsis": asdict(topsis_config),
+        "pesos": dict(zip(CRITERIA, map(float, planner.weights))),
+        "origem_dos_pesos": "AHP (judgments)" if topsis_config.weights is None else "dados diretamente (weights)",
+        "razao_de_consistencia": float(planner.ahp.consistency_ratio),
+    }
+
+
+def add_location_options(parser: argparse.ArgumentParser) -> None:
+    """Uma opção --location-* por parâmetro de location_groups, com o valor por omissão da função."""
+    for name, value in LOCATION_DEFAULTS.items():
+        parser.add_argument(f"--location-{name.replace('_', '-')}", type=type(value), default=value,
+                            help=f"deteção de locais (src/planning/locations.py; por omissão: {value})")
+
+
+def location_settings(args: argparse.Namespace) -> dict:
+    """Os parâmetros de location_groups dados na linha de comandos."""
+    return {name: getattr(args, f"location_{name}") for name in LOCATION_DEFAULTS}
+
+
+def location_error(settings: dict, exc: ValueError) -> str:
+    """Mensagem de erro da linha de comandos para valores --location-* que location_groups não aceita."""
+    options = " ".join(f"--location-{name.replace('_', '-')} {value}" for name, value in settings.items())
+    return f"deteção de locais: valores inválidos ({options}): {exc}"
+
+
+def refuse_invalid_location_settings(parser: argparse.ArgumentParser, settings: dict) -> None:
+    """
+    Antes de ler qualquer ficheiro: corre location_groups com estes valores num mapa inventado de
+    duas cenas iguais (uma faixa reta com pontos suficientes para uma janela), para que um valor
+    que a função não aceita seja um erro da linha de comandos e não um erro depois de carregar as
+    cenas. As regras ficam em locations.py; aqui só se usa a própria função. Valores que só falham
+    com as coordenadas do mapa real são apanhados na chamada verdadeira (location_error).
+    """
+    points = max(settings["min_lane_points"], 1)
+    lane = SimpleNamespace(polyline=np.column_stack([np.arange(points, dtype=float), np.zeros(points)]))
+    try:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            location_groups([SimpleNamespace(scenario_id=name, lanes=[lane]) for name in ("a", "b")], **settings)
+    except ValueError as exc:
+        parser.error(location_error(settings, exc))
+
+
+def refuse_final_test_mixups(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """
+    Antes de ler qualquer ficheiro (regra 3): os ficheiros do teste final, gravados por
+    extract_planning_scenes.py --final-test, não entram como dados de desenvolvimento (seriam usados
+    na validação cruzada, ou no treino), e os de desenvolvimento não entram como cenas de teste.
+    Compara-se o nome do ficheiro, como faz o extrator. Serve também para os scripts que só têm
+    --scenes e --samples (ou só um deles): as opções que o script não tem não se verificam.
+    """
+    final_test = {name.lower() for name in FINAL_TEST_OUTPUTS}
+    development = {name.lower() for name in DEVELOPMENT_OUTPUTS}
+    for option in ("scenes", "samples"):
+        path = getattr(args, option, None)
+        if path and Path(path).name.lower() in final_test:
+            parser.error(f"--{option} {path} é um ficheiro do teste final: só entra como --test-scenes, no teste final")
+    if getattr(args, "test_scenes", None) and Path(args.test_scenes).name.lower() in development:
+        parser.error(f"--test-scenes {args.test_scenes} é um ficheiro de desenvolvimento: o teste final usa as cenas "
+                     f"gravadas por extract_planning_scenes.py --final-test ({FINAL_TEST_OUTPUTS[0]})")
+
+
 def run_fold(job):
     """Treina o modelo nas cenas de treino e conduz todas as cenas de teste com cada fonte de previsão."""
-    scenes, train, planner_config, simulation_config, feature_settings, model_kwargs = job
+    scenes, train, planner_config, simulation_config, feature_settings, model_kwargs, planner_kind, topsis_config = job
     warnings.filterwarnings("ignore")
     assert_disjoint(train.scenario_id, [scene.scenario_id for scene in scenes])
     model = MLTrajectoryPredictor(**model_kwargs).fit(train)
     sources = [StaticPrediction(), ConstantVelocityPrediction(), LearnedPrediction(model, feature_settings), OraclePrediction()]
-    planner = SpeedPlanner(planner_config)
+    planner = make_planner(planner_kind, planner_config, topsis_config)
     rows, checks = [], []
     for scene in scenes:
         first = scene.steps(feature_settings.history)
@@ -90,9 +182,9 @@ def run_fold(job):
         for start in episode_start_steps(scene, simulation_config, range(first, scene.num_steps, every)):
             checks.append(replay_logged_driver(scene, start, simulation_config))
             for source in sources:
-                rows.append(run_episode(scene, start, source, planner, simulation_config, future_signals=False).as_dict())
+                rows.append({**run_episode(scene, start, source, planner, simulation_config, future_signals=False).as_dict(), "planner": planner_kind})
             with_signals = run_episode(scene, start, sources[-1], planner, simulation_config, future_signals=True)
-            rows.append({**with_signals.as_dict(), "source": ORACLE_WITH_SIGNALS})
+            rows.append({**with_signals.as_dict(), "source": ORACLE_WITH_SIGNALS, "planner": planner_kind})
     return rows, checks
 
 
@@ -129,7 +221,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scenes", default=str(ROOT / "data" / "processed" / "planning_scenes.pkl"))
     parser.add_argument("--samples", default=str(ROOT / "data" / "processed" / "planning_samples.csv"))
-    parser.add_argument("--out", default=str(ROOT / "data" / "processed" / "closed_loop_results.csv"))
+    parser.add_argument("--out", default=None, help="resultados por episódio (por omissão data/processed/closed_loop_results.csv, "
+                        "ou closed_loop_results_topsis.csv com --planner topsis)")
+    parser.add_argument("--planner", choices=PLANNERS, default="astar",
+                        help="astar: pesquisa A* (--search escolhe a estratégia); topsis: escolhe entre perfis gerados com TOPSIS")
     parser.add_argument("--splits", type=int, default=5)
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--workers", type=int, default=1)
@@ -140,21 +235,50 @@ def main():
             value = getattr(config, f.name)
             if isinstance(value, (int, float, str)) and not isinstance(value, bool):
                 parser.add_argument(f"--{f.name.replace('_', '-')}", type=type(value), default=value)
+    add_location_options(parser)
     feature_defaults = FeatureSettings()
     for f in fields(feature_defaults):
         parser.add_argument(f"--feature-{f.name.replace('_', '-')}", type=float, default=getattr(feature_defaults, f.name))
+    # Planeador TOPSIS (só com --planner topsis): prefixo próprio, como as opções da previsão.
+    topsis_defaults = TopsisPlannerConfig()
+    default_weights = TopsisPlanner(topsis=topsis_defaults).weights
+    topsis_choices = {"normalisation": NORMALISATIONS, "progress": PROGRESS}
+    for f in fields(topsis_defaults):
+        value = getattr(topsis_defaults, f.name)
+        if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+            parser.add_argument(f"--topsis-{f.name.replace('_', '-')}", type=type(value), default=value,
+                                choices=topsis_choices.get(f.name), help=f"planeador TOPSIS (por omissão: {value})")
+    parser.add_argument("--topsis-judgments", type=parse_judgments, default=topsis_defaults.judgments,
+                        help="planeador TOPSIS: comparações AHP dos critérios " + "/".join(CRITERIA) + ", em JSON, "
+                        "frações em texto (\"1/3\"). Por omissão [[1,3,5,5],[\"1/3\",1,2,2],[\"1/5\",\"1/2\",1,1],[\"1/5\",\"1/2\",1,1]], "
+                        "que dão os pesos " + ", ".join(f"{c} {w:.3f}" for c, w in zip(CRITERIA, default_weights)))
+    parser.add_argument("--topsis-weights", type=float, nargs=len(CRITERIA), default=None, metavar="W",
+                        help="planeador TOPSIS: pesos de " + "/".join(CRITERIA) + " usados em vez dos do AHP (por omissão: os do AHP)")
     parser.add_argument("--model", default="random_forest")
     parser.add_argument("--test-scenes", default=None, help="cenas postas de lado para o teste final (ficheiro de extract_planning_scenes.py)")
     parser.add_argument("--max-oracle-rate", type=float, default=0.02,
                         help="verificação: fração máxima de episódios com colisão quando o planeador conhece o futuro real")
     args = parser.parse_args()
+    refuse_final_test_mixups(parser, args)
 
     def from_args(config):
         names = [f.name for f in fields(config) if hasattr(args, f.name)]
         return type(config)(**{**{f.name: getattr(config, f.name) for f in fields(config)}, **{n: getattr(args, n) for n in names}})
 
-    planner_config, simulation_config = from_args(planner_defaults), from_args(simulation_defaults)
-    feature_settings = FeatureSettings(**{f.name: getattr(args, f"feature_{f.name}") for f in fields(feature_defaults)})
+    try:  # valores que as configurações não aceitam são um erro da linha de comandos, antes de ler qualquer ficheiro
+        planner_config, simulation_config = from_args(planner_defaults), from_args(simulation_defaults)
+        feature_settings = FeatureSettings(**{f.name: getattr(args, f"feature_{f.name}") for f in fields(feature_defaults)})
+        topsis_config = TopsisPlannerConfig(**{
+            f.name: (tuple(map(tuple, value)) if f.name == "judgments" else tuple(value) if f.name == "weights" and value is not None else value)
+            for f in fields(topsis_defaults) for value in [getattr(args, f"topsis_{f.name}")]
+        })
+        make_planner(args.planner, planner_config, topsis_config)  # recusa já aqui o que o planeador não aceita
+    except ValueError as exc:
+        parser.error(str(exc))
+    locations = location_settings(args)
+    refuse_invalid_location_settings(parser, locations)
+    if args.out is None:
+        args.out = str(ROOT / "data" / "processed" / ("closed_loop_results_topsis.csv" if args.planner == "topsis" else "closed_loop_results.csv"))
     scenes = load_scene_logs(args.scenes)[: args.max_scenes]
     test_scenes = load_scene_logs(args.test_scenes) if args.test_scenes else []
     for scene in {scene.dt: scene for scene in scenes + test_scenes}.values():
@@ -166,10 +290,15 @@ def main():
     assert_disjoint([s.scenario_id for s in scenes], [s.scenario_id for s in test_scenes])
     samples = pd.read_csv(args.samples, dtype={"scenario_id": "string"})
     samples = samples[samples.scenario_id.isin({s.scenario_id for s in scenes})]
-    location = location_groups(list(scenes) + list(test_scenes))
+    try:
+        location = location_groups(list(scenes) + list(test_scenes), **locations)
+    except ValueError as exc:
+        parser.error(location_error(locations, exc))
     samples = samples.assign(location=samples.scenario_id.map(location))
     model_kwargs = {"model_type": args.model}
-    common = (planner_config, simulation_config, feature_settings, model_kwargs)
+    common = (planner_config, simulation_config, feature_settings, model_kwargs, args.planner, topsis_config)
+    print(f"Planeador: {args.planner}" + ("" if args.planner != "topsis" else
+          " (pesos " + ", ".join(f"{c} {w:.3f}" for c, w in zip(CRITERIA, make_planner('topsis', planner_config, topsis_config).weights)) + ")"))
     print(f"Cenas de desenvolvimento: {len(scenes)} em {len({location[s.scenario_id] for s in scenes})} locais | amostras de treino: {len(samples)}")
 
     jobs = []
@@ -211,8 +340,9 @@ def main():
         "modo": "teste final" if test_scenes else "desenvolvimento (validação cruzada por local)",
         "commit": commit,
         "cenas": args.scenes, "amostras": args.samples, "cenas_de_teste": args.test_scenes,
-        "planeador": asdict(planner_config), "simulacao": asdict(simulation_config),
-        "previsao": asdict(feature_settings), "modelo": model_kwargs, "partes": len(jobs),
+        "planeador": asdict(planner_config), "planeador_usado": planner_record(args.planner, topsis_config),
+        "simulacao": asdict(simulation_config),
+        "previsao": asdict(feature_settings), "locais": locations, "modelo": model_kwargs, "partes": len(jobs),
         "sinais_futuros": {"comparacao_principal": False, "analise_isolada": ORACLE_WITH_SIGNALS},
     }
     Path(args.out).with_suffix(".json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -300,9 +430,15 @@ def main():
     if hits:
         failures.append(f"o teste atribui {hits} colisões ao condutor real: {sorted(driver[driver.at_fault_collision].scenario_id.unique())[:5]}")
     oracle_rate = float(oracle.at_fault_collision.mean())
-    print(f"  futuro real e sinais: {oracle_rate * 100:.1f}% de episódios com colisão (limite {args.max_oracle_rate * 100:.1f}%)")
-    if oracle_rate > args.max_oracle_rate:
-        failures.append(f"com o futuro real o planeador colide em {oracle_rate * 100:.1f}% dos episódios")
+    if args.planner == "topsis":
+        # O limite foi pensado para o A*, que escolhe o melhor plano de todos os alcançáveis. O TOPSIS só
+        # escolhe entre os candidatos gerados: aqui a taxa é um resultado sobre ele, não um defeito do teste.
+        print(f"  futuro real e sinais: {oracle_rate * 100:.1f}% de episódios com colisão "
+              f"({int(oracle.at_fault_collision.sum())} em {len(oracle)}). Planeador TOPSIS: é um resultado, não uma verificação")
+    else:
+        print(f"  futuro real e sinais: {oracle_rate * 100:.1f}% de episódios com colisão (limite {args.max_oracle_rate * 100:.1f}%)")
+        if oracle_rate > args.max_oracle_rate:
+            failures.append(f"com o futuro real o planeador colide em {oracle_rate * 100:.1f}% dos episódios")
     if failures:
         sys.exit("VERIFICAÇÃO FALHADA: " + "; ".join(failures))
     print("  todas passaram")
