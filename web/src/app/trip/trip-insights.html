@@ -1,0 +1,50 @@
+<section class="box" aria-label="Model and planner">
+  <button type="button" class="head" [attr.aria-expanded]="open()" (click)="toggle()">
+    <b>Model &amp; planner</b>
+    <span aria-hidden="true">{{ open() ? '▾' : '▸' }}</span>
+  </button>
+  @if (open()) {
+    @let i = insight();
+    <div class="body">
+      <div class="road">{{ i.edge.name }}</div>
+      @for (b of bars(); track b.label) {
+        <div class="bar">
+          <span>{{ b.label }}</span>
+          <i><u [class]="b.tone" [style.width.%]="b.pct"></u></i>
+          <em>{{ b.value | number: '1.0-0' }}</em>
+        </div>
+      }
+
+      <p>
+        @if (i.ahead.worst; as w) {
+          Slowest ahead: <b>{{ w.name }}</b> in {{ w.in_km | number: '1.0-0' }} km, {{ w.observed_kmh | number: '1.0-0' }} km/h now.
+        } @else {
+          Clear road ahead.
+        }
+        <span class="muted">{{ i.ahead.jam_edges }} jam · {{ i.ahead.slow_edges }} slow of {{ i.ahead.edges }} roads</span>
+      </p>
+
+      <p [class]="checkTone()">
+        @if (i.forecast_check.mae_kmh !== null && i.forecast_check.persistence_mae_kmh !== null) {
+          Live forecast check: MAE <b>{{ i.forecast_check.mae_kmh | number: '1.1-1' }}</b> km/h vs persistence
+          {{ i.forecast_check.persistence_mae_kmh | number: '1.1-1' }}
+          <span class="muted">({{ i.forecast_check.samples }} samples)</span>
+        } @else {
+          Live forecast check: collecting samples…
+        }
+      </p>
+
+      <p>
+        A* re-plans on every new 5-min sample · {{ i.planner.replans }} so far
+        <span class="muted line">next in {{ i.planner.next_replan_s }} s</span>
+        @if (i.planner.last; as last) {
+          <span class="muted line">{{ last.clock }}: {{ last.why }}</span>
+        }
+      </p>
+
+      @if (etaMin() !== null && plannedMin() !== null) {
+        <p>ETA {{ etaMin() | number: '1.0-0' }} min <span class="muted">· planned {{ plannedMin() | number: '1.0-0' }} min</span></p>
+      }
+    </div>
+  }
+</section>

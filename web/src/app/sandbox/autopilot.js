@@ -64,6 +64,10 @@ function sampleAt(values, k) {
 }
 
 const STANDSTILL = 0.15; // m/s
+/** Largest change of the commanded acceleration (m/s3): smooth, not jerky, driving. */
+export const MAX_JERK = Number(globalThis.process?.env?.MAX_JERK ?? 2.5); // m/s3 while accelerating or easing the brake
+export const MAX_JERK_BRAKE = Number(globalThis.process?.env?.MAX_JERK_BRAKE ?? 6); // m/s3 while braking harder
+const EMERGENCY_DECEL = -4.5;
 const HARD_BRAKE = 3; // m/s^2: a harder brake than this is an event (as hard_brake in the offline benchmark)
 
 export class Autopilot {
@@ -88,6 +92,8 @@ export class Autopilot {
     this.odometer = 0;
     this.lastRequest = -Infinity;
     this.inFlight = false;
+    this.cmdAcc = null;
+    this.dt = 1 / 60;
     /** The plan being followed: { t0, v: speeds and s: positions at 10 Hz, odo0: odometer at t0, decision }. */
     this.plan = null;
     /** The observation the last decision was made from. */
@@ -100,6 +106,7 @@ export class Autopilot {
     this.pedOverlap = new Set();
     this.stats = {
       pedContacts: 0,
+      contactLog: [],
       hardBrakes: 0,
       maxDecel: 0,
       jerkSq: 0,
@@ -125,7 +132,7 @@ export class Autopilot {
     this.signals = citySignalLanes(world.city).map((lane) => {
       const a = lane.pts[lane.pts.length - 2];
       const b = lane.pts[lane.pts.length - 1];
-      return { x: b.x, y: b.y, heading: Math.atan2(b.y - a.y, b.x - a.x), approachKey: lane.approachKey };
+      return { x: b.x, y: b.y, heading: Math.atan2(b.y - a.y, b.x - a.x), approachKey: lane.approachKey, laneId: lane.id };
     });
     world.egoControl = (V) => this.control(V);
     this.record();
@@ -133,6 +140,7 @@ export class Autopilot {
 
   /** To call after every world.step(dt). */
   tick(dt) {
+    this.dt = dt;
     this.stats.time += dt;
     this.stats.distance += this.world.ego.v * dt;
     this.odometer += this.world.ego.v * dt;
@@ -198,7 +206,10 @@ export class Autopilot {
    * ego is ahead of the plan's position then; null (IDM) without a plan.
    */
   control(V) {
-    if (!this.following()) return null;
+    if (!this.following()) {
+      this.cmdAcc = null;
+      return null;
+    }
     const k = (this.world.t - this.plan.t0) / STEP;
     let target = sampleAt(this.plan.v, k + 1);
     // Planned crawl speeds are noise of the planner's grid: hold still instead of creeping over a line.
@@ -207,7 +218,16 @@ export class Autopilot {
       const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
       if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);
     }
-    return Math.max(-6, Math.min(3, (target - V.v) / STEP));
+    const wanted = Math.max(-6, Math.min(3, (target - V.v) / STEP));
+    // The plan is replaced every 0.5 s and its speeds carry the planner's grid noise: filter the
+    // command with a jerk limit, starting from the acceleration the ego actually had.
+    const from = this.cmdAcc ?? V.acc ?? 0;
+    // Gentle when the plan asks to speed up or to ease off; braking onset is faster, and an
+    // emergency (wanted below EMERGENCY_DECEL) is never filtered.
+    const rate = wanted < EMERGENCY_DECEL ? Infinity : wanted < from ? MAX_JERK_BRAKE : MAX_JERK;
+    const step = rate * this.dt;
+    this.cmdAcc = Math.max(from - step, Math.min(from + step, wanted));
+    return this.cmdAcc;
   }
 
   /** One 10 Hz snapshot of everyone, and the collision bookkeeping. */
@@ -243,14 +263,20 @@ export class Autopilot {
         continue;
       }
       const hit = boxesOverlap(ego, V);
-      if (hit && !this.overlapping.has(V.id)) this.stats.collisions++;
+      if (hit && !this.overlapping.has(V.id)) {
+        this.stats.collisions++;
+        this.stats.contactLog.push({ t: +w.t.toFixed(1), kind: V.kind ?? 'vehicle', id: V.id, egoV: +ego.v.toFixed(1), otherV: +V.v.toFixed(1), egoLane: ego.lane, lane: V.lane, egoS: +ego.s.toFixed(1), s: +V.s.toFixed(1), egoAcc: +ego.acc.toFixed(1), halt: !!V.halt, parked: !!V.parked, kindLane: w.city.lanes[V.lane].kind });
+      }
       if (hit) this.overlapping.add(V.id);
       else this.overlapping.delete(V.id);
     }
     for (const p of w.peds) {
       if (Math.hypot(p.x - ego.x, p.y - ego.y) > 6) continue;
       const hit = boxesOverlap(ego, { x: p.x, y: p.y, heading: p.heading, length: 0.6, width: 0.6 });
-      if (hit && !this.pedOverlap.has(p.id)) this.stats.pedContacts++;
+      if (hit && !this.pedOverlap.has(p.id)) {
+        this.stats.pedContacts++;
+        this.stats.contactLog.push({ t: +w.t.toFixed(1), kind: 'ped', id: p.id, egoV: +ego.v.toFixed(1), crossing: !!p.cross, mode: p.cross?.mode ?? null, jay: !!p.cross?.jay, bold: !!p.cross?.bold, light: p.cross?.key ? lightState(w.city, p.cross.key, w.t) : null, ml: w.pedIntent.get(p.id)?.uses ?? null });
+      }
       if (hit) this.pedOverlap.add(p.id);
       else this.pedOverlap.delete(p.id);
     }
@@ -304,7 +330,7 @@ export class Autopilot {
       const V = vehicleById.get(id);
       agents.push(
         V
-          ? { id, type: 'VEHICLE', length: V.length, width: V.width, history: h.slice() }
+          ? { id, type: V.kind === 'cyclist' ? 'CYCLIST' : 'VEHICLE', length: V.length, width: V.width, history: h.slice() }
           : { id, type: 'PEDESTRIAN', length: 0.6, width: 0.6, history: h.slice() },
       );
     }
@@ -341,8 +367,13 @@ export class Autopilot {
           x: s.x,
           y: s.y,
           heading: s.heading,
-          state: SIGNAL_STATE[lightState(w.city, s.approachKey, w.t)],
-          must_stop: Array.from({ length: HORIZON_STEPS + 1 }, (_, k) => lightState(w.city, s.approachKey, w.t + k * STEP) === 'red'),
+          // A stop sign is a steady stop line until the ego has stopped there and waited its turn.
+          stop_sign: lightState(w.city, s.approachKey, w.t) === 'stop',
+          state: lightState(w.city, s.approachKey, w.t) === 'stop' ? 'STOP' : SIGNAL_STATE[lightState(w.city, s.approachKey, w.t)],
+          must_stop:
+            lightState(w.city, s.approachKey, w.t) === 'stop'
+              ? Array(HORIZON_STEPS + 1).fill(ego.stopDone !== s.laneId)
+              : Array.from({ length: HORIZON_STEPS + 1 }, (_, k) => lightState(w.city, s.approachKey, w.t + k * STEP) === 'red'),
         })),
     };
   }
@@ -359,10 +390,13 @@ export class Autopilot {
       fallbackShare: +(s.fallbackTime / Math.max(s.time, 1e-9)).toFixed(3),
       collisions: s.collisions,
       pedContacts: s.pedContacts,
+      contactLog: s.contactLog,
       hardBrakes: s.hardBrakes,
       maxDecelMs2: +s.maxDecel.toFixed(2),
       rmsJerk: +Math.sqrt(s.jerkSq / Math.max(s.jerkN, 1)).toFixed(2),
       egoRedLightViolations: this.world.stats.egoRedLightViolations,
+      egoStopSignRuns: this.world.stats.egoStopSignRuns,
+      events: this.world.stats.events,
       minGapM: Number.isFinite(s.minGap) ? +s.minGap.toFixed(2) : null,
       meanMlAgents: s.decisions ? +(s.mlAgents / s.decisions).toFixed(1) : 0,
       meanDecisionMs: s.decisions ? Math.round(s.decideMs / s.decisions) : 0,

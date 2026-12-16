@@ -79,6 +79,7 @@ export class Viewer {
         // swap the placeholders for the models
         agentsLayer.rebuild();
         planningLayer.refreshGhost();
+        if (factory.egoCabin) renderer.cabin = factory.egoCabin;
       };
       this.mapLayer = mapLayer;
       this.agentsLayer = agentsLayer;
@@ -89,6 +90,7 @@ export class Viewer {
         // The latest decision, faded while the IDM drives (the ego is not following it).
         const scene = this.data.activeScene();
         const faded = !this.data.planFollowed();
+        planningLayer.hideGhostModel = renderer.currentCamera === 'cockpit';
         planningLayer.update(this.data.scenario(), scene, this.view.layers(), t, faded);
         uncertaintyLayer.update(scene, this.view.layers(), faded);
       });
@@ -121,6 +123,12 @@ export class Viewer {
       const camera = this.view.camera();
       this.sceneRenderer()?.setCamera(camera);
     });
+
+    effect(() => {
+      const calibration = this.view.calibration();
+      const renderer = this.sceneRenderer();
+      if (renderer) renderer.calibration = calibration;
+    });
   }
 
   /** Loads the vehicle and pedestrian models, with the progress on the loading screen. */
@@ -134,7 +142,7 @@ export class Viewer {
       )
       .then(() => {
         task.done();
-        if (failed.length) this.feedback.toast(`Could not load the ${failed.join(', ')} model · using placeholders`, 6000);
+        if (failed.length) console.warn(`Could not load the ${failed.join(', ')} model · using placeholders`);
       });
   }
 }

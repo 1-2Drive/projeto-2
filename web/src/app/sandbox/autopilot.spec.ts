@@ -36,6 +36,7 @@ describe('Autopilot', () => {
     const v = Array.from({ length: 31 }, () => 5);
     const s = v.map((_, k) => 0.5 * k);
     pilot.plan = { t0: world.t, v, s, odo0: 0, decision: fakeDecision(v) };
+    pilot.dt = 1e6; // no jerk limiting: test the raw tracking law
     const ego = { ...world.ego, v: 5 };
     pilot.odometer = 0.5; // on the plan (0.1 s later it expects 0.5 m)
     expect(pilot.control(ego)).toBeCloseTo(0);
@@ -93,6 +94,7 @@ describe('Autopilot', () => {
   it('follows the speed of a recent plan and falls back to the IDM without one', async () => {
     const world = new World({ seed: 11, agents: 32 });
     const pilot = new Autopilot(world, { decide: async () => fakeDecision(Array.from({ length: 31 }, (_, k) => 0.15 * k)) });
+    pilot.dt = 1e6; // no jerk limiting: test the raw tracking law
     expect(pilot.control(world.ego)).toBeNull(); // no plan yet
     await pilot.replan();
     expect(pilot.lastObservation).not.toBeNull();

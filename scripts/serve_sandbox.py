@@ -7,6 +7,7 @@ then answers on http://127.0.0.1:8770:
     GET  /health  -> {"ok": true, "model": ..., "samples": ...}
     POST /decide  -> the decision for one observation (see src/sandbox/live_decision.py)
     POST /pedestrians -> crossing probability of each pedestrian (src/sandbox/pedestrians.py)
+    GET  /route/network, POST /route/trip, /route/{id}/step ... -> trip mode (src/routing)
     GET  /docs    -> the interactive API documentation of FastAPI
 
 Usage (from the project root):
@@ -35,15 +36,20 @@ sys.path.insert(0, str(ROOT / "src"))  # the Waymo protos import themselves as `
 
 from src.models.benchmark_models import for_single_requests, train_benchmark_models  # noqa: E402
 from src.models.pedestrian_models import train_pedestrian_models  # noqa: E402
+from src.models.stop_sign_model import train_stop_sign_model
 from src.sandbox.live_decision import decide  # noqa: E402
+from src.routing.api import add_routes  # noqa: E402
+from src.routing.real_traffic import load_real_traffic  # noqa: E402
 from src.sandbox.pedestrians import predict_pedestrians  # noqa: E402
 
 SAMPLES_CSV = ROOT / "data" / "processed" / "predict_to_plan_samples.csv"
 PEDESTRIANS_CSV = ROOT / "data" / "processed" / "pedestrian_samples.csv"
+STOP_SIGNS_CSV = ROOT / "data" / "processed" / "stop_sign_samples.csv"
+CYCLISTS_CSV = ROOT / "data" / "processed" / "cyclist_samples.csv"
 log = logging.getLogger("uvicorn.error")
 
 
-def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
+def create_app(models, info: Dict[str, Any], ped_models=None, cyclist_models=None, stop_model=None, traffic=None) -> FastAPI:
     app = FastAPI(title="Predict-to-Plan sandbox", description="Live decisions for the closed-loop sandbox.")
     # Local only (bound to 127.0.0.1): the Angular dev server is on another port.
     app.add_middleware(
@@ -71,7 +77,7 @@ def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
     def decide_route(request: Request, obs: Dict[str, Any] = Body(...)) -> JSONResponse:
         try:
             with lock:
-                decision = decide(obs, models, ped_models)
+                decision = decide(obs, models, ped_models, cyclist_models, stop_model)
         except (ValueError, KeyError, TypeError) as err:
             return bad_request(request, err)
         # The decision is already plain JSON types: skip FastAPI's jsonable_encoder.
@@ -86,6 +92,11 @@ def create_app(models, info: Dict[str, Any], ped_models=None) -> FastAPI:
         except (ValueError, KeyError, TypeError, IndexError) as err:
             return bad_request(request, err)
         return JSONResponse({str(t): {"p_cross": round(p["p_cross"], 3), "uses_crosswalk": p["uses_crosswalk"], "target": p["target"]} for t, p in out.items()})
+
+    if traffic is not None:
+        # The trips have their own lock: they share no state with the decision models, so a 1-2 s Waymo decision
+        # never holds back a trip step.
+        add_routes(app, traffic, threading.Lock(), bad_request)
 
     return app
 
@@ -102,12 +113,16 @@ def main():
     models = for_single_requests(train_benchmark_models(df))
     info = {"ok": True, "model": models.ml.name, "samples": int(len(df)), "params": models.best_params}
     ped_models = train_pedestrian_models(pd.read_csv(PEDESTRIANS_CSV, dtype={"scenario_id": str}))
+    cyclist_models = train_pedestrian_models(pd.read_csv(CYCLISTS_CSV, dtype={"scenario_id": str})) if CYCLISTS_CSV.exists() else None
     info["pedestrian_threshold"] = round(ped_models.threshold, 2)
+    stop_model = train_stop_sign_model(pd.read_csv(STOP_SIGNS_CSV, dtype={"scenario_id": str})) if STOP_SIGNS_CSV.exists() else None
+    traffic = load_real_traffic()
+    info["traffic_mae_kmh"] = round(traffic.metrics["mae_kmh"], 2)
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 
     print(f"Sandbox decision server on http://{args.host}:{args.port} (docs at /docs; Ctrl+C to stop)")
     # Quiet: no line per request; 400s are logged above and 500s with their traceback.
-    uvicorn.run(create_app(models, info, ped_models), host=args.host, port=args.port, log_level="warning", access_log=False)
+    uvicorn.run(create_app(models, info, ped_models, cyclist_models, stop_model, traffic), host=args.host, port=args.port, log_level="warning", access_log=False)
 
 
 if __name__ == "__main__":

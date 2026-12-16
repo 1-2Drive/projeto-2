@@ -1,37 +1,62 @@
 import { TestBed } from '@angular/core/testing';
 
+import { CALIBRATION_DEFAULT, CALIBRATION_KEY } from '../scene/cockpit';
 import { ViewStateService } from './view-state.service';
 
 describe('ViewStateService', () => {
   afterEach(() => history.replaceState(null, '', '/'));
 
-  it('starts with the chase camera and the ML mode', () => {
+  it('starts with the chase camera on the city screen', () => {
     const view = TestBed.inject(ViewStateService);
     expect(view.camera()).toBe('chase');
-    expect(view.mode()).toBe('ml');
+    expect(view.screen()).toBe('city');
   });
 
   it('cycles the cameras in the order of the toolbar', () => {
     const view = TestBed.inject(ViewStateService);
     const seen = [view.camera()];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       view.cycleCamera();
       seen.push(view.camera());
     }
-    expect(seen).toEqual(['chase', 'top', 'orbit', 'chase']);
+    expect(seen).toEqual(['chase', 'top', 'cockpit', 'orbit', 'chase']);
   });
 
-  it('reads the ?cam= and ?mode= deep links and ignores unknown values', () => {
-    history.replaceState(null, '', '/?cam=top&mode=cv');
+  it('goes in and out of the driver seat, back to the camera it came from', () => {
+    const view = TestBed.inject(ViewStateService);
+    view.setCamera('top');
+    view.toggleCockpit();
+    expect(view.camera()).toBe('cockpit');
+    view.toggleCockpit();
+    expect(view.camera()).toBe('top');
+    view.setCamera('cockpit');
+    view.setCamera('cockpit'); // staying in the seat keeps the way out
+    view.toggleCockpit();
+    expect(view.camera()).toBe('top');
+  });
+
+  it('saves the driver-seat calibration and resets it', () => {
+    localStorage.clear();
+    const view = TestBed.inject(ViewStateService);
+    view.setCalibration('eyeUp', 0.7);
+    expect(view.calibration().eyeUp).toBe(0.7);
+    expect(JSON.parse(localStorage.getItem(CALIBRATION_KEY)!).eyeUp).toBe(0.7);
+    view.resetCalibration();
+    expect(view.calibration()).toEqual(CALIBRATION_DEFAULT);
+    localStorage.clear();
+  });
+
+  it('reads the ?cam= and ?screen= deep links and ignores unknown values', () => {
+    history.replaceState(null, '', '/?cam=top&screen=trip');
     const view = TestBed.inject(ViewStateService);
     expect(view.camera()).toBe('top');
-    expect(view.mode()).toBe('cv');
+    expect(view.screen()).toBe('trip');
 
     TestBed.resetTestingModule();
-    history.replaceState(null, '', '/?cam=cockpit&mode=oracle');
+    history.replaceState(null, '', '/?cam=cabin&screen=oracle');
     const other = TestBed.inject(ViewStateService);
     expect(other.camera()).toBe('chase');
-    expect(other.mode()).toBe('ml');
+    expect(other.screen()).toBe('city');
   });
 
   it('toggles layers', () => {

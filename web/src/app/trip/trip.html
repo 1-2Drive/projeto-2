@@ -1,0 +1,274 @@
+@if (show3d() && trip.network()) {
+  <app-trip-scene
+    [nodes]="routeNodes()"
+    [fraction]="fraction()"
+    [incidents]="trip.state()?.incidents ?? []"
+    [alternatives]="sceneAlts()"
+    [car]="car()"
+    [zoomOut]="miniBig()"
+    (street)="streetName.set($event)"
+    (waymo)="waymo.set($event)"
+  />
+} @else if (active() && trip.network(); as network) {
+  @if (planning()) {
+    <app-trip-geo-map
+      class="main-map"
+      [network]="network"
+      [overlays]="planOverlays()"
+      [fitEdges]="planFit()"
+      [padding]="{ top: 80, bottom: 60, left: 400, right: 60 }"
+      [interactive]="true"
+      [endpoints]="endpoints()"
+      (picked)="pickOnMap($event)"
+    />
+  } @else {
+    <app-trip-geo-map
+      class="main-map"
+      [network]="network"
+      [overlays]="driveOverlays()"
+      [traffic]="traffic()"
+      [incidents]="trip.state()?.incidents ?? []"
+      [car]="geoCar()"
+      [focus]="followFocus()"
+      [fitEdges]="driveFit()"
+      [padding]="{ top: 80, bottom: 80, left: 80, right: 80 }"
+      [endpoints]="endpoints()"
+    />
+  }
+} @else if (active() && !trip.error()) {
+  <p class="center-note">Loading the map…</p>
+}
+
+@if (active() && trip.error(); as message) {
+  <div class="banner" role="alert">
+    <span>{{ message }}</span>
+    <button type="button" (click)="trip.retry()">Retry</button>
+  </div>
+}
+
+@if (active() && trip.network() && planning()) {
+  <section class="card planner" aria-label="Trip planner">
+    <h2>Plan a trip</h2>
+    <p class="tip">Click the map to set <b [class.on]="pickNext() === 'from'">A</b> then <b [class.on]="pickNext() === 'to'">B</b>, or choose:</p>
+    <div class="ends">
+      <label>
+        <i class="dot a">A</i>
+        <select aria-label="From" [value]="origin()" (change)="pickOrigin($any($event.target).value)">
+          @for (c of places(); track c.id) {
+            <option [value]="c.id" [selected]="c.id === origin()">{{ c.name }}</option>
+          }
+        </select>
+      </label>
+      <label>
+        <i class="dot b">B</i>
+        <select aria-label="To" [value]="destination()" (change)="pickDestination($any($event.target).value)">
+          @for (c of places(); track c.id) {
+            <option [value]="c.id" [selected]="c.id === destination()">{{ c.name }}</option>
+          }
+        </select>
+      </label>
+      <label class="deadline" title="Optional: each route is marked on time or late against this deadline">
+        <span>Arrive within</span>
+        <input type="number" min="1" inputmode="numeric" placeholder="—" [value]="arriveBy() ?? ''" (input)="setArriveBy($any($event.target).value)" />
+        <span>min</span>
+      </label>
+    </div>
+    <div class="when" role="group" aria-label="When">
+      <button type="button" [attr.aria-pressed]="when() === 'replay'" (click)="setWhen('replay')" title="A real moment of the METR-LA data (2012), played 1:1">Replay 2012</button>
+      <button type="button" [attr.aria-pressed]="when() === 'now'" (click)="setWhen('now')" title="Today's speeds from the live Caltrans PeMS feed and the incidents CHP has open now, in real time">Now (live)</button>
+    </div>
+    @if (when() === 'now') {
+      @if (trip.live(); as lv) {
+        @if (lv.available) {
+          <p class="live-note">
+            PeMS {{ lv.updated }} · {{ lv.measured }} sensors measured, {{ lv.imputed }} imputed by PeMS, {{ lv.fallback }} on the usual speed · {{ lv.chp_incidents }} CHP incidents in LA
+            @if (lv.model; as md) {
+              <br />Forecast: {{ md.name }}{{ md.trained_on ? ' (' + md.trained_on + ', error ' + (md.mae_kmh | number: '1.1-1') + ' km/h)' : '' }}
+            }
+          </p>
+        } @else {
+          <p class="live-note off">Live feed waiting for its first PeMS sample{{ lv.error ? ' · ' + lv.error : '' }} — planning uses the 2012 replay meanwhile.</p>
+        }
+      } @else {
+        <p class="live-note off">Live feed unavailable — planning uses the 2012 replay.</p>
+      }
+    }
+    <button type="button" class="primary" [disabled]="trip.status() === 'planning' || origin() === destination()" (click)="planTrip()">
+      {{ trip.status() === 'planning' ? 'Planning…' : 'Find routes' }}
+    </button>
+
+    @if (trip.routes().length) {
+      <ul class="routes" aria-label="Routes">
+        @for (r of trip.routes(); track r.id) {
+          <li>
+            <button type="button" [attr.aria-pressed]="trip.selectedId() === r.id" (click)="trip.select(r.id)">
+              <i class="swatch" [style.background]="routeColors[r.label]"></i>
+              <b>{{ r.eta_min | number: '1.0-0' }} min</b>
+              <span>{{ r.length_km | number: '1.0-0' }} km · {{ r.label }}</span>
+              @if (r.on_time === true) {
+                <em class="ok">on time</em>
+              } @else if (r.on_time === false) {
+                <em class="late">late</em>
+              }
+            </button>
+          </li>
+        }
+      </ul>
+      <button type="button" class="primary go" (click)="trip.start()">Start trip</button>
+    }
+    @if (trip.clock(); as clock) {
+      <p class="foot">{{ trip.isLive() ? 'Live PeMS traffic now, ' + clock + ' (LA time) · forecast: ' + (trip.live()?.model?.name ?? 'HistGB trained on METR-LA 2012') : 'Real METR-LA traffic of ' + clock }}</p>
+    }
+  </section>
+
+  @if (trip.metrics(); as m) {
+    <aside class="chip model" aria-label="Traffic model">
+      ML {{ m.model }} · error {{ m.mae_kmh | number: '1.1-1' }} km/h <span class="gain">(−{{ m.improvement_pct | number: '1.0-0' }}% vs persistence)</span>
+      @if (m.validation_2026; as v) {
+        <br /><small title="The same 2012 model, scored on the Caltrans PeMS readings of {{ v.sensors }} well-measured METR-LA sensors, {{ v.period }} ({{ v.points | number }} points)">
+          2026 check: {{ v.mae_kmh | number: '1.1-1' }} km/h · persistence {{ v.persistence_mae_kmh | number: '1.1-1' }} · retrained on 2026 {{ v.retrained_mae_kmh | number: '1.1-1' }}
+        </small>
+      }
+    </aside>
+  }
+}
+
+@if (trip.state(); as s) {
+  @if (driving()) {
+    @if (active() && trip.status() !== 'arrived') {
+      <section class="card hud" aria-label="Trip progress">
+        @if (streetName(); as street) {
+          <div class="street">{{ street }}</div>
+        }
+        <div class="speed">{{ (driveView() === '3d' && waymo() ? waymo()!.egoKmh : s.car.speed_kmh) | number: '1.0-0' }}<small>km/h</small></div>
+        <div class="eta"><b>{{ s.eta_min | number: '1.0-0' }} min</b> · {{ s.remaining_km | number: '1.1-1' }} km</div>
+        <div class="clock">
+          @if (s.live; as lv) {
+            <span class="live-dot" aria-hidden="true"></span>LIVE {{ s.clock }} LA · PeMS {{ lv.updated }} ({{ lv.measured }} measured · {{ lv.imputed }} imputed)
+          } @else {
+            {{ s.clock }} · METR-LA 2012 · real time
+          }
+        </div>
+        @if (driveView() === '3d') {
+          @if (waymo(); as w) {
+            <div class="waymo" [class.brake]="w.braking" title="The ego's speed and distance keeping come from the Waymo-trained models (/decide): HistGB trajectory predictions of the cars around + the closed-loop speed planner. The speed to hold is the measured road speed.">
+              Waymo models · {{ w.braking ? 'braking' : 'holding ' + w.planKmh + ' km/h' }} · {{ w.mlAgents }} cars predicted@if (w.gapM !== null) { · car ahead {{ w.gapM }} m}
+            </div>
+            <div class="waymo lane" title="Every 1.2 s the models also plan along the lanes beside the car; it moves over when that plan is clearly faster and the gaps there are safe, and keeps right otherwise.">
+              Lane {{ w.lane }}/{{ w.lanes }}@if (w.laneChange; as lc) { · moved {{ lc.dir }}: {{ lc.why }}}
+            </div>
+            @if (w.traffic; as t) {
+              <div class="waymo flow" title="Cars on the road come from the measured flow of these sensors (PeMS District 7, typical flow for this weekday and time, 2019): cars per km per lane = flow / (lanes x measured speed). Cars join at the real (OpenStreetMap) on-ramps and leave at the off-ramps at the rate the sensors' flow difference gives.">
+                Flow {{ t.vph | number: '1.0-0' }} veh/h · {{ t.lanes }} lanes · {{ t.perKm }} cars/km/lane (shown {{ t.shown }})@if (t.ramp) { · {{ t.ramp }}}
+              </div>
+            }
+          } @else {
+            <div class="waymo off">Waymo models · waiting for the decision server</div>
+          }
+        }
+        <div class="views" role="group" aria-label="View">
+          <button type="button" [attr.aria-pressed]="driveView() === '3d'" (click)="driveView.set('3d')">3D</button>
+          <button type="button" [attr.aria-pressed]="driveView() === 'map'" (click)="driveView.set('map')">Map</button>
+        </div>
+      </section>
+
+      <div class="chips">
+        @if (s.insight?.ml; as ml) {
+          <div class="chip ml" [class.worse]="ml.forecast_kmh < ml.now_kmh - 3" [class.better]="ml.forecast_kmh > ml.now_kmh + 3">
+            <b>ML</b> next {{ ml.km | number: '1.0-0' }} km: {{ ml.now_kmh | number: '1.0-0' }} km/h now → <b>{{ ml.forecast_kmh | number: '1.0-0' }}</b> in 15 min
+          </div>
+        }
+        @if (ahead()[0]; as a) {
+          <div class="chip warn" [class]="a.kind">
+            ⚠ {{ incidentLabels[a.kind] }} in {{ a.km | number: '1.1-1' }} km
+            @if (a.type) {
+              <small class="chp" [title]="a.where ?? ''">CHP: {{ a.type }} · {{ a.minutes | number: '1.0-0' }} min ago</small>
+            }
+            @if (a.speed !== undefined) {
+              · {{ a.speed | number: '1.0-0' }} km/h
+              @if (a.before !== undefined) {
+                <small>(was {{ a.before | number: '1.0-0' }})</small>
+              }
+            }
+          </div>
+        }
+        @if (s.insight; as insight) {
+          <app-trip-insights [insight]="insight" [etaMin]="s.eta_min" [plannedMin]="plannedMin()" />
+        }
+      </div>
+    }
+
+    @if ((active() && show3d()) || (!active() && trip.status() !== 'arrived')) {
+      <div class="mini" [class.big]="miniBig()" aria-label="Minimap">
+        @if (trip.network(); as network) {
+          <app-trip-geo-map
+            [network]="network"
+            [overlays]="driveOverlays()"
+            [traffic]="traffic()"
+            [incidents]="s.incidents"
+            [car]="geoCar()"
+            [focus]="miniFocus()"
+            [fitEdges]="driveFit()"
+            [headingUp]="true"
+            [compact]="true"
+            [endpoints]="endpoints()"
+            [padding]="{ top: 50, bottom: 40, left: 150, right: 30 }"
+          />
+        }
+        @if (replanNow(); as rp) {
+          <div class="mini-head">
+            @if (!trip.offer()) {
+              <i class="spinner" aria-hidden="true"></i>
+            }
+            <b>{{ trip.offer() ? 'Faster route found' : 'Re-planning with the new data' }}</b>
+            <small>{{ rp.clock }} · ML +15 min · A*</small>
+          </div>
+          <ol class="cands" aria-label="Routes compared">
+            @for (c of candidateList(); track $index) {
+              <li [class.current]="c.current"><i [style.background]="c.color"></i>{{ c.current ? 'Yours' : 'Alt.' }} <b>{{ c.eta_min | number: '1.0-0' }} min</b></li>
+            }
+          </ol>
+          @if (!trip.offer()) {
+            <p class="mini-why">{{ rp.why }}</p>
+          }
+        }
+      </div>
+    }
+  }
+}
+
+@if (active() && trip.offer(); as offer) {
+  <section class="offer-pop" role="dialog" aria-labelledby="offer-title">
+    <div class="offer-text">
+      <h3 id="offer-title">Save {{ offer.saves_min | number: '1.0-1' }} min by another route?</h3>
+      <p>{{ offer.reason }}</p>
+      <small>ETA {{ offer.current_eta_min | number: '1.0-0' }} → {{ offer.new_eta_min | number: '1.0-0' }} min</small>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" (click)="trip.answerOffer(true)">Yes, reroute</button>
+      <button type="button" (click)="trip.answerOffer(false)">No ({{ offer.expires_in_s }} s)</button>
+    </div>
+    <i class="timer" [style.width.%]="(offer.expires_in_s / offerTtl) * 100"></i>
+  </section>
+}
+
+@if (active() && trip.status() === 'arrived') {
+  <div class="modal-backdrop">
+    <div class="card modal" role="dialog" aria-modal="true" aria-labelledby="arrival-title">
+      <h3 id="arrival-title">You have arrived</h3>
+      @if (trip.state()?.summary; as sum) {
+        <dl>
+          <dt>Planned</dt>
+          <dd>{{ sum.planned_min | number: '1.0-0' }} min</dd>
+          <dt>Actual</dt>
+          <dd>{{ sum.minutes | number: '1.0-0' }} min</dd>
+          <dt>Reroutes</dt>
+          <dd>{{ sum.accepted }} accepted · {{ sum.declined }} declined</dd>
+        </dl>
+      }
+      <div class="actions">
+        <button type="button" class="primary" (click)="trip.newTrip()">New trip</button>
+      </div>
+    </div>
+  </div>
+}

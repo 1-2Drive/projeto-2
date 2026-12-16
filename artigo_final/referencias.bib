@@ -11,6 +11,18 @@
 %    que é a que corresponde ao DOI.
 %  - Entradas marcadas RESERVA têm os dados bibliográficos conferidos, mas
 %    o conteúdo não foi lido: ler antes de citar.
+%  - Acrescentadas e conferidas a 9 de dezembro de 2026 (Crossref, arXiv,
+%    PMLR, NeurIPS): madjid2026trajectory, shi2024mtr, seff2023motionlm,
+%    look2026old, jaeger2025carl, li2024ego, dauner2024navsim,
+%    peng2026nuplanr. Texto integral lido (versão arXiv) de
+%    yan2026improving, long2025physical, look2026old, jaeger2025carl,
+%    li2024ego e dauner2024navsim; das restantes só o resumo foi lido, e o
+%    artigo afirma apenas o que consta dele.
+%  - Acrescentadas e conferidas a 9 de dezembro de 2026 (Crossref, arXiv),
+%    com o texto integral lido: shi2026multiscenario, zhang2024simpl,
+%    prutsch2024efficient, huang2023gameformer, huang2024dtpp,
+%    muthali2023multi. russell2021artificial e sharda2015business são os
+%    livros das UC (secções 26.9 e 9.4, conferidas no próprio livro).
 % ---------------------------------------------------------------
 
 % ================= Dados e benchmarks ==========================
@@ -119,6 +131,16 @@
   publisher = {IEEE},
   year      = {2013},
   doi       = {10.1109/IROS.2013.6696982}
+}
+
+@article{madjid2026trajectory,
+  author  = {Madjid, Nadya Abdel and Ahmad, Abdulrahman and Mebrahtu, Murad and Babaa, Yousef and Nasser, Abdelmoamen and Malik, Sumbal and Hassan, Bilal and Werghi, Naoufel and Dias, Jorge and Khonji, Majid},
+  title   = {Trajectory prediction for autonomous driving: Progress, limitations, and future directions},
+  journal = {Information Fusion},
+  volume  = {126},
+  pages   = {103588},
+  year    = {2026},
+  doi     = {10.1016/j.inffus.2025.103588}
 }
 
 % ================= Previsão: referências simples fortes ========
@@ -277,6 +299,15 @@
   url     = {https://www.jmlr.org/papers/v12/pedregosa11a.html}
 }
 
+@inproceedings{shi2026multiscenario,
+  author    = {Shi, Jiazhao and Lin, Yichen and Hua, Yiheng and Wang, Ziyu and Zhang, Zijian and Zheng, Wenjia and Song, Yun and Lu, Kuan and Lu, Shoufeng},
+  title     = {Multiscenario highway lane-change intention prediction: a physics-informed {AI} framework for three-class classification},
+  booktitle = {International Conference on Smart Transportation and City Engineering (STCE 2025)},
+  publisher = {SPIE},
+  year      = {2026},
+  doi       = {10.1117/12.3101408}
+}
+
 % ================= Previsão: aprendizagem profunda =============
 
 @inproceedings{alahi2016social,
@@ -342,6 +373,48 @@
   pages     = {6531--6543},
   year      = {2022},
   url       = {https://arxiv.org/abs/2209.13508}
+}
+
+@article{shi2024mtr,
+  author  = {Shi, Shaoshuai and Jiang, Li and Dai, Dengxin and Schiele, Bernt},
+  title   = {{MTR++}: Multi-Agent Motion Prediction With Symmetric Scene Modeling and Guided Intention Querying},
+  journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence},
+  volume  = {46},
+  number  = {5},
+  pages   = {3955--3971},
+  year    = {2024},
+  doi     = {10.1109/TPAMI.2024.3352811}
+}
+
+@inproceedings{seff2023motionlm,
+  author    = {Seff, Ari and Cera, Brian and Chen, Dian and Ng, Mason and Zhou, Aurick and Nayakanti, Nigamaa and Refaat, Khaled S. and Al-Rfou, Rami and Sapp, Benjamin},
+  title     = {{MotionLM}: Multi-Agent Motion Forecasting as Language Modeling},
+  booktitle = {2023 IEEE/CVF International Conference on Computer Vision (ICCV)},
+  pages     = {8545--8556},
+  publisher = {IEEE},
+  year      = {2023},
+  doi       = {10.1109/ICCV51070.2023.00788}
+}
+
+@article{zhang2024simpl,
+  author  = {Zhang, Lu and Li, Peiliang and Liu, Sikang and Shen, Shaojie},
+  title   = {{SIMPL}: A Simple and Efficient Multi-Agent Motion Prediction Baseline for Autonomous Driving},
+  journal = {IEEE Robotics and Automation Letters},
+  volume  = {9},
+  number  = {4},
+  pages   = {3767--3774},
+  year    = {2024},
+  doi     = {10.1109/LRA.2024.3370039}
+}
+
+@inproceedings{prutsch2024efficient,
+  author    = {Prutsch, Alexander and Bischof, Horst and Possegger, Horst},
+  title     = {Efficient Motion Prediction: A Lightweight \& Accurate Trajectory Prediction Model With Fast Training and Inference Speed},
+  booktitle = {2024 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS)},
+  pages     = {9411--9417},
+  publisher = {IEEE},
+  year      = {2024},
+  doi       = {10.1109/IROS58592.2024.10802425}
 }
 
 % ================= Previsão: referencial do agente e resíduos ==
@@ -421,6 +494,24 @@
   doi     = {10.1109/TITS.2019.2913998}
 }
 
+@book{russell2021artificial,
+  author    = {Russell, Stuart and Norvig, Peter},
+  title     = {Artificial Intelligence: A Modern Approach},
+  edition   = {4th},
+  publisher = {Pearson},
+  address   = {Hoboken},
+  year      = {2021}
+}
+
+@book{sharda2015business,
+  author    = {Sharda, Ramesh and Delen, Dursun and Turban, Efraim},
+  title     = {Business Intelligence and Analytics: Systems for Decision Support},
+  edition   = {10th},
+  publisher = {Pearson},
+  address   = {Upper Saddle River},
+  year      = {2015}
+}
+
 % ================= Planeamento: pesquisa em grafos =============
 
 @article{hart1968formal,
@@ -484,6 +575,14 @@
   publisher = {IEEE},
   year      = {2011},
   doi       = {10.1109/ICRA.2011.5980223}
+}
+
+% Pré-publicação (arXiv, 18 de novembro de 2026), sem revisão por pares.
+@misc{look2026old,
+  author       = {Look, Andreas},
+  title        = {Old-School Planners Drive (Sometimes) Better Than Learned Ones},
+  howpublished = {arXiv:2611.25138},
+  year         = {2026}
 }
 
 % ================= Planeamento: caminho-velocidade, Frenet =====
@@ -626,6 +725,48 @@
   doi       = {10.15607/RSS.2016.XII.029}
 }
 
+@inproceedings{jaeger2025carl,
+  author    = {Jaeger, Bernhard and Dauner, Daniel and Bei{\ss}wenger, Jens and Gerstenecker, Simon and Chitta, Kashyap and Geiger, Andreas},
+  title     = {{CaRL}: Learning Scalable Planning Policies with Simple Rewards},
+  booktitle = {Proceedings of The 9th Conference on Robot Learning},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {305},
+  pages     = {5301--5338},
+  publisher = {PMLR},
+  year      = {2025},
+  url       = {https://proceedings.mlr.press/v305/jaeger25a.html}
+}
+
+@inproceedings{huang2023gameformer,
+  author    = {Huang, Zhiyu and Liu, Haochen and Lv, Chen},
+  title     = {{GameFormer}: Game-theoretic Modeling and Learning of Transformer-based Interactive Prediction and Planning for Autonomous Driving},
+  booktitle = {2023 IEEE/CVF International Conference on Computer Vision (ICCV)},
+  pages     = {3880--3890},
+  publisher = {IEEE},
+  year      = {2023},
+  doi       = {10.1109/ICCV51070.2023.00361}
+}
+
+@inproceedings{huang2024dtpp,
+  author    = {Huang, Zhiyu and Karkus, Peter and Ivanovic, Boris and Chen, Yuxiao and Pavone, Marco and Lv, Chen},
+  title     = {{DTPP}: Differentiable Joint Conditional Prediction and Cost Evaluation for Tree Policy Planning in Autonomous Driving},
+  booktitle = {2024 IEEE International Conference on Robotics and Automation (ICRA)},
+  pages     = {6806--6812},
+  publisher = {IEEE},
+  year      = {2024},
+  doi       = {10.1109/ICRA57147.2024.10610550}
+}
+
+@inproceedings{muthali2023multi,
+  author    = {Muthali, Anish and Shen, Haotian and Deglurkar, Sampada and Lim, Michael H. and Roelofs, Rebecca and Faust, Aleksandra and Tomlin, Claire},
+  title     = {Multi-Agent Reachability Calibration with Conformal Prediction},
+  booktitle = {2023 62nd IEEE Conference on Decision and Control (CDC)},
+  pages     = {6596--6603},
+  publisher = {IEEE},
+  year      = {2023},
+  doi       = {10.1109/CDC49753.2023.10383723}
+}
+
 % ================= Avaliação de planeadores ====================
 
 @inproceedings{karnchanachari2024towards,
@@ -679,4 +820,53 @@
   pages   = {1--35},
   year    = {2023},
   doi     = {10.1007/s11831-022-09788-7}
+}
+
+@inproceedings{li2024ego,
+  author    = {Li, Zhiqi and Yu, Zhiding and Lan, Shiyi and Li, Jiahan and Kautz, Jan and Lu, Tong and Alvarez, Jose M.},
+  title     = {Is Ego Status All You Need for Open-Loop End-to-End Autonomous Driving?},
+  booktitle = {2024 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {14864--14873},
+  publisher = {IEEE},
+  year      = {2024},
+  doi       = {10.1109/CVPR52733.2024.01408}
+}
+
+@inproceedings{dauner2024navsim,
+  author    = {Dauner, Daniel and Hallgarten, Marcel and Li, Tianyu and Weng, Xinshuo and Huang, Zhiyu and Yang, Zetong and Li, Hongyang and Gilitschenski, Igor and Ivanovic, Boris and Pavone, Marco and Geiger, Andreas and Chitta, Kashyap},
+  title     = {{NAVSIM}: Data-Driven Non-Reactive Autonomous Vehicle Simulation and Benchmarking},
+  booktitle = {Advances in Neural Information Processing Systems (Datasets and Benchmarks Track)},
+  volume    = {37},
+  pages     = {28706--28719},
+  year      = {2024},
+  url       = {https://arxiv.org/abs/2406.15349}
+}
+
+@inproceedings{peng2026nuplanr,
+  author    = {Peng, Mingxing and Yao, Ruoyu and Guo, Xusen and Ma, Jun},
+  title     = {{nuPlan-R}: A Closed-Loop Planning Benchmark for Autonomous Driving via Reactive Multi-Agent Simulation},
+  booktitle = {2026 IEEE Intelligent Vehicles Symposium (IV)},
+  pages     = {702--709},
+  publisher = {IEEE},
+  year      = {2026},
+  doi       = {10.1109/IV66570.2026.11623929}
+}
+
+% ================= Tráfego e rotas alternativas =============
+
+@inproceedings{li2018dcrnn,
+  author    = {Li, Yaguang and Yu, Rose and Shahabi, Cyrus and Liu, Yan},
+  title     = {Diffusion Convolutional Recurrent Neural Network: Data-Driven Traffic Forecasting},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2018}
+}
+
+
+@article{abraham2013alternative,
+  author  = {Abraham, Ittai and Delling, Daniel and Goldberg, Andrew V. and Werneck, Renato F.},
+  title   = {Alternative Routes in Road Networks},
+  journal = {ACM Journal of Experimental Algorithmics},
+  volume  = {18},
+  pages   = {1.3:1--1.3:17},
+  year    = {2013}
 }

@@ -22,12 +22,13 @@
 
 \usepackage{graphicx}
 \usepackage{booktabs}
+\usepackage{array}         % colunas p{} alinhadas à esquerda nas tabelas
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage{icomma}        % vírgula decimal em modo matemático: $1,5$
 \usepackage{xcolor}
 \usepackage{tikz}          % diagrama da arquitetura
-\usetikzlibrary{positioning,arrows.meta,shapes.geometric}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds}
 
 % --- Cores -------------------------------------------------------
 \definecolor{corEscura}{HTML}{1F3A5F}
@@ -82,3 +83,12 @@
 
 % Nomes de variáveis do código (colunas das tabelas de dados).
 \newcommand{\var}[1]{\texttt{\detokenize{#1}}}
+
+% Espaço entre flutuantes e texto mais compacto
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+
+% Não preferir quebrar a página antes de um título: evita espaços em branco no fundo
+% das páginas quando a seguir vem uma tabela que só cabe na página seguinte.
+\makeatletter\@secpenalty=0\makeatother

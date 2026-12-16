@@ -1,5 +1,7 @@
 # Raw data protection - Waymo raw TFRecord dataset must not be committed
-data/raw/
+# (licence forbids redistribution). Public traffic data (METR-LA, PeMS) is versioned.
+data/raw/*
+!data/raw/traffic/
 *.tfrecord
 *.tfrecord*
 *.tfrecords
@@ -44,6 +46,9 @@ data/processed/final_test_results.json
 data/processed/final_test_results_latencia.csv
 data/processed/planner_cv_results.csv
 data/processed/planner_weights_results*.csv
+data/processed/metrla_models.joblib
+data/processed/pems2026_models.joblib
+
 # Scene ids grouped by place, reference for tests/test_locations.py (Waymo scenario ids)
 data/processed/location_groups_reference.json
 

@@ -1,0 +1,33 @@
+app-trip-geo-map.geo-map {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #0b0f17;
+
+  .geo-map-canvas {
+    position: absolute;
+    inset: 0;
+  }
+
+  .geo-car {
+    width: 26px;
+    height: 26px;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.35) 0 40%, transparent 41%);
+    &::after {
+      content: '';
+      position: absolute;
+      left: 6px;
+      top: 2px;
+      border-left: 7px solid transparent;
+      border-right: 7px solid transparent;
+      border-bottom: 20px solid #fff;
+      filter: drop-shadow(0 0 4px #ff3d81) drop-shadow(0 0 1px #000);
+    }
+  }
+
+  &.compact .maplibregl-ctrl-attrib {
+    font-size: 9px;
+    opacity: 0.7;
+  }
+}
