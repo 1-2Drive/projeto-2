@@ -83,15 +83,23 @@ if [[ "$node_version" =~ ^v([0-9]+)\.([0-9]+) ]]; then
 fi
 npm_ready=1
 command -v npm > /dev/null 2>&1 || npm_ready=0
+# npm writes node_modules/.package-lock.json at the end of every install. When package-lock.json is
+# newer (a pull added or changed packages), the installed packages are out of date.
 web_ready=1
-[ -d web/node_modules ] || web_ready=0
+web_state=""
+if [ ! -d web/node_modules ]; then
+    web_ready=0
+elif [ ! -f web/node_modules/.package-lock.json ] || [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then
+    web_ready=0
+    web_state=" (desatualizados)"
+fi
 
 yes_no() { if [ "$1" -eq 1 ]; then echo "sim"; else echo "NÃO"; fi; }
 echo "Ambiente virtual Python: ${venv_dir:-venv/ ou .venv}/           $(yes_no "$venv_ready")"
 echo "Servidor de decisão: fastapi e uvicorn                 $(yes_no "$python_ready")"
 echo "Página: Node $MIN_NODE_MAJOR.$MIN_NODE_MINOR ou posterior (encontrado: ${node_version:-nenhum})   $(yes_no "$node_ready")"
 echo "Página: npm                                            $(yes_no "$npm_ready")"
-echo "Página: pacotes em web/node_modules                    $(yes_no "$web_ready")"
+echo "Página: pacotes em web/node_modules                    $(yes_no "$web_ready")$web_state"
 if [ "$check_only" -eq 1 ]; then
     if [ "$venv_ready$python_ready$node_ready$npm_ready$web_ready" = 11111 ]; then exit 0; else exit 1; fi
 fi
