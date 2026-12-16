@@ -60,3 +60,6 @@ web/public/models/renault_clio_moschino.glb
 web/node_modules/
 web/dist/
 web/.angular/
+
+# Task 5 comparison runs (per-episode and per-problem results of Waymo scenes)
+data/processed/comparacoes/

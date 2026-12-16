@@ -203,6 +203,15 @@ def test_preprocess_pedestrians_reads_only_training(monkeypatch, data_dir, opene
     assert opened == [TRAINING]
 
 
+def test_preprocess_stop_signs_reads_only_training(monkeypatch, data_dir, opened, tmp_path):
+    import scripts.preprocess_stop_signs as module
+
+    stop_after_reading(monkeypatch, module)
+    with pytest.raises(StopScript):
+        run_main(monkeypatch, module, "--out", str(tmp_path / "stop_signs.csv"))
+    assert opened == [TRAINING]
+
+
 def test_export_web_scenarios_reads_only_training(monkeypatch, data_dir, opened, tmp_path):
     import scripts.export_web_scenarios as module
 
@@ -364,6 +373,18 @@ def test_preprocess_pedestrians_stops_without_training_files(monkeypatch, no_tra
     import scripts.preprocess_pedestrians as module
 
     out = tmp_path / "pedestrians.csv"
+    stop_after_reading(monkeypatch, module)
+    with pytest.raises(SystemExit) as stop:
+        run_main(monkeypatch, module, "--out", str(out))
+    assert stop.value.code not in (0, None)
+    assert "training" in str(stop.value.code)  # sys.exit(message): printed to stderr when Python exits
+    assert opened == [] and not out.exists()
+
+
+def test_preprocess_stop_signs_stops_without_training_files(monkeypatch, no_training_dir, opened, tmp_path):
+    import scripts.preprocess_stop_signs as module
+
+    out = tmp_path / "stop_signs.csv"
     stop_after_reading(monkeypatch, module)
     with pytest.raises(SystemExit) as stop:
         run_main(monkeypatch, module, "--out", str(out))
