@@ -110,26 +110,34 @@ describe('SandboxService', () => {
     expect(TestBed.inject(FeedbackService).toastText()).toContain('serve_sandbox.py');
   });
 
-  it('holds simulated time at 1× while an online server owes a usable plan', async () => {
-    serve(true);
+  it('holds simulated time at 1× for a late decision, then carries on without it', async () => {
+    let now = 1000;
+    let frame: FrameRequestCallback = () => {};
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((callback) => {
+      frame = callback;
+      return 1;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      String(input).endsWith('/health') ? new Response('{"ok": true}', { status: 200 }) : new Promise<Response>(() => {}),
+    );
     const sandbox = TestBed.inject(SandboxService);
+    const playback = TestBed.inject(PlaybackService);
     sandbox.start();
     await sandbox.checkServer();
-    const state = sandbox as unknown as {
-      frame(): void; last: number; rafId: number;
-      pilot: { inFlight: boolean; world: { t: number } };
+    const run = (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100;
+        frame(now);
+      }
+      return playback.duration();
     };
-    cancelAnimationFrame(state.rafId);
-    state.pilot.inFlight = true;
-    state.last = performance.now() - 100;
-    state.frame();
-    expect(state.pilot.world.t).toBe(0);
+
+    const held = run(500);
     expect(sandbox.waitingForDecision()).toBe(true);
-    cancelAnimationFrame(state.rafId);
-    state.pilot.inFlight = false;
-    state.last = performance.now() - 100;
-    state.frame();
-    expect(state.pilot.world.t).toBeGreaterThan(0);
+    expect(run(1000)).toBe(held); // still holding: the simulation does not advance
+    expect(run(3000)).toBeGreaterThan(held); // gave up waiting after 2 s
+    expect(sandbox.waitingForDecision()).toBe(false);
   });
 
   it('always plans with the ML predictions, and stops cleanly', () => {

@@ -6,7 +6,8 @@
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test",
+    "test": "npm run test:sim && ng test",
+    "test:sim": "node --no-warnings --test scripts/*.test.mjs",
     "sandbox-loop": "node --no-warnings scripts/sandbox-loop.mjs"
   },
   "private": true,

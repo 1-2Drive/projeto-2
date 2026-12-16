@@ -2,6 +2,8 @@
 
 [Tempos e ocorrências por execução](runs.csv) · [Scores e tempos por manobra](instances.csv)
 
+**Validação atual: [ciclo 15](#ciclo-15-validação-final-com-e-sem-proteções).** Só os JSON do ciclo 15 (com proteções) estão versionados. Os JSON e logs referidos nas secções dos ciclos anteriores saíram do repositório: os resumos ficam nos CSV e os ficheiros brutos no histórico deste PR.
+
 No quinto ciclo, as três execuções somaram 270 s simulados e 15 manobras concluídas com 100/100. Não houve colisões, contactos com peões ou infrações de vermelho e STOP. A seed 5 percorreu 737 m em 180 s simulados e concluiu 11 manobras, incluindo a primeira viragem à esquerda em 19,317 s com 3,367 s de paragem contínua. Na versão inicial, a mesma seed percorreu 788 m com duas infrações de STOP.
 
 Os ciclos 1 e 2 usam o mapa City completo, trânsito, peões e ciclistas, com as mesmas seeds, frequência de planeamento e duração simulada. O primeiro usa a versão inicial e o segundo usa o classificador e a regra de STOP revistos. O ciclo 3 testa situações isoladas sem outros agentes, para garantir que a viragem à esquerda e a paragem antes do vermelho são exercitadas. O ciclo 4 repete a seed 5 por inteiro, os primeiros 45 s das outras seeds e os casos isolados com o limite de velocidade aplicado na aproximação de um STOP. O ciclo 5 repete a seed 5 por inteiro e os primeiros 45 s das outras seeds com a correção de cedência de passagem nos cruzamentos de prioridade. A aplicação Angular foi testada localmente no browser, incluindo câmara, pausa, velocidade, reinício e painel de planeamento.
@@ -15,6 +17,8 @@ O classificador prevê se outro veículo vai parar perto de um STOP. A versão r
 | Precisão média (AP) ↑ | 0,9773 | 0,9800 |
 | ROC AUC ↑ | 0,9900 | 0,9910 |
 | Brier ↓ | 0,0377 | 0,0351 |
+
+A diferença de AP **não é uma melhoria demonstrada**: num bootstrap por cenário (2 000 reamostragens dos 91 cenários) repetido agora, o AP foi 0,9783 → 0,9801 e o intervalo de 95% da diferença foi [−0,0009; +0,0059], que inclui zero. A linha «Anterior» acima (0,9773) não se reproduziu exatamente.
 
 Cada instância vai dos 25 m finais de aproximação até à saída do cruzamento. O score é **100** se concluir a passagem sem falhas, **0** se ocorrer um contacto ou infração e fica em branco se o teste acabar durante a aproximação ou travessia sem falhas detetadas. São registados o tempo simulado da manobra, a paragem contínua, o estado do semáforo à passagem da frente do veículo e os contactos do ego a 60 Hz. A regra de STOP do simulador exige 2 s consecutivos até 0,3 m/s, nos 6 m anteriores à linha. As infrações deste relatório abrangem vermelho e STOP. O tempo real depende da carga da máquina durante o teste.
 
@@ -110,3 +114,35 @@ Foram verificados os oito JSON: 600 s simulados, 1 200 decisões, zero decisões
 O tempo real somado foi 2 231,423 s com quatro corridas em paralelo; não é o tempo decorrido nem uma comparação com outro PC. A distância média por corrida (1 779 m) é inferior à do ciclo 11 (1 968 m): as correções tornam o ego mais cauteloso (mais paragens à espera de outros veículos e peões), e a velocidade média por corrida fica entre 9 e 12 km/h. Score 100 não prova fluidez, e a mesma seed não executa exatamente as mesmas manobras quando o comportamento muda. Estes resultados cobrem apenas as seeds, a duração e as regras verificadas (contactos do ego, vermelho e STOP).
 
 No Chrome, a City correu com a API online, `A* plan, ML predictions`, o ego a parar num STOP com peões na passadeira, e métricas sem falhas. Observação feita com a versão corrigida do simulador. Passaram 13 testes Node, 99 Angular, a compilação web e 141 testes Python. Um 404 de `renault_clio_moschino.glb` na consola é um modelo 3D opcional ausente, sem efeito na simulação.
+
+### Ciclo 15: validação final, com e sem proteções
+
+Este ciclo responde à revisão do PR. A auditoria passou a contar quantas vezes cada proteção do ego (travagem antes da linha e peão na trajetória) baixa a aceleração pedida pelo planeador, e `sandbox-loop.mjs --no-guards` corre o planeador sem elas. Passou também a medir o maior tempo sem progresso fora de vermelho ou amarelo (`maxBlockedS`); acima de 90 s a corrida chumba.
+
+Alterações do simulador e da City desde o ciclo 13:
+
+- a proteção dos peões segue a trajetória planeada (também nas curvas);
+- uma autorização STOP revogada já não exige uma segunda paragem de 2 s;
+- o desvio de um peão é replaneado no máximo quatro vezes e tenta o outro lado se houver um carro parado;
+- o ciclista parado no STOP deixa de contar como travessia também para o trânsito;
+- um plano que em todo o horizonte não passa de 0,3 m/s mantém o ego parado. No ciclo 14, um rastejar constante de 0,27 m/s levou o ego contra um ciclista parado (seed 3, aos 186 s);
+- a 1×, a City deixa de esperar por uma decisão ao fim de 2 s.
+
+Oito seeds × 600 s, 1 200 decisões por corrida, zero falhadas.
+
+| Seed | Com proteções: manobras / score 100 | Distância (m) | Maior tempo sem progresso (s) | Intervenções STOP/vermelho · peão | Sem proteções: manobras | Distância (m) | Sem progresso (s) | Passou sem proteções |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 28 / 28 | 1915 | 11,617 | 2 · 1 | 23 | 1610 | 12,6 | sim |
+| 2 | 24 / 24 | 1637 | 27,683 | 3 · 3 | 1 | 104 | 486,317 | não |
+| 3 | 28 / 28 | 1895 | 21,083 | 4 · 1 | 13 | 898 | 299,367 | não |
+| 5 | 24 / 24 | 1678 | 12,45 | 5 · 0 | 0 | 35 | 581,217 | não |
+| 6 | 23 / 23 | 1563 | 16,35 | 4 · 1 | 11 | 769 | 301,783 | não |
+| 7 | 24 / 24 | 1588 | 21,183 | 5 · 1 | 0 | 35 | 579,2 | não |
+| 11 | 27 / 27 | 1842 | 13,583 | 7 · 0 | 27 | 1859 | 13,583 | não |
+| 42 | 24 / 24 | 1658 | 19,083 | 3 · 0 | 19 | 1316 | 128,583 | não |
+
+**Com proteções:** as 8 corridas passam, 202 manobras concluídas, todas com 100/100, sem contactos, vermelhos, STOP ou bloqueios. Os casos `stop-left` e `red-right` também passam. Mas nenhuma corrida é `unassisted`: em todas o planeador precisou de pelo menos uma intervenção.
+
+**Sem proteções:** só a seed 1 passa. As seeds 3, 5, 6 e 7 ultrapassam um STOP sem autorização e ficam paradas (nas seeds 5 e 7 aos 35 m). A seed 2 fica bloqueada aos 104 m, a 11 tem uma passagem com vermelho e um STOP, e a 42 passa 129 s sem progresso. **Portanto os 100/100 dependem das proteções do simulador e não demonstram que o planeador A*/ML, sozinho, conduz com segurança.** Corrigir o planeador nas paragens fica para trabalho seguinte.
+
+Limitações: a regra de prioridade do STOP só vê trânsito prioritário já na faixa de aproximação do cruzamento; a métrica de bloqueio ignora o tempo em vermelho ou amarelo; são 8 seeds de uma cidade sintética. O tempo parado por manobra está em `instances.csv` (`stopped_s`).

@@ -40,6 +40,13 @@ export function mulberry32(seed) {
   };
 }
 
+/** A STOP is served by standing (up to STOP_SPEED) for STOP_SECONDS within STOP_WINDOW metres of the line. */
+export const STOP_WINDOW = 6;
+export const STOP_SPEED = 0.3;
+export const STOP_SECONDS = 2;
+/** Times a pedestrian plans a new way round a car before just waiting for it to move. */
+const MAX_REPLANS = 4;
+
 function travelDir(ux, uy) {
   if (Math.abs(ux) > Math.abs(uy)) return ux > 0 ? 'E' : 'W';
   return uy > 0 ? 'N' : 'S';
@@ -321,8 +328,13 @@ export function snapToRoad(city, x, y, maxDist = 14) {
 }
 
 export class World {
-  constructor({ seed = 11, agents = 18, extended = false } = {}) {
+  constructor({ seed = 11, agents = 18, extended = false, guards = true } = {}) {
     this.extended = extended;
+    /** The ego's safety guards (stop-line braking, pedestrian guard). Off: measure the planner alone. */
+    this.guards = guards;
+    /** How often and for how long each guard overrode what the planner asked for. */
+    this.guardStats = { stopLine: 0, stopLineS: 0, pedestrian: 0, pedestrianS: 0 };
+    this.guardActive = { stopLine: false, pedestrian: false };
     this.crossProb = extended ? 0.95 : 0.6;
     this.city = buildCity({ extended });
     this.eventRand = mulberry32(seed + 104729);
@@ -541,26 +553,49 @@ export class World {
 
   /**
    * Physical last line of defence for the ego: whatever the planner asks for, it neither accelerates
-   * towards nor drives into a person standing in the strip it is about to sweep. The pedestrian model
-   * can miss someone (e.g. a person who stopped for the car and now stands in front of it); the
-   * pedestrians, for their part, wait or walk round a car that has stopped (see #updatePeds), so this
-   * cannot deadlock against them.
+   * towards nor drives into a person standing in the strip it is about to sweep, along its planned path
+   * (so also round a turn). The pedestrian model can miss someone (e.g. a person who stopped for the
+   * car and now stands in front of it); the pedestrians, for their part, wait or walk round a car
+   * that has stopped (see #updatePeds).
    */
   #pedGuard(V, a) {
-    const cos = Math.cos(V.heading), sin = Math.sin(V.heading);
-    const stopDist = V.v * V.v / (2 * 4);
+    const front = V.length / 2;
+    const reach = front + (V.v * V.v) / (2 * 4) + 1.8;
+    const halfWidth = V.width / 2 + 0.6;
     let gapMin = Infinity;
     for (const p of this.peds) {
-      const dx = p.x - V.x, dy = p.y - V.y;
-      const gap = dx * cos + dy * sin - V.length / 2 - 0.3;
-      const across = Math.abs(-dx * sin + dy * cos);
-      if (gap < -0.8 || across > V.width / 2 + 0.6 || gap > stopDist + 1.5) continue;
-      gapMin = Math.min(gapMin, Math.max(gap, 0));
+      if (Math.hypot(p.x - V.x, p.y - V.y) > reach + halfWidth) continue;
+      for (let off = front - 0.5; off <= reach; off += 0.25) {
+        const q = this.pathPoint(V, off);
+        if (Math.hypot(p.x - q.x, p.y - q.y) > halfWidth) continue;
+        // The first path point within reach of the person lies before them by up to halfWidth:
+        // measure to the closest one instead.
+        let best = off;
+        let bestD = Math.hypot(p.x - q.x, p.y - q.y);
+        for (let o = off + 0.25; o <= off + 2 * halfWidth; o += 0.25) {
+          const r = this.pathPoint(V, o);
+          const d = Math.hypot(p.x - r.x, p.y - r.y);
+          if (d < bestD) { best = o; bestD = d; }
+        }
+        gapMin = Math.min(gapMin, Math.max(best - front - 0.3, 0));
+        break;
+      }
     }
-    if (gapMin === Infinity) return a;
-    if (V.v <= 0.05) return Math.min(a, 0);
-    const brake = V.v * V.v / (2 * Math.max(gapMin - 0.5, 0.05));
-    return Math.min(a, -Math.min(9, brake));
+    if (gapMin === Infinity || gapMin > (V.v * V.v) / (2 * 4) + 1.5) return this.#countGuard('pedestrian', a, a);
+    if (V.v <= 0.05) return this.#countGuard('pedestrian', a, Math.min(a, 0));
+    const brake = (V.v * V.v) / (2 * Math.max(gapMin - 0.5, 0.05));
+    return this.#countGuard('pedestrian', a, Math.min(a, -Math.min(9, brake)));
+  }
+
+  /** Records that a guard lowered the planner's acceleration (one count per episode, plus its time). */
+  #countGuard(name, asked, given) {
+    const overriding = asked - given > 0.1;
+    if (overriding) {
+      if (!this.guardActive[name]) this.guardStats[name]++;
+      this.guardStats[`${name}S`] += this.stepDt;
+    }
+    this.guardActive[name] = overriding;
+    return given;
   }
 
   #accel(V) {
@@ -568,7 +603,7 @@ export class World {
     if (V.isEgo && this.status === 'arrived') return V.v > 0 ? -Math.min(4, 1 + V.v) : 0;
     if (V.isEgo && this.egoControl) {
       const a = this.egoControl(V);
-      if (a !== null && a !== undefined) return this.#pedGuard(V, a);
+      if (a !== null && a !== undefined) return this.guards ? this.#pedGuard(V, a) : a;
     }
 
     if (V.halt) {
@@ -797,7 +832,7 @@ export class World {
             // The car moved after the detour was planned (a turning car sweeps a different strip): plan it again, wider.
             p.v = 0;
             c.detourBlocked = (c.detourBlocked ?? 0) + dt;
-            if (c.detourBlocked > 1.5) {
+            if (c.detourBlocked > 1.5 && (c.replans ?? 0) < MAX_REPLANS) {
               c.detour = null;
               c.detourBlocked = 0;
               c.replans = (c.replans ?? 0) + 1;
@@ -832,10 +867,21 @@ export class World {
               const radius = (x, y) => Math.abs(x * Math.cos(obstacle.heading) + y * Math.sin(obstacle.heading)) * obstacle.length / 2
                 + Math.abs(-x * Math.sin(obstacle.heading) + y * Math.cos(obstacle.heading)) * obstacle.width / 2 + 0.8 + Math.min(2.4, 0.6 * (c.replans ?? 0));
               const lateral = dx * vx + dy * vy;
-              const offset = lateral + (lateral > 0 ? -1 : 1) * radius(vx, vy);
               const resume = Math.min(c.len - 0.01, Math.max(c.done, dx * ux + dy * uy + radius(ux, uy)));
               const at = (s, off) => ({ x: c.x0 + ux * s + vx * off, y: c.y0 + uy * s + vy * off });
-              c.detour = [at(c.done, offset), at(resume, offset), at(resume, 0)];
+              const path = (side) => {
+                const off = lateral + side * radius(vx, vy);
+                return [at(c.done, off), at(resume, off), at(resume, 0)];
+              };
+              // Shorter side first; the other one if a car stands on it.
+              const clear = (points) => [{ x: p.x, y: p.y }, ...points].every((from, i, all) => {
+                const to = all[i + 1];
+                if (!to) return true;
+                for (let f = 0; f <= 1; f += 0.1) if (blockedBy(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f, 0.45)) return false;
+                return true;
+              });
+              const near = lateral > 0 ? -1 : 1;
+              c.detour = [path(near), path(-near)].find(clear) ?? path(near);
               c.resumeAt = resume;
             }
             p.v = 0;
@@ -909,11 +955,12 @@ export class World {
   }
 
   step(dt) {
+    this.stepDt = dt;
     this.t += dt;
     const L = this.city.lanes;
     for (const V of this.vehicles) if (!V.isEgo || this.egoCruising()) this.#ensureQueue(V);
     for (const V of this.vehicles) V.acc = this.#accel(V);
-    this.#brakeForEgoStop(dt);
+    if (this.guards) this.#brakeForEgoStop(dt);
     for (const V of this.vehicles) {
       V.v = Math.max(0, V.v + V.acc * dt);
       V.s += V.v * dt;
@@ -976,15 +1023,22 @@ export class World {
     if (yellowStop) V.yellowStop = lane.id;
     else if (state !== 'red') V.yellowStop = undefined;
     const mustStop = (state === 'stop' && V.stopDone !== lane.id) || state === 'red' || yellowStop;
-    if (!mustStop) return;
+    if (!mustStop) {
+      this.guardActive.stopLine = false;
+      return;
+    }
     // Position tracking and the plan's jerk filter can delay braking. Leave a margin by starting at
     // 2.5 m/s², then bound the next integration step as the bumper approaches the clearance.
     const speed = Math.min(Math.sqrt(2 * 2.5 * room), room / dt);
     const suggestedSpeed = V.v + V.acc * dt;
-    if (suggestedSpeed > speed) V.acc = Math.min(V.acc, Math.max(-6, (speed - V.v) / dt));
+    const bounded = suggestedSpeed > speed ? Math.min(V.acc, Math.max(-6, (speed - V.v) / dt)) : V.acc;
+    V.acc = this.#countGuard('stopLine', V.acc, bounded);
   }
 
-  /** Stop sign: stop at the line, wait 2 s, and go when nobody is in the junction and nobody has waited longer. */
+  /**
+   * Stop sign: stop at the line, wait STOP_SECONDS, and go when nobody is in the junction and nobody has
+   * waited longer. A release can be revoked, but the full stop already made still counts.
+   */
   #stopSign(V, dt) {
     const lane = this.city.lanes[V.lane];
     if (lane.kind !== 'road' || lightState(this.city, lane.approachKey, this.t) !== 'stop') return;
@@ -994,12 +1048,13 @@ export class World {
     // Revoking permission later strands traffic just beyond the STOP line.
     if (released && toLine <= 0.5 + V.v * V.v / (2 * 3)) return;
     if (!released) {
-      if (toLine < 0 || toLine > 6 || V.v > 0.3) {
+      const served = (V.dwell ?? 0) >= STOP_SECONDS;
+      if (toLine < 0 || toLine > STOP_WINDOW || (!served && V.v > STOP_SPEED)) {
         V.dwell = 0;
         return;
       }
       V.dwell = (V.dwell ?? 0) + dt;
-      if (V.dwell < 2) return;
+      if (V.dwell < STOP_SECONDS) return;
     }
     const inter = lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
     const L = this.city.lanes;
@@ -1008,7 +1063,7 @@ export class World {
       const approach = L[W.lane];
       if (approach.kind === 'connector') return approach.inter === inter;
       if (!approach.approachKey.startsWith(`${inter}:`)) return false;
-      if (!released && W.dwell > 2 && (W.dwell > V.dwell || (W.dwell === V.dwell && W.id < V.id))) return true;
+      if (!released && W.dwell > STOP_SECONDS && (W.dwell > V.dwell || (W.dwell === V.dwell && W.id < V.id))) return true;
       // Another STOP car already cleared to go (still rolling up to the line): two cars released
       // together onto crossing paths meet in the middle of the junction and block each other for good.
       if (!released && W.stopDone === W.lane && lightState(this.city, approach.approachKey, this.t) === 'stop') return true;

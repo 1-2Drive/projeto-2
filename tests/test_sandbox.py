@@ -368,13 +368,15 @@ def ped_models():
     return train_pedestrian_models(pd.read_csv(PED_CSV).head(8000), n_splits=3)
 
 
-@pytest.mark.parametrize('kind,speed,sign_y,has_intent', [
-    ('CYCLIST', 0.0, 1.0, False),
-    ('CYCLIST', 1.0, 1.0, True),
-    ('CYCLIST', 0.0, 4.0, True),
-    ('PEDESTRIAN', 0.0, 1.0, True),
+@pytest.mark.parametrize('kind,speed,sign_x,sign_y,has_intent', [
+    ('CYCLIST', 0.0, 0.0, 1.0, False),
+    ('CYCLIST', 0.0, 4.0, 1.0, False),   # sign on the kerb, to the side
+    ('CYCLIST', 0.0, 8.0, 1.0, True),    # too far to the side: another road
+    ('CYCLIST', 1.0, 0.0, 1.0, True),
+    ('CYCLIST', 0.0, 0.0, 4.0, True),    # already past it
+    ('PEDESTRIAN', 0.0, 0.0, 1.0, True),
 ])
-def test_stopped_cyclist_at_stop_keeps_learned_prediction_without_synthetic_crossing(kind, speed, sign_y, has_intent):
+def test_stopped_cyclist_at_stop_keeps_learned_prediction_without_synthetic_crossing(kind, speed, sign_x, sign_y, has_intent):
     from types import SimpleNamespace
     from src.sandbox.pedestrians import predict_pedestrians
 
@@ -388,11 +390,12 @@ def test_stopped_cyclist_at_stop_keeps_learned_prediction_without_synthetic_cros
         'agents': [{'id': 9, 'type': kind, 'history': [[0, 3 + speed * (10-i) / 10, 0, -speed, -np.pi / 2] for i in range(11)]}],
         'crosswalks': [[[-4, 0], [4, 0], [4, 1], [-4, 1]]],
         'lanes': [[[0, 0], [0, 20]]],
-        'signals': [{'x': 0, 'y': sign_y, 'stop_sign': True}],
+        'signals': [{'x': sign_x, 'y': sign_y, 'heading': -np.pi / 2, 'stop_sign': True}],
     }
     prediction = predict_pedestrians(obs, models if kind == 'PEDESTRIAN' else None,
                                      models if kind == 'CYCLIST' else None)[9]
     assert (prediction['intent'] is not None) == has_intent
+    assert prediction['uses_crosswalk'] == has_intent
     assert prediction['trajectory'] == [(0.0, 3.0)] * 31
 
 

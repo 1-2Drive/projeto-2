@@ -96,8 +96,13 @@ def predict_pedestrians(obs: Dict[str, Any], models: Optional[PedestrianModels],
                     c, s = np.cos(row["heading"]), np.sin(row["heading"])
                     for sign in signs:
                         dx, dy = sign["x"] - row["x"], sign["y"] - row["y"]
-                        if 0 <= c * dx + s * dy <= 6 and abs(-s * dx + c * dy) <= 1.5:
-                            predictions[int(row["id"])]["intent"] = None
+                        # The City sends a sign at the end of its lane, facing its traffic. The
+                        # heading keeps the other direction out, so a sign on the kerb (up to
+                        # 5 m to the side) still counts.
+                        facing = np.cos(sign.get("heading", row["heading"]) - row["heading"]) > 0.7
+                        if facing and 0 <= c * dx + s * dy <= 6 and abs(-s * dx + c * dy) <= 5:
+                            # Both: the ego reads the intent, the traffic reads uses_crosswalk.
+                            predictions[int(row["id"])].update(intent=None, uses_crosswalk=False)
                             break
             out.update(predictions)
     return out

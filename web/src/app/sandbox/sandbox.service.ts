@@ -34,6 +34,10 @@ const TRIM_EVERY = 100;
 const RETRY_MS = 3000;
 /** A decision that takes longer is given up (ms), so a hung server cannot stall the run. */
 const DECIDE_TIMEOUT_MS = 10000;
+/** At 1×, how long the city holds for a late decision before it carries on with the IDM. */
+const MAX_PLAN_WAIT_MS = 2000;
+/** A hold shorter than this is not announced, so "Waiting for plan" does not blink at every decision. */
+const SHOW_WAIT_MS = 250;
 const PEDESTRIAN_Z = 0.15 + 0.89; // on the sidewalk, Waymo z = centre of the box
 const VEHICLE_HEIGHT = 1.6;
 
@@ -93,6 +97,7 @@ export class SandboxService {
   private signalLanes: SimLane[] = [];
   private rafId = 0;
   private last = 0;
+  private pendingSince: number | null = null;
   private acc = 0;
   private summaryClock = 0;
   /** Oldest step still kept in memory. */
@@ -227,10 +232,17 @@ export class SandboxService {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     // At higher speeds wait for every decision. At 1× keep moving while the current plan is
-    // usable, then wait for the pending answer instead of switching briefly to IDM.
-    const waitingForPlan = () => pilot.inFlight && (
-      this.playback.speed() > 1 || (this.server() === 'online' && !pilot.following())
-    );
+    // usable, then wait for the pending answer instead of switching briefly to IDM, but not for
+    // longer than MAX_PLAN_WAIT_MS: a slow server must not freeze the city.
+    const waitedMs = () => (this.pendingSince === null ? 0 : now - this.pendingSince);
+    const waitingForPlan = () => {
+      if (!pilot.inFlight) this.pendingSince = null;
+      else this.pendingSince ??= now;
+      return pilot.inFlight && (
+        this.playback.speed() > 1 ||
+        (this.server() === 'online' && !pilot.following() && waitedMs() < MAX_PLAN_WAIT_MS)
+      );
+    };
     const simBefore = world.t;
     if (this.playback.playing() && !waitingForPlan()) {
       this.acc += dt * this.playback.speed();
@@ -263,7 +275,7 @@ export class SandboxService {
     this.playback.time.set(Math.max(0, Math.min(latest, world.t * 10 - 1)));
     const following = pilot.following();
     this.following.set(following);
-    this.waitingForDecision.set(this.playback.playing() && waitingForPlan());
+    this.waitingForDecision.set(this.playback.playing() && waitingForPlan() && waitedMs() >= SHOW_WAIT_MS);
     this.data.planFollowed.set(following);
     this.summaryClock += dt;
     if (this.summaryClock > 0.5) {

@@ -5,6 +5,7 @@
 // Usage (from web/, with scripts/serve_sandbox.py running):
 //   npm run sandbox-loop                       # 300 s simulated, ML predictions
 //   node --no-warnings scripts/sandbox-loop.mjs --seconds 120 --source cv
+//   node --no-warnings scripts/sandbox-loop.mjs --no-guards   # planner alone, without the ego's safety guards
 //   node --no-warnings scripts/sandbox-loop.mjs --idm   # the demo's IDM alone, for reference
 
 import { Autopilot } from '../src/app/sandbox/autopilot.js';
@@ -27,7 +28,7 @@ const decide = async (obs) => {
   return res.json();
 };
 
-const world = new World({ seed: SEED, agents: 32, extended: !args.base });
+const world = new World({ seed: SEED, agents: 32, extended: !args.base, guards: !args['no-guards'] });
 if (args.case) {
   const cases = { 'stop-left': ['stop', 'left'], 'red-right': ['red', 'right'] };
   if (!Object.hasOwn(cases, args.case)) throw new Error('Expected --case stop-left or red-right');
@@ -55,7 +56,8 @@ if (!Number.isFinite(SECONDS) || SECONDS <= 0 || !Number.isInteger(SEED)) {
 }
 const audit = new CityAudit(world);
 
-const traceRange = args.trace && args['trace-from'] ? [Number(args['trace-from']), Number(args['trace-to'] ?? SECONDS)] : null;
+if (!args.trace && (args['trace-from'] || args['trace-to'] || args['trace-vehicles'])) throw new Error('--trace-from, --trace-to and --trace-vehicles need --trace <file>');
+const traceRange = args.trace ? [Number(args['trace-from'] ?? 0), Number(args['trace-to'] ?? SECONDS)] : null;
 const stopReasons = {};
 const started = Date.now();
 let nextReport = 30;

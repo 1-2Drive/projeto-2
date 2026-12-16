@@ -64,6 +64,8 @@ function sampleAt(values, k) {
 }
 
 const STANDSTILL = 0.15; // m/s
+/** A plan that never goes faster than this is not going anywhere: the ego holds (the STOP rule's standstill). */
+const CRAWL = 0.3; // m/s
 /** Largest change of the commanded acceleration (m/s3): smooth, not jerky, driving. */
 export const MAX_JERK = Number(globalThis.process?.env?.MAX_JERK ?? 2.5); // m/s3 while accelerating or easing the brake
 export const MAX_JERK_BRAKE = Number(globalThis.process?.env?.MAX_JERK_BRAKE ?? 6); // m/s3 while braking harder
@@ -213,7 +215,8 @@ export class Autopilot {
     const k = (this.world.t - this.plan.t0) / STEP;
     let target = sampleAt(this.plan.v, k + 1);
     // Planned crawl speeds are noise of the planner's grid: hold still instead of creeping over a line.
-    if (target < STANDSTILL) target = 0;
+    // A crawl the plan keeps over its whole horizon (e.g. a constant 0.27 m/s) crept into a stopped cyclist.
+    if (target < STANDSTILL || (target <= CRAWL && Math.max(...this.plan.v) <= CRAWL)) target = 0;
     if (this.plan.s) {
       const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
       if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);

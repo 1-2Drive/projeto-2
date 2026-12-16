@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CityAudit } from './city-audit.mjs';
 import { lightState, pointAt, World } from '../src/app/sandbox/sim.js';
-import { boxesOverlap } from '../src/app/sandbox/autopilot.js';
+import { Autopilot, boxesOverlap } from '../src/app/sandbox/autopilot.js';
 
 test('red and feasible yellow stop the bumper despite an accelerating plan', () => {
   for (const signal of ['red', 'yellow']) {
@@ -248,21 +248,117 @@ test('a yellow the ego could stop for is not run when it turns red with the bump
   }
 });
 
-test('a pedestrian whose detour was planned round a car that then turned plans another one instead of freezing', () => {
+test('a car that moves onto the way a pedestrian planned round it does not freeze them', () => {
   const world = new World({ agents: 0, extended: true });
   const ego = world.ego;
   world.vehicles = [ego];
   world.egoControl = () => 0;
-  Object.assign(ego, { x: 75.42, y: -2.553, heading: 0.498, v: 0, length: 4.06, width: 1.73 });
-  const ped = { id: 23, loop: 13, u: 175.2, speed: 1.4, dir: 1, v: 0, x: 77.6, y: -2.87, heading: Math.PI / 2, jay: false,
-    cross: { mode: 'zebra', key: null, bold: true, x0: 75.8, y0: -5.8, x1: 75.8, y1: 5.8, len: 11.6, l: 14, k: 0, dir: -1, done: 0.7, speed: 1.4,
-      detour: [{ x: 77.6, y: -0.33 }, { x: 75.8, y: -0.33 }], resumeAt: 5.47 } };
+  ego.v = 0;
+  Object.assign(ego, pointAt(world.city.lanes[ego.lane], ego.s));
+  // A crossing straight across the lane, through the middle of the car (world.step keeps cars on their lane).
+  const along = { x: Math.cos(ego.heading), y: Math.sin(ego.heading) };
+  const across = { x: -along.y, y: along.x };
+  const at = (d) => ({ x: ego.x + across.x * d, y: ego.y + across.y * d });
+  const start = at(-8), end = at(8);
+  const ped = { id: 23, loop: 0, u: 0, speed: 1.4, dir: 1, v: 0, ...at(-4), heading: ego.heading + Math.PI / 2, jay: true,
+    cross: { x0: start.x, y0: start.y, x1: end.x, y1: end.y, done: 4, len: 16, speed: 1.4, jay: true, l: 0, k: 0, dir: 1 } };
   world.peds = [ped];
-  let crossed = false;
-  for (let i = 0; i < 60 * 40 && !crossed; i++) {
+  for (let i = 0; i < 600 && ped.cross && !ped.cross.detour; i++) world.step(1 / 60);
+  assert.ok(ped.cross?.detour, 'a way round was planned');
+  const planned = ped.cross.detour[0];
+  // Same tick: the car rolls until it covers the first leg of that way.
+  ego.s += (planned.x - ego.x) * along.x + (planned.y - ego.y) * along.y;
+  for (let i = 0; i < 60 * 60 && ped.cross; i++) {
     world.step(1 / 60);
-    assert.ok(!boxesOverlap(ego, { x: ped.x, y: ped.y, heading: ped.heading, length: 0.6, width: 0.6 }), 'the pedestrian walked into the car');
-    crossed = !ped.cross;
+    assert.ok(!boxesOverlap(ego, { x: ped.x, y: ped.y, heading: ped.heading, length: 0.6, width: 0.6 }), 'walked into the car');
   }
-  assert.ok(crossed, 'the pedestrian never finished crossing');
+  assert.equal(ped.cross, null, 'the pedestrian never finished crossing');
+});
+
+test('a released STOP that is revoked does not owe a second two-second stop', () => {
+  const { world, ego, lane } = approachStop();
+  ego.stopDone = lane.id;
+  ego.dwell = 2;
+  ego.s = lane.length - ego.length / 2 - 5;
+  ego.v = 2;
+  const inter = lane.approachKey.slice(0, lane.approachKey.lastIndexOf(':'));
+  const connector = world.city.lanes.find((l) => l.kind === 'connector' && l.inter === inter && l.prev[0] !== lane.id);
+  const other = { ...ego, id: 99, isEgo: false, lane: connector.id, s: 5, v: 0, queue: [connector.next[0]] };
+  Object.assign(other, pointAt(connector, other.s));
+  world.vehicles.push(other);
+  world.step(1 / 60);
+  assert.notEqual(ego.stopDone, lane.id);
+  world.vehicles = [ego];
+  world.step(1 / 60);
+  assert.equal(ego.stopDone, lane.id);
+});
+
+test('standing without progress is reported as blocked, waiting at a red light is not', () => {
+  for (const [signal, blocked] of [['stop', true], ['red', false]]) {
+    const world = new World({ agents: 0, extended: true });
+    const lane = world.city.lanes.find((l) => l.kind === 'road' && lightState(world.city, l.approachKey, 0) === signal);
+    const { ego } = world;
+    Object.assign(ego, { lane: lane.id, s: lane.length - ego.length / 2 - 3, v: 0, queue: [lane.next[0]] });
+    Object.assign(ego, pointAt(lane, ego.s));
+    const audit = new CityAudit(world);
+    // The light is not advanced: only the audit's clock runs, so a red stays red.
+    for (let i = 0; i < 100; i++) audit.sample(1);
+    const { safety } = audit.results();
+    assert.equal(safety.blocked, blocked, signal);
+    assert.equal(safety.passed, !blocked, signal);
+  }
+});
+
+test('guard interventions are counted, and can be switched off to judge the planner alone', () => {
+  for (const guards of [true, false]) {
+    const world = new World({ agents: 0, extended: true, guards });
+    let lane;
+    for (let t = 0; t < 120 && !lane; t++) {
+      lane = world.city.lanes.find((l) => l.kind === 'road' && lightState(world.city, l.approachKey, t) === 'red');
+      if (lane) world.t = t;
+    }
+    const { ego } = world;
+    world.vehicles = [ego];
+    world.peds = [];
+    Object.assign(ego, { lane: lane.id, s: lane.length - ego.length / 2 - 6, v: 4, queue: [lane.next[0]] });
+    Object.assign(ego, pointAt(lane, ego.s));
+    world.egoControl = () => 1.5;
+    const audit = new CityAudit(world);
+    for (let i = 0; i < 180; i++) {
+      world.step(1 / 60);
+      audit.sample(1 / 60);
+    }
+    const { safety } = audit.results();
+    assert.equal(safety.redLightsAtBumper, guards ? 0 : 1);
+    assert.equal(safety.guardInterventions.stopLine > 0, guards);
+    assert.equal(safety.unassisted, false);
+  }
+});
+
+test('the pedestrian guard follows the planned path round a turn', () => {
+  const world = new World({ agents: 0, extended: true });
+  const connector = world.city.lanes.find((l) => l.kind === 'connector' && l.turn === 'right');
+  const { ego } = world;
+  world.vehicles = [ego];
+  Object.assign(ego, { lane: connector.id, s: 0.5, v: 5, queue: [connector.next[0]], length: 4 });
+  Object.assign(ego, pointAt(connector, ego.s));
+  world.egoControl = () => 2;
+  const onPath = world.pathPoint(ego, 6.3);
+  const lateral = -(onPath.x - ego.x) * Math.sin(ego.heading) + (onPath.y - ego.y) * Math.cos(ego.heading);
+  assert.ok(Math.abs(lateral) > ego.width / 2 + 0.6, 'the turn leaves the straight strip');
+  world.peds = [standingPed(96, onPath.x, onPath.y)];
+  world.step(1 / 60);
+  assert.ok(ego.v < 5, `did not brake for the person round the turn: ${ego.v}`);
+});
+
+test('a plan that only crawls holds the ego still, a plan that is setting off does not', () => {
+  for (const [speeds, moves] of [[Array(31).fill(0.266), false], [Array.from({ length: 31 }, (_, k) => 0.1 + 0.1 * k), true]]) {
+    const world = new World({ agents: 0, extended: true });
+    const pilot = new Autopilot(world, { decide: async () => null });
+    pilot.plan = { t0: world.t, v: speeds, s: null };
+    pilot.dt = 1 / 60;
+    world.ego.v = 0;
+    world.ego.acc = 0;
+    assert.equal(pilot.control(world.ego) > 0, moves, `${speeds[0]}`);
+  }
 });

@@ -15,8 +15,6 @@ env/
 venv/
 __pycache__/
 *.py[cod]
-# Local City API process logs; maneuver audit logs remain versioned in reports/city.
-reports/city/api-*.log
 *$py.class
 *.egg-info/
 dist/
@@ -50,3 +48,11 @@ data/processed/planner_cv_results.csv
 data/processed/planner_weights_results*.csv
 data/processed/metrla_models.joblib
 data/processed/pems2026_models.joblib
+
+# City evaluation raw results: regenerable with the commands in reports/city/README.md (the simulation
+# is deterministic). Versioned: the README, the CSV summaries and the JSON of the final validation.
+reports/city/*.json
+reports/city/*.log
+!reports/city/cycle-15-seed-*.json
+!reports/city/cycle-15-stop-left.json
+!reports/city/cycle-15-red-right.json
