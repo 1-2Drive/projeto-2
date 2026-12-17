@@ -26,12 +26,17 @@ programa termina com erro. Com o planeador TOPSIS, a taxa com o futuro real é m
 termina o programa: aí é um resultado sobre o planeador, não um defeito do teste. A
 configuração usada fica guardada ao lado dos resultados.
 
+O modelo de previsão escolhe-se com --model e os seus hiperparâmetros com --model-params, um
+objeto JSON {nome: número} só com nomes que esse modelo lê. Sem --model-params, o modelo usa os
+seus valores por omissão. O .json da execução guarda o modelo e os hiperparâmetros dados ("modelo").
+
 Requer os ficheiros criados por scripts/extract_planning_scenes.py.
 
 Uso:
     python scripts/evaluate_closed_loop.py
     python scripts/evaluate_closed_loop.py --duration 8 --horizon 5 --workers 4
     python scripts/evaluate_closed_loop.py --planner topsis --workers 4
+    python scripts/evaluate_closed_loop.py --model gradient_boosting --model-params '{"max_iter": 100, "max_depth": 8}'
     python scripts/evaluate_closed_loop.py --test-scenes data/processed/test_scenes.pkl --out data/processed/final_test_results.csv
 """
 
@@ -167,6 +172,56 @@ def refuse_final_test_mixups(parser: argparse.ArgumentParser, args: argparse.Nam
                      f"gravadas por extract_planning_scenes.py --final-test ({FINAL_TEST_OUTPUTS[0]})")
 
 
+def parse_model_params(text: str) -> dict:
+    """
+    Hiperparâmetros do modelo a partir de JSON: um objeto {nome: número}. Cada número fica como
+    foi escrito, inteiro ou decimal: o scikit-learn distingue-os (max_features 1.0 é uma fração).
+
+    Levanta argparse.ArgumentTypeError se o texto não for JSON, se não for um objeto, ou se um
+    valor não for um número finito (verdadeiro/falso, null, texto, listas e NaN não servem).
+    """
+    try:
+        params = json.loads(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"não é JSON ({error})") from error
+    if not isinstance(params, dict):
+        raise argparse.ArgumentTypeError("tem de ser um objeto JSON {nome: número}")
+    for name, value in params.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) == float("inf"):
+            raise argparse.ArgumentTypeError(f"{name} tem de ser um número finito, e é {json.dumps(value)}")
+    return params
+
+
+def add_model_params_option(parser: argparse.ArgumentParser) -> None:
+    """A opção --model-params: os hiperparâmetros do modelo escolhido em --model."""
+    parser.add_argument("--model-params", type=parse_model_params, default=None, metavar="JSON",
+                        help="hiperparâmetros do modelo de --model, num objeto JSON {nome: número}, por exemplo "
+                        "'{\"n_estimators\": 60, \"max_depth\": 8}'. Só os nomes que esse modelo lê "
+                        "(MLTrajectoryPredictor.hyperparameters). Por omissão: os valores do próprio modelo")
+
+
+def model_settings(parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict:
+    """
+    Os argumentos de MLTrajectoryPredictor: o modelo de --model e os hiperparâmetros de
+    --model-params. Sem hiperparâmetros é só o modelo, que usa os seus valores por omissão.
+
+    Antes de ler qualquer ficheiro: um nome que o modelo escolhido não lê é um erro da linha de
+    comandos. Seria ignorado sem aviso (learning_rate numa floresta) ou mudaria o próprio previsor
+    (model_type, frame, residual). Os nomes aceites são os que o modelo lê
+    (MLTrajectoryPredictor.hyperparameters), não uma lista escrita aqui.
+    """
+    params = args.model_params or {}
+    if params:
+        try:
+            accepted = MLTrajectoryPredictor.hyperparameters(args.model)
+        except ValueError as exc:
+            parser.error(f"--model {args.model}: {exc}")
+        unknown = [name for name in params if name not in accepted]
+        if unknown:
+            parser.error(f"--model-params: o modelo {args.model} não lê {', '.join(unknown)} (lê: {', '.join(accepted)})")
+    return {"model_type": args.model, **params}
+
+
 def run_fold(job):
     """Treina o modelo nas cenas de treino e conduz todas as cenas de teste com cada fonte de previsão."""
     scenes, train, planner_config, simulation_config, feature_settings, model_kwargs, planner_kind, topsis_config = job
@@ -255,11 +310,13 @@ def main():
     parser.add_argument("--topsis-weights", type=float, nargs=len(CRITERIA), default=None, metavar="W",
                         help="planeador TOPSIS: pesos de " + "/".join(CRITERIA) + " usados em vez dos do AHP (por omissão: os do AHP)")
     parser.add_argument("--model", default="random_forest")
+    add_model_params_option(parser)
     parser.add_argument("--test-scenes", default=None, help="cenas postas de lado para o teste final (ficheiro de extract_planning_scenes.py)")
     parser.add_argument("--max-oracle-rate", type=float, default=0.02,
                         help="verificação: fração máxima de episódios com colisão quando o planeador conhece o futuro real")
     args = parser.parse_args()
     refuse_final_test_mixups(parser, args)
+    model_kwargs = model_settings(parser, args)
 
     def from_args(config):
         names = [f.name for f in fields(config) if hasattr(args, f.name)]
@@ -295,7 +352,6 @@ def main():
     except ValueError as exc:
         parser.error(location_error(locations, exc))
     samples = samples.assign(location=samples.scenario_id.map(location))
-    model_kwargs = {"model_type": args.model}
     common = (planner_config, simulation_config, feature_settings, model_kwargs, args.planner, topsis_config)
     print(f"Planeador: {args.planner}" + ("" if args.planner != "topsis" else
           " (pesos " + ", ".join(f"{c} {w:.3f}" for c, w in zip(CRITERIA, make_planner('topsis', planner_config, topsis_config).weights)) + ")"))
