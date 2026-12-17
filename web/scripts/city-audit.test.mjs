@@ -375,3 +375,43 @@ test('a priority car further up than its approach lane is always outside the STO
   const longest = Math.max(...world.vehicles.map((V) => V.length));
   for (const lane of priority) assert.ok(lane.length - longest / 2 > 8 + 3 * lane.speedLimit, `lane ${lane.id}`);
 });
+
+test('a served STOP just past the line is released, one never served is not', () => {
+  for (const [dwell, released] of [[2, true], [0, false]]) {
+    const { world, ego, lane } = approachStop();
+    ego.dwell = dwell;
+    ego.s = lane.length - ego.length / 2 + 1; // the bumper 1 m over the line, the centre short of it
+    ego.v = 0;
+    Object.assign(ego, pointAt(lane, ego.s));
+    world.step(1 / 60);
+    assert.equal(ego.stopDone === lane.id, released, `dwell ${dwell}`);
+  }
+});
+
+test('the planner is told to stop for a yellow it can stop for, not for one it is on top of', () => {
+  for (const [frontToLine, v, stops] of [[10, 0.8, true], [2, 7, false]]) {
+    const world = new World({ agents: 0, extended: true });
+    const pilot = new Autopilot(world, { decide: async () => null });
+    const signal = pilot.signals.find((s) => lightState(world.city, s.approachKey, 0) !== 'stop' && lightState(world.city, s.approachKey, 0) !== 'free');
+    const lane = world.city.lanes[signal.laneId];
+    while (lightState(world.city, lane.approachKey, world.t) !== 'yellow') world.t += 0.1;
+    const { ego } = world;
+    Object.assign(ego, { lane: lane.id, s: lane.length - ego.length / 2 - frontToLine, v, queue: [lane.next[0]] });
+    Object.assign(ego, pointAt(lane, ego.s));
+    pilot.record();
+    const sent = pilot.observation().signals.find((s) => s.x === signal.x && s.y === signal.y);
+    assert.equal(sent.must_stop[0], stops, `${frontToLine} m at ${v} m/s`);
+  }
+});
+
+test('at a STOP only the head of a queue is released, even if the car behind was cleared first', () => {
+  const { world, ego, lane } = approachStop();
+  const head = lane.length - ego.length / 2 - 1;
+  const behind = { ...ego, id: 99, isEgo: false, s: head - ego.length - 0.5, v: 0, dwell: 2, stopDone: lane.id, queue: [...ego.queue] };
+  Object.assign(ego, { s: head, v: 0, dwell: 2, stopDone: undefined });
+  for (const V of [ego, behind]) Object.assign(V, pointAt(lane, V.s));
+  world.vehicles.push(behind);
+  world.step(1 / 60);
+  assert.equal(ego.stopDone, lane.id);
+  assert.notEqual(behind.stopDone, lane.id);
+});

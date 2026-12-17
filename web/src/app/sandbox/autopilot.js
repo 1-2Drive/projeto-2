@@ -28,6 +28,7 @@ export const HORIZON_STEPS = 30;
  * stops the front bumper at the line it is given, so the line is sent this much earlier.
  */
 export const STOP_CLEARANCE = 0.5;
+const YELLOW_DECEL = 2.5; // m/s², as the sandbox's own guard
 /** The planner's hardest braking (m/s2): -min(PlannerConfig.accelerations). */
 export const MAX_DECEL = 4.0;
 /**
@@ -376,9 +377,28 @@ export class Autopilot {
           must_stop:
             lightState(w.city, s.approachKey, w.t) === 'stop'
               ? Array(HORIZON_STEPS + 1).fill(ego.stopDone !== s.laneId)
+              : this.#stopsForYellow(ego, s)
+              ? Array(HORIZON_STEPS + 1).fill(true)
               : Array.from({ length: HORIZON_STEPS + 1 }, (_, k) => lightState(w.city, s.approachKey, w.t + k * STEP) === 'red'),
         })),
     };
+  }
+
+  /**
+   * A yellow the ego can still stop for comfortably is a stop line from now on. Left to choose, the
+   * planner set off on a yellow from a crawl and gave up half way, too late to stop before the line.
+   * Latched: as the room shrinks the answer must not flip back to "go".
+   */
+  #stopsForYellow(ego, signal) {
+    if (signal.laneId !== ego.lane) return false;
+    const state = lightState(this.world.city, signal.approachKey, this.world.t);
+    if (state !== 'yellow') {
+      if (state !== 'red') this.yellowLane = undefined;
+      return false;
+    }
+    const room = (signal.x - ego.x) * Math.cos(signal.heading) + (signal.y - ego.y) * Math.sin(signal.heading) - ego.length / 2 - STOP_CLEARANCE;
+    if ((ego.v * ego.v) / (2 * YELLOW_DECEL) <= room) this.yellowLane = signal.laneId;
+    return this.yellowLane === signal.laneId;
   }
 
   /** Summary of the run so far. */

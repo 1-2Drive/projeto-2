@@ -2,7 +2,7 @@
 
 [Tempos e ocorrências por execução](runs.csv) · [Scores e tempos por manobra](instances.csv)
 
-**Validação atual: [ciclo 15](#ciclo-15-validação-final-com-e-sem-proteções).** Só os JSON do ciclo 15 (com proteções) estão versionados. Os JSON e logs referidos nas secções dos ciclos anteriores saíram do repositório: os resumos ficam nos CSV e os ficheiros brutos no histórico deste PR.
+**Validação atual: [ciclo 18](#ciclo-18-o-planeador-passa-sem-proteções).** Só os JSON do ciclo 18 estão versionados. Os JSON e logs referidos nas secções dos ciclos anteriores saíram do repositório: os resumos ficam nos CSV e os ficheiros brutos no histórico deste PR.
 
 No quinto ciclo, as três execuções somaram 270 s simulados e 15 manobras concluídas com 100/100. Não houve colisões, contactos com peões ou infrações de vermelho e STOP. A seed 5 percorreu 737 m em 180 s simulados e concluiu 11 manobras, incluindo a primeira viragem à esquerda em 19,317 s com 3,367 s de paragem contínua. Na versão inicial, a mesma seed percorreu 788 m com duas infrações de STOP.
 
@@ -115,7 +115,7 @@ O tempo real somado foi 2 231,423 s com quatro corridas em paralelo; não é o t
 
 No Chrome, a City correu com a API online, `A* plan, ML predictions`, o ego a parar num STOP com peões na passadeira, e métricas sem falhas. Observação feita com a versão corrigida do simulador. Passaram 13 testes Node, 99 Angular, a compilação web e 141 testes Python. Um 404 de `renault_clio_moschino.glb` na consola é um modelo 3D opcional ausente, sem efeito na simulação.
 
-### Ciclo 15: validação final, com e sem proteções
+### Ciclo 15: primeira medição sem proteções
 
 Este ciclo responde à revisão do PR. A auditoria passou a contar quantas vezes cada proteção do ego (travagem antes da linha e peão na trajetória) baixa a aceleração pedida pelo planeador, e `sandbox-loop.mjs --no-guards` corre o planeador sem elas. Passou também a medir o maior tempo sem progresso fora de vermelho ou amarelo (`maxBlockedS`); acima de 90 s a corrida chumba.
 
@@ -148,3 +148,29 @@ Oito seeds × 600 s, 1 200 decisões por corrida, zero falhadas.
 A regra de prioridade do STOP só olha para a faixa de aproximação. Neste mapa isso chega: as vias prioritárias têm 53 m e a janela (8 m + 3 s de marcha) vai no máximo a 45,5 m, o que um teste Node passa a garantir.
 
 Limitações: a métrica de bloqueio ignora o tempo em vermelho ou amarelo; são 8 seeds de uma cidade sintética. O tempo parado por manobra está em `instances.csv` (`stopped_s`).
+
+### Ciclo 18: o planeador passa sem proteções
+
+O ciclo 15 mostrou que só 1 das 8 seeds passava sem proteções. Causas encontradas nos traços e corrigidas (os ciclos 16 e 17 foram passos intermédios):
+
+1. **Planeador, linha de paragem:** um ego parado que passasse por milímetros o ponto de espera (0,5 m antes da linha) deixava de ter essa restrição e avançava até o centro chegar à linha, onde o STOP já não o autorizava.
+2. **Regra do STOP, autorização revogada no arranque:** o ego podia parar pouco depois da linha e nunca mais ser autorizado. Quem já cumpriu a paragem pode voltar a ser autorizado enquanto o centro não passar a linha.
+3. **Amarelo:** o ego arrancava num amarelo quase parado e desistia a meio. A observação enviada ao planeador passa a marcar como paragem um amarelo para o qual ainda se consegue travar a 2,5 m/s².
+4. **Fila no STOP:** um carro autorizado atrás bloqueava o da frente, e ficavam à espera um do outro. Só o primeiro da fila é autorizado.
+
+Oito seeds × 600 s, 1 200 decisões por corrida, zero falhadas.
+
+| Seed | Com proteções: manobras / score 100 | Distância (m) | Sem progresso (s) | Intervenções STOP/vermelho · peão | Sem proteções: manobras / score 100 | Distância (m) | Sem progresso (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 23 / 23 | 1611 | 12,45 | 0 · 1 | 24 / 24 | 1648 | 12,45 |
+| 2 | 23 / 23 | 1601 | 17,867 | 1 · 2 | 24 / 24 | 1635 | 17,867 |
+| 3 | 28 / 28 | 1895 | 21,083 | 4 · 1 | 26 / 26 | 1768 | 21,083 |
+| 5 | 29 / 29 | 1983 | 19,25 | 4 · 2 | 29 / 29 | 1944 | 14,267 |
+| 6 | 29 / 29 | 1986 | 16,35 | 2 · 2 | 24 / 24 | 1633 | 21,717 |
+| 7 | 21 / 21 | 1449 | 12,683 | 2 · 1 | 24 / 24 | 1670 | 15,383 |
+| 11 | 22 / 22 | 1542 | 13,583 | 1 · 0 | 22 / 22 | 1542 | 13,583 |
+| 42 | 24 / 24 | 1664 | 19,083 | 3 · 0 | 24 / 24 | 1664 | 19,083 |
+
+As 16 corridas passam: 199 manobras concluídas com proteções e 197 sem, sem contactos, vermelhos, STOP falhados ou bloqueios. Os casos `stop-left` e `red-right` passam. Os CSV incluem os ciclos 14, 15 e 18.
+
+Com proteções, elas ainda intervêm pontualmente, por isso essas corridas não são `unassisted`. As limitações mantêm-se: são 8 seeds de uma cidade sintética, as correções foram feitas sobre essas mesmas seeds (não há seeds reservadas) e a métrica de bloqueio ignora o tempo em vermelho ou amarelo.

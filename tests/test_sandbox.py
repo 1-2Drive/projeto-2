@@ -22,6 +22,7 @@ from src.sandbox.live_decision import (
     live_extractor,
     live_samples,
     observation_to_scenario,
+    STOP_CLEARANCE,
     plan_route,
     predict_obstacles,
     signal_constraints,
@@ -255,7 +256,7 @@ def test_only_the_lights_of_the_ego_lane_count():
     assert [(st, state) for st, _, state in lights] == [(30.0, "STOP"), (50.0, "GO")]
     assert lights[1][1].tolist() == [k >= 10 for k in range(HORIZON_STEPS + 1)]
     # two lines per light: the front waits 0.5 m before it, the centre may not cross it while red
-    assert [c.station for c in signal_constraints(lights[:1], 5.1)] == [29.5, 30.0 + 5.1 / 2]
+    assert [c.station for c in signal_constraints(lights[:1], 5.1, 10.0)] == [29.5, 30.0 + 5.1 / 2]
 
 
 def test_the_plan_respects_the_speed_limit():
@@ -439,3 +440,17 @@ def test_a_pedestrian_about_to_cross_ahead_slows_the_ego_down(ped_models):
     without = decide({**obs, "agents": []}, None, ped_models)
     assert with_ped["pedestrians"]["9"]["p_cross"] >= 0.0
     assert with_ped["plan"][-1]["s"] <= without["plan"][-1]["s"]
+
+
+@pytest.mark.parametrize("past", [0.0, 0.01, 0.3, 1.5])
+def test_a_standing_ego_past_the_waiting_point_does_not_creep_on(past):
+    """The front is `past` metres beyond the point STOP_CLEARANCE before a red line."""
+    length = 5.1
+    line = length / 2 + STOP_CLEARANCE - past
+    obs = {
+        "ego": {"history": [[0.0, 0.0, 0.0, 0.0, 0.0]] * 11, "length": length, "width": 2.0},
+        "path": [[float(x), 0.0] for x in range(61)],
+        "signals": [{"x": line, "y": 0.0, "heading": 0.0, "state": "STOP"}],
+    }
+    stations = plan_route(obs, {})[0]
+    assert stations[-1] == pytest.approx(0.0, abs=1e-6)

@@ -75,6 +75,7 @@ SIGNAL_LANE_HALF = 5.0  # m of lane drawn on each side of the stop point, for it
 SIGNAL_LATERAL = 1.0  # m: a stop point farther than this from the route belongs to another lane
 SIGNAL_HEADING = np.radians(30.0)  # a lane more than this off the route's direction is not the ego's
 STOP_CLEARANCE = 0.5  # m left between the ego's front and a light's line
+STANDING_SPEED = 0.3  # m/s: the sandbox's STOP rule counts this as standing still
 
 
 def live_extractor() -> SequenceExtractor:
@@ -251,15 +252,26 @@ def signals_on_route(path: ReferencePath, signals) -> List[Tuple[float, np.ndarr
     return sorted(out, key=lambda item: item[0])
 
 
-def signal_constraints(lights, ego_length: float) -> List[StopConstraint]:
+def signal_constraints(lights, ego_length: float, ego_speed: float) -> List[StopConstraint]:
     """
     Two stop constraints per light, both only in the steps it is red: the front may not pass
     STOP_CLEARANCE before the line (where it waits), and the centre may not pass the line (the
     sandbox counts a red-light violation when the centre crosses it; the planner checks the front,
     so that line is half a length further on). Going through on yellow is then allowed only if the
     whole car is over the line before it turns red.
+
+    A standing ego whose front is already past the waiting point stays where it is. Without that the
+    planner drops the line it is past and creeps on until its centre reaches the signal, where a STOP
+    can no longer be served.
     """
-    return [StopConstraint(station + shift, red) for station, red, _ in lights for shift in (-STOP_CLEARANCE, ego_length / 2)]
+    half = ego_length / 2
+    out = []
+    for station, red, _ in lights:
+        waiting = station - STOP_CLEARANCE
+        if ego_speed <= STANDING_SPEED and waiting < half:
+            waiting = half
+        out += [StopConstraint(waiting, red), StopConstraint(station + half, red)]
+    return out
 
 
 def _plan_hits_obstacle(path: ReferencePath, plan, ego_size, predicted: PredictedObstacles) -> bool:
@@ -328,7 +340,7 @@ def plan_route(obs: Dict[str, Any], obstacles: Dict[int, List[Tuple[float, float
     if obs.get("stop_s") is not None:
         stops.append(StopConstraint(float(obs["stop_s"]), np.ones(HORIZON_STEPS + 1, bool)))
     lights = signals_on_route(path, obs.get("signals"))
-    stops += signal_constraints(lights, ego_size[0])
+    stops += signal_constraints(lights, ego_size[0], ego_v)
     plan = SpeedPlanner(PLANNER_CONFIG).plan(
         path, 0.0, ego_v, ego_size, predicted, DT,
         speed_limit=float(obs.get("max_speed", 12.5)), stops=stops, start_acceleration=start_acc,

@@ -18,18 +18,18 @@
   "events": 0,
   "minGapM": null,
   "meanMlAgents": 0,
-  "meanDecisionMs": 16,
-  "meanFeaturesMs": 0.55,
-  "meanPredictMs": 0.27,
+  "meanDecisionMs": 21,
+  "meanFeaturesMs": 0.73,
+  "meanPredictMs": 0.35,
   "meanPointModelsMs": 0,
   "meanConeMs": 0,
-  "meanPlanMs": 12.13,
+  "meanPlanMs": 15.62,
   "stopReasonsAtDecisions": {
     "none": 20,
     "yellow": 6,
     "red": 22
   },
-  "realSeconds": 0.77,
+  "realSeconds": 1.009,
   "scenario": "stop-left",
   "safety": {
     "contactsAt60Hz": 0,

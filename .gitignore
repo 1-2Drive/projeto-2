@@ -53,6 +53,6 @@ data/processed/pems2026_models.joblib
 # is deterministic). Versioned: the README, the CSV summaries and the JSON of the final validation.
 reports/city/*.json
 reports/city/*.log
-!reports/city/cycle-15-seed-*.json
-!reports/city/cycle-15-stop-left.json
-!reports/city/cycle-15-red-right.json
+!reports/city/cycle-18-seed-*.json
+!reports/city/cycle-18-stop-left.json
+!reports/city/cycle-18-red-right.json

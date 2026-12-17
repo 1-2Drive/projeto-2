@@ -78,7 +78,7 @@ for (let i = 0; i < Math.round(SECONDS / DT); i++) {
     const watch = String(args['trace-vehicles'] ?? '').split(',').filter(Boolean).map(Number)
       .map((id) => world.vehicles.find((V) => V.id === id)).filter(Boolean)
       .map((V) => ({ id: V.id, x: +V.x.toFixed(2), y: +V.y.toFixed(2), v: +V.v.toFixed(2), lane: V.lane, s: +V.s.toFixed(2), acc: +V.acc?.toFixed(2) }));
-    appendFileSync(args.trace, JSON.stringify({ t: +world.t.toFixed(2), ego: { x: +e.x.toFixed(2), y: +e.y.toFixed(2), v: +e.v.toFixed(2), lane: e.lane, s: +e.s?.toFixed(2), yaw: +(e.yaw ?? e.heading ?? 0).toFixed(2) }, stop: world.stopLineAhead(e) ?? null, near, watch, dec: pilot.plan?.decision }) + '\n');
+    appendFileSync(args.trace, JSON.stringify({ t: +world.t.toFixed(2), ego: { x: +e.x.toFixed(2), y: +e.y.toFixed(2), v: +e.v.toFixed(2), lane: e.lane, s: +e.s?.toFixed(2), yaw: +(e.yaw ?? e.heading ?? 0).toFixed(2), stopDone: e.stopDone ?? null, dwell: +(e.dwell ?? 0).toFixed(2) }, stop: world.stopLineAhead(e) ?? null, near, watch, dec: pilot.plan?.decision }) + '\n');
   }
   audit.sample(DT);
   while (contactsReported < audit.contacts.length) {

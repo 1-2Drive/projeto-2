@@ -1049,7 +1049,10 @@ export class World {
     if (released && toLine <= 0.5 + V.v * V.v / (2 * 3)) return;
     if (!released) {
       const served = (V.dwell ?? 0) >= STOP_SECONDS;
-      if (toLine < 0 || toLine > STOP_WINDOW || (!served && V.v > STOP_SPEED)) {
+      // A release revoked as the car was setting off can leave its bumper just over the line. Its stop
+      // is served, so it may still be released while its centre is short of the line.
+      const past = served ? -V.length / 2 : 0;
+      if (toLine < past || toLine > STOP_WINDOW || (!served && V.v > STOP_SPEED)) {
         V.dwell = 0;
         return;
       }
@@ -1061,6 +1064,9 @@ export class World {
     const busy = this.vehicles.some((W) => {
       if (W === V) return false;
       const approach = L[W.lane];
+      // Only the head of a queue may go. The car behind, cleared first, once held the one in front
+      // for good: each waited for the other.
+      if (W.lane === V.lane) return W.s > V.s;
       if (approach.kind === 'connector') return approach.inter === inter;
       if (!approach.approachKey.startsWith(`${inter}:`)) return false;
       if (!released && W.dwell > STOP_SECONDS && (W.dwell > V.dwell || (W.dwell === V.dwell && W.id < V.id))) return true;
