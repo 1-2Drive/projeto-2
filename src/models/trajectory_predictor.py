@@ -231,6 +231,27 @@ class MLTrajectoryPredictor(BasePredictor):
         )
         return MultiOutputRegressor(base_gb, n_jobs=-1)
 
+    @classmethod
+    def hyperparameters(cls, model_type: str) -> Dict[str, Any]:
+        """
+        The hyperparameters `_new_model` reads for `model_type`, with their defaults: the only
+        names worth giving as **kwargs (any other is ignored without a word).
+
+        They are found by building the model with a dictionary that notes the names asked of it,
+        so this list cannot drift from `_new_model`. Raises ValueError for an unknown model_type.
+        """
+        read: Dict[str, Any] = {}
+
+        class Noting(dict):
+            def get(self, name, default=None):
+                read[name] = default
+                return default
+
+        predictor = cls(model_type=model_type)
+        predictor.kwargs = Noting()
+        predictor._new_model()
+        return read
+
     def _select_features(self, df_train: pd.DataFrame) -> None:
         """Inputs for a training table: the signal features only if it has them (see the pipeline)."""
         if self.frame == "agent":

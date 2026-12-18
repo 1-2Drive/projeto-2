@@ -40,10 +40,27 @@ data/processed/closed_loop_results*.csv
 data/processed/closed_loop_results*.json
 data/processed/test_scenes.pkl
 data/processed/test_samples.csv
+data/processed/final_test_done.json
 data/processed/final_test_results.csv
 data/processed/final_test_results.json
 data/processed/final_test_results_latencia.csv
 data/processed/planner_cv_results.csv
 data/processed/planner_weights_results*.csv
+data/processed/planner_weights_results*.json
 data/processed/metrla_models.joblib
 data/processed/pems2026_models.joblib
+
+# Scene ids grouped by place, reference for tests/test_locations.py (Waymo scenario ids)
+data/processed/location_groups_reference.json
+
+# 3D web UI (lost in the merge ec7d7fd, restored as in 2684f48)
+# Waymo-derived exports cannot be redistributed (Waymo Open Dataset terms)
+web/public/data/
+# Sketchfab Free Standard license forbids distributing the model as a stand-alone file
+web/public/models/renault_clio_moschino.glb
+web/node_modules/
+web/dist/
+web/.angular/
+
+# Task 5 comparison runs (per-episode and per-problem results of Waymo scenes)
+data/processed/comparacoes/
