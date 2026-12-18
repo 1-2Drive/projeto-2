@@ -11,9 +11,7 @@ O WOMD~\cite{ettinger2021large} reúne mais de 100\,000 cenas de \un{20}{s}
 (574 horas a \un{10}{Hz}, em seis cidades dos EUA), com as trajetórias de
 veículos, peões e ciclistas, o mapa e o estado dos semáforos, distribuídas em
 janelas de \un{9,1}{s}: \un{1}{s} de histórico, o instante atual e \un{8}{s} a
-prever. O estado dos semáforos é pouco fiável: 71,7\,\% dos estados nas
-interseções com semáforos estão em falta ou são
-desconhecidos~\cite{yan2026improving}; este trabalho usa os dados originais. O
+prever. O
 erro médio de deslocamento (ADE) é a distância média entre a trajetória
 prevista e a real ao longo do horizonte, e o erro final (FDE) é a distância no
 último instante; com $K$ trajetórias propostas, conta a melhor (minADE,
@@ -38,11 +36,10 @@ neuronais do estado da arte~\cite{scholler2020constant}. A
 \cref{tab:baselines} reúne valores publicados para veículos; no WOMD, o erro
 da velocidade constante passa os \un{5}{m} logo aos \un{3}{s}.
 
-\begin{table}[!htb]
+\begin{table}[H]
 \centering
-\caption{Erros publicados do modelo de velocidade constante e de modelos aprendidos
-  na previsão de veículos, em metros, com uma trajetória proposta por
-  veículo, exceto onde se indica $K$.}
+\caption{Erros publicados (m) na previsão de veículos, com uma trajetória por veículo, salvo
+  indicação de $K$.}
 \label{tab:baselines}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}llllll@{}}
 \toprule
@@ -69,29 +66,6 @@ vizinhos mais próximos sobre as trajetórias passadas fica ao nível da
 velocidade constante~\cite{chang2019argoverse}: o que conta são as variáveis.
 Não se encontrou nenhum trabalho que aplique \emph{random forests}~\cite{breiman2001random} ou \emph{gradient
 boosting} à regressão de trajetórias no WOMD, em meio urbano.
-A \cref{tab:familias} resume as três famílias.
-
-\begin{table}[!htb]
-\centering
-\caption{Famílias de modelos de previsão de movimento.}
-\label{tab:familias}
-\small
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{2.3cm}%
-  >{\raggedright\arraybackslash}p{2.0cm}>{\raggedright\arraybackslash}p{2.4cm}@{}}
-\toprule
-Família & Entrada & Treino & Explicação da previsão \\
-\midrule
-Modelos cinemáticos\newline (velocidade ou aceleração constante, CTRV)~\cite{lefevre2014survey}
-  & estado atual & nenhum & total (uma fórmula) \\ \addlinespace
-Aprendizagem supervisionada com variáveis construídas\newline (árvores de decisão, \emph{random
-  forest}, \emph{gradient boosting})~\cite{wirthmuller2021teaching}
-  & variáveis tabulares & CPU, poucos dados & importância de cada variável \\ \addlinespace
-Redes neuronais profundas\newline (LSTM, redes de grafos,
-  \emph{transformers})~\cite{deo2018convolutional,shi2022motion}
-  & trajetórias e mapa em bruto & GPU, muitos dados & limitada \\
-\bottomrule
-\end{tabular}
-\end{table}
 
 \paragraph{Duas ideias independentes do modelo.}
 Os modelos centrados no agente, que descrevem a cena no referencial do veículo
@@ -118,87 +92,24 @@ tempo, a distância, a faixa e a velocidade, trata os outros veículos como
 obstáculos no espaço-tempo, previstos com velocidade constante, e usa como
 heurística o custo de um problema relaxado~\cite{ajanovic2018search}. A
 decomposição caminho-velocidade escolhe primeiro um caminho e depois um perfil
-de velocidade no plano distância-tempo (S--T)~\cite{kant1986toward}; em
-estrada, o caminho é o eixo da faixa, em coordenadas de
-Frenet~\cite{werling2010optimal}. Nos simuladores, os outros veículos são
-habitualmente controlados pelo IDM, que calcula a aceleração a partir da
-distância e da velocidade relativa ao veículo da
-frente~\cite{treiber2000congested,karnchanachari2024towards}.
-
-\paragraph{Estratégias de pesquisa.}
-As pesquisas não informadas expandem primeiro os estados menos profundos (em
-largura), os de menor custo acumulado (custo uniforme, ou algoritmo de Dijkstra)
-ou os mais profundos (em profundidade); as informadas ordenam-nos com uma
-heurística: a gulosa só pela estimativa do custo restante, o A* pela soma com o
-custo acumulado e o A* com peso $w>1$ pela soma com a estimativa multiplicada
-por $w$, o que dá um plano de custo entre $C^*$ e $w\,C^*$, sendo $C^*$ o
-ótimo. O IDA* guarda apenas o caminho atual, à custa de repetir
-expansões~\cite[secções~3.4 e~3.5]{russell2021artificial}; o \emph{branch and
-bound} em profundidade também, e devolve o melhor plano que encontrou se
-atingir o limite. A \cref{tab:estrategias} compara-as no planeador deste
-trabalho (\cref{sec:abordagem}), com as mesmas ações, custos, heurística e
-restrições, em \preencher{197} problemas das cenas de desenvolvimento
-(previsão de velocidade constante, horizonte de \un{5}{s}, limite de
-50\,000 estados expandidos). Só o A* e o custo uniforme dão sempre o plano mais
-barato, e o A* expande um terço dos estados do custo uniforme. No TOPSIS, com
-pesos do AHP fixados antes dos resultados (qualidade do plano 0,48,
-fiabilidade 0,27, tempo 0,16 e memória 0,09), o A* com peso $w=2$ fica em
-primeiro e o A*, que o planeador usa, em terceiro; com pesos iguais, a pesquisa
-em profundidade passa para primeiro.
-
-\begin{table}[!htb]
-\centering
-\caption{Estratégias de pesquisa no planeador deste trabalho: custo do plano face ao do A* (média,
-  só nos problemas em que a estratégia encontra plano), problemas com plano sem atingir o limite,
-  estados expandidos e tempo por plano (medianas) e proximidade ao ideal no TOPSIS (posição).}
-\label{tab:estrategias}
-\small
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrr@{}}
-\toprule
-Estratégia & Custo/A* & Com plano & Expandidos & ms & TOPSIS \\
-\midrule
-A* & 1,00 & 100,0\,\% & 809 & 404 & 0,985 (3.º) \\
-Custo uniforme (Dijkstra) & 1,00 & 100,0\,\% & 2\,351 & 921 & 0,958 (5.º) \\
-Gulosa & 5,74 & 100,0\,\% & 91 & 154 & 0,893 (7.º) \\
-Em largura & 41,98 & 100,0\,\% & 13\,777 & 5\,183 & 0,194 (9.º) \\
-Em profundidade & 1,73 & 100,0\,\% & 14 & 84 & 0,983 (4.º) \\
-A* com peso, $w=1{,}5$ & 1,01 & 100,0\,\% & 312 & 234 & 0,994 (2.º) \\
-A* com peso, $w=2$ & 1,02 & 100,0\,\% & 182 & 204 & 0,996 (1.º) \\
-IDA* & 1,00 & 33,0\,\% & 50\,000 & 15\,196 & 0,752 (8.º) \\
-\emph{Branch and bound} em prof. & 1,01 & 68,5\,\% & 14\,288 & 4\,923 & 0,898 (6.º) \\
-\bottomrule
-\end{tabular*}
-\end{table}
+de velocidade no plano distância-tempo (S--T)~\cite{kant1986toward}.
 
 \paragraph{Deliberativo, reativo e híbrido.}
 Um controlador reativo segue uma política fixa, sem modelo do mundo; um
 planeador deliberativo otimiza um objetivo sobre um modelo; muitos sistemas
 combinam os dois~\cite[secção~26.9]{russell2021artificial}. Neste trabalho, o
-A* é a componente deliberativa e o replaneamento a cada \un{0,5}{s} dá a
-reatividade.
+A* é a componente deliberativa e o replaneamento frequente dá a reatividade.
 
 % ---------------------------------------------------------------
 \subsection{Da previsão ao planeamento}
 \label{sec:integracao}
 
-\paragraph{Integração e interação.}
+\paragraph{Integração.}
 A integração pode ser sequencial (a previsão entra no planeador), não dirigida
 (as duas tarefas em conjunto) ou bidirecional (o plano influencia a
 previsão)~\cite{hagedorn2025integration}. Este trabalho é sequencial: trata os
 outros como obstáculos que não reagem, o que torna o veículo
-defensivo~\cite{sadigh2016planning}; em termos de teoria de jogos, prevê-os
-como agentes de nível 0, que agem sem considerar os restantes. O
-GameFormer modela níveis superiores, em que cada agente responde aos outros,
-supostos de nível $k-1$, e obtém os menores erros de posição na tarefa de
-interação do WOMD~\cite{huang2023gameformer}.
-
-\paragraph{Decisão sob incerteza.}
-Uma previsão
-pontual com margem fixa não diz com que probabilidade a margem é excedida.
-Muthali \emph{et al.}\ combinam regressão de quantis, calibração conformal e
-análise de alcançabilidade em conjuntos que o planeador evita e, em cenas do
-WOMD, mantêm a cobertura aos \un{3}{s} em 0,965, contra 0,80 sem
-calibração~\cite{muthali2023multi}.
+defensivo~\cite{sadigh2016planning}.
 
 \paragraph{Uma previsão melhor dá um plano melhor?}
 Não necessariamente: o plano altera o comportamento dos outros, e um preditor
@@ -212,9 +123,10 @@ aberto~\cite{dauner2023parting}.
 Em ciclo aberto, compara-se o plano com o registo, o que não antecipa o
 desempenho em ciclo fechado~\cite{dauner2023parting}. Em ciclo fechado, o plano é
 executado num simulador, com os outros a repetir o registo ou controlados
-pelo IDM, e a repetição do registo faz surgir colisões com veículos que, na
+pelo IDM, que calcula a aceleração a partir da distância e da velocidade relativa ao veículo da
+frente~\cite{treiber2000congested}, e a repetição do registo faz surgir colisões com veículos que, na
 realidade, teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}.
-Por isso, aqui o plano é avaliado face ao futuro registado e depois em ciclo fechado.
+Por isso, aqui o plano é avaliado em ciclo fechado, e os embates de quem vem atrás contam à parte.
 
 % ---------------------------------------------------------------
 \subsection{Tráfego e escolha de rotas}
@@ -237,6 +149,11 @@ pré-processamento: a rede é pequena e os pesos mudam a cada previsão.
 \subsection{Síntese}
 \label{sec:sintese}
 
-Tanto quanto foi possível apurar, não existe uma avaliação de um planeador por
-pesquisa alimentado por modelos clássicos, comparado com a velocidade
-constante e com a ausência de previsão, nas cenas do WOMD e em ciclo fechado.
+A abordagem aproveita do estado da arte o referencial do veículo e a correção a um modelo cinemático
+(\cref{sec:previsao}), a integração sequencial e a avaliação em ciclo fechado (\cref{sec:integracao}). Tanto
+quanto foi possível apurar, ficam por responder quatro perguntas, uma por secção de resultados: quanto ganham os
+modelos clássicos face à velocidade constante na previsão de trajetórias no WOMD (\cref{sec:res-previsao}); se essa
+previsão torna mais segura a condução de um planeador por pesquisa, face à velocidade constante e à ausência de
+previsão, em ciclo fechado (\cref{sec:res-ciclo}); se a pesquisa do plano mais barato compensa face a estratégias
+mais rápidas ou à escolha entre candidatos (\cref{sec:res-astar}); e se, nas rotas, um modelo clássico bate a
+persistência, que assume que a velocidade não muda (\cref{sec:res-trip}).

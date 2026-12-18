@@ -3,11 +3,12 @@
 \label{sec:abordagem}
 
 A \cref{fig:arquitetura} resume a arquitetura. O veículo autónomo observa o último segundo de
-todos os utentes da via e dos semáforos, os modelos aprendidos prevêem os
-\un{3}{s} seguintes de cada um (veículos e peões) e o planeador A* escolhe o perfil de velocidade
-que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nenhuma regra como \aspas{parar se houver um peão} está no código.
+todos os utentes da via e dos semáforos, os modelos aprendidos preveem os segundos seguintes de cada veículo e o
+planeador A* escolhe o perfil de velocidade que evita as posições previstas. Nenhuma regra como \aspas{parar se houver um peão} está no código. A mesma cadeia é avaliada nas cenas
+gravadas do WOMD, onde os outros repetem a gravação (plano de \un{5}{s}, refeito a cada segundo), e numa cidade
+simulada (plano de \un{3}{s}, refeito a cada \un{0,5}{s}).
 
-\begin{figure}[!htb]
+\begin{figure}[H]
 \centering
 \scalebox{0.85}{%
 \begin{tikzpicture}[
@@ -22,15 +23,15 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
     seta/.style={-{Stealth[length=1.6mm]}, draw=corEscura},
     rot/.style={font=\tiny, inner sep=1pt, text=corEscura}]
   % linha principal, da esquerda para a direita: começa no mundo
-  \node[caixa, text width=14mm] (mundo) {Mundo simulado\\(cidade, IDM, semáforos, peões aleatórios)};
+  \node[caixa, text width=14mm] (mundo) {Cena gravada\\(WOMD) ou\\cidade\\simulada};
   \node[caixa, text width=12.5mm, right=of mundo] (obs) {Observação\\último segundo\\(\un{10}{Hz})};
-  \node[caixa, text width=13mm, right=of obs] (var) {Variáveis\\(veículo, peão,\\semáforo, mapa)};
+  \node[caixa, text width=13mm, right=of obs] (var) {Variáveis\\(veículo, da\\frente, ego)};
   \node[modelo, text width=15mm, above right=0.5mm and 3.5mm of var.east, anchor=south west] (mv)
-    {Veículos:\\\emph{gradient boosting}\\+ intervalos};
+    {Veículos em\\movimento:\\modelo\\aprendido};
   \node[modelo, text width=15mm, below right=0.5mm and 3.5mm of var.east, anchor=north west] (mp)
-    {Peões: intenção\\+ trajetória\\(limiar 0,45)};
+    {Restantes:\\velocidade\\constante};
   \node[caixa, text width=12.5mm, right=3.5mm of mv.south east, anchor=west] (traj)
-    {Trajetórias\\previstas\\(\un{3}{s})};
+    {Trajetórias\\previstas};
   \node[caixa, text width=14mm, right=4mm of traj] (astar) {Planeador A*\\$(s,v,t)$, restrições\\e custos};
   \node[caixa, text width=12.5mm, right=4mm of astar] (acc) {Aceleração\\do veículo\\autónomo};
   \node[decis, below=3mm of astar] (ver) {Plano\\seguro?};
@@ -57,11 +58,9 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
   % ciclo fechado: a aceleração muda o mundo, que volta a ser observado
   \coordinate (cima) at ([yshift=4.5mm]zml.north);
   \draw[seta] (acc.north) -- (acc.north |- cima)
-    -- node[rot, above] {ciclo fechado: decisão a cada \un{0,5}{s}} (cima -| mundo.north) -- (mundo.north);
+    -- node[rot, above] {ciclo fechado: executa parte do plano e volta a planear} (cima -| mundo.north) -- (mundo.north);
 \end{tikzpicture}}
-\caption{Fluxo de ponta a ponta: o mundo é observado, os modelos aprendidos prevêem veículos e peões,
-  o A* planeia a velocidade e a aceleração escolhida fecha o ciclo (decisão a cada \un{0,5}{s}). A azul,
-  a previsão; a laranja, a decisão.}
+\caption{A cadeia avaliada, nas cenas do WOMD e na cidade simulada. A azul, a previsão; a laranja, a decisão.}
 \label{fig:arquitetura}
 \end{figure}
 
@@ -70,52 +69,44 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
 Os dados de veículos são as 487 cenas do primeiro ficheiro de treino do WOMD\footnote{Disponível, após registo, em \url{https://waymo.com/open/data/motion/}.}, na versão de \un{9,1}{s}
 a \un{10}{Hz} (\cref{sec:dados-metricas}). Uma amostra de
 veículos é um par (veículo, instante): um instante por segundo, entre 1 e \un{6}{s}, com os veículos a menos de \un{55}{m} do
-veículo autónomo, em movimento e observados sem falhas no segundo anterior. Obtêm-se 14\,844 amostras de 4\,197
-veículos (26 por cena, em mediana). O alvo é o deslocamento 1, 3 e \un{5}{s} depois; o de \un{5}{s} só existe
+veículo autónomo, em movimento e observados sem falhas no segundo anterior. Obtêm-se 14\,844 amostras. O alvo é o deslocamento 1, 3 e \un{5}{s} depois; o de \un{5}{s} só existe
 em 56\% das amostras, porque a cena acaba ou o veículo deixa de ser visto. A validação é cruzada em cinco partes,
-agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas outras 365). Os peões têm uma tabela própria:
-17\,751 amostras de 1\,313 cenas, com os mesmos alvos e ainda um alvo binário de intenção, o peão estar sobre uma
-passadeira nos \un{3}{s} seguintes (27,8\% de positivos).
+agrupada por cena. Para conduzir usam-se 149 cenas de cerca de \un{20}{s} de dois outros ficheiros de treino, que
+permitem episódios de \un{8}{s} com \un{5}{s} de futuro conhecido. O mesmo cruzamento aparece em várias cenas, com
+coordenadas diferentes; reconhecido pela forma das faixas, dá 114 locais, e aí a validação é agrupada por local.
+Os modelos de peões, usados na cidade simulada, têm uma tabela própria
+(17\,751 amostras de 1\,313 cenas).
 
 \paragraph{Natureza dos dados.}
-É tráfego urbano lento e denso, sobretudo junto a cruzamentos (\cref{fig:dados}, esquerda): na maior
-parte das amostras há um veículo à frente e numa em cada três um semáforo. Na matriz de correlação
-(\cref{fig:dados}, direita), o avanço a \un{3}{s} acompanha quase só a velocidade atual, o que explica a
-força da velocidade constante, e o desvio lateral a taxa de viragem: falta prever os desvios ao movimento
-atual, a correção que o modelo aprende.
+É tráfego urbano lento e denso, junto a cruzamentos (\cref{fig:dados}, esquerda). O avanço a \un{3}{s}
+acompanha quase só a velocidade atual (\cref{fig:dados}, direita), o que explica a força da velocidade constante.
 
-\begin{figure}[!htb]
+\begin{figure}[H]
 \centering
 \includegraphics[width=0.85\textwidth]{figuras/dados.pdf}
-\caption{Esquerda: uma cena vista de cima, no referencial do veículo autónomo (preto, parado num
-  vermelho): estrada e faixas a cinzento, linhas de paragem com a cor do semáforo, peões a laranja,
-  veículos em movimento a azul com o último segundo (cheio) e os \un{3}{s} seguintes (tracejado).
-  Direita: correlação de Pearson entre variáveis de entrada e o deslocamento a \un{3}{s} (abaixo e à
-  direita das linhas); valor indicado se $|r| \geq 0{,}3$.}
+\caption{Esquerda: uma cena, com o veículo autónomo a preto, peões a laranja e veículos a azul (último
+  segundo cheio, \un{3}{s} seguintes a tracejado). Direita: correlação de Pearson, com o valor se $|r| \geq 0{,}3$.}
 \label{fig:dados}
 \end{figure}
 
-\paragraph{Análise exploratória.}
-Na \cref{fig:exploratoria}, os outros veículos concentram-se na via do veículo autónomo e na rua que a
-cruza. Três segundos depois, formam um leque: a maioria segue em frente, quem trava fica a poucos metros e
-as viragens afastam-se até cerca de \un{15}{m} para cada lado. A velocidade constante prevê sempre o eixo
-central; o modelo tem de reproduzir o resto do leque.
+O que falta prever são os desvios ao movimento atual: três segundos depois, os veículos formam um leque de
+travagens e viragens (\cref{fig:exploratoria}, centro), e é essa a correção que o modelo aprende.
 
-\begin{figure}[!htb]
+\begin{figure}[H]
 \centering
 \includegraphics[width=0.9\textwidth]{figuras/dados_exploratoria.pdf}
-\caption{Todas as amostras de veículos. Esquerda: onde estão os outros veículos no referencial do
-  veículo autónomo (preto, virado para cima); cor mais escura, mais amostras. Centro: onde está cada
-  veículo \un{3}{s} depois, no seu próprio referencial, colorido pela manobra (2\% avançam mais de
-  \un{55}{m} e ficam fora do gráfico). Direita: frequência de cada manobra.}
+\caption{Todas as amostras de veículos: posição face ao veículo autónomo (esquerda; mais escuro, mais amostras), posição \un{3}{s}
+  depois, no referencial de cada veículo, por manobra (centro), e frequência das manobras (direita).}
 \label{fig:exploratoria}
 \end{figure}
 
 \subsection{Modelos de previsão}
+\label{sec:modelos}
 
 Cada amostra de veículo tem 25 variáveis calculadas só a partir do passado: movimento próprio no seu
 referencial (velocidades, aceleração estimada, taxa de viragem), veículo da frente (distância e velocidade de
-aproximação), semáforo da faixa (distância à linha de paragem e estado) e relação com o veículo autónomo.
+aproximação), semáforo da faixa (distância à linha de paragem e estado) e relação com o veículo autónomo. Nas cenas de
+condução não se calculam as quatro do semáforo: ficam 21.
 
 O modelo não prevê a posição futura em coordenadas do mapa. Prevê, no
 referencial do veículo, a diferença entre o deslocamento real e o que resultaria de uma
@@ -127,25 +118,22 @@ velocidade constante:
 em que $\mathbf{v}$ é a velocidade atual, $\mathbf{x}$ o vetor de
 variáveis e $f_h$ um modelo treinado para o horizonte $h$. Um veículo que segue em frente
 tem correção nula, qualquer que seja a direção da estrada, e o modelo concentra-se nos desvios:
-travagens, acelerações e curvas. Comparam-se vários modelos para $f_h$ (\cref{sec:resultados}); o escolhido é o
-\emph{gradient boosting} baseado em histogramas, com hiperparâmetros afinados por
-validação cruzada (100 iterações, profundidade 8). O tempo de inferência é inferior a
-\un{0,1}{ms} por veículo. Modelos de quantis dão um intervalo de incerteza, e as posições são interpoladas numa trajetória de passo \un{0,1}{s}.
+travagens, acelerações e curvas. Conduzem o
+\emph{gradient boosting} baseado em histogramas (HistGB), com hiperparâmetros afinados por validação cruzada
+(100 iterações, profundidade 8, taxa 0,05), e, para comparar, um \emph{random forest} de 50 árvores com
+profundidade 10.
 
-Para os peões há dois modelos, com o movimento passado e variáveis da passadeira (distância, velocidade de
-aproximação, alinhamento). Um classificador \emph{gradient boosting} dá a probabilidade de travessia nos \un{3}{s}
-seguintes, com limiar (0,45) aprendido nos dados; um modelo de regressão prevê a trajetória como correção à
-velocidade constante. Se a probabilidade ultrapassa o limiar, acrescenta-se uma trajetória que atravessa a passadeira
-à velocidade aprendida.
+Na cidade, um classificador \emph{gradient boosting} dá a probabilidade de um peão atravessar nos \un{3}{s}
+seguintes; acima do limiar (0,45), junta-se uma trajetória de travessia.
 
 \subsection{Modo Trip: rotas em tráfego real}
 
 O modo Trip repete o METR-LA~\cite{li2018dcrnn} (207 sensores de Los Angeles, 2012), com divisão temporal (70/10/20\,\%) e sem dados sintéticos.
-Um \emph{HistGradientBoosting} prevê a velocidade de cada sensor aos \un{15}{min}; no grafo do DCRNN, o A* dá a rota mais rápida e a penalização~\cite{abraham2013alternative}
-as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa o PeMS e os incidentes da CHP; o ego 3D é conduzido pelos modelos do Waymo
+Um HistGB prevê a velocidade de cada sensor aos \un{15}{min}; no grafo do DCRNN, o A* dá a rota mais rápida e a penalização~\cite{abraham2013alternative}
+as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa o PeMS e os incidentes da CHP; o carro 3D é conduzido pelos modelos do Waymo
 (\cref{fig:trip}).
 
-\begin{figure}[!htb]
+\begin{figure}[H]
 \centering
 \scalebox{0.85}{%
 \begin{tikzpicture}[
@@ -203,30 +191,31 @@ as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa
   \draw[seta] (wm) -- (ego);
   \draw[seta] (ego.south) -- ++(0,-2.5mm) -| (amb.south);
 \end{tikzpicture}}
-\caption{Modo Trip. Acima, as rotas: a cada amostra de \un{5}{min} da réplica, o modelo prevê a velocidade a
-  \un{15}{min} em cada sensor, o A* com penalização dá até três rotas e propõe-se um desvio se poupar pelo menos
-  \un{1}{min}; o carro avança à velocidade realmente medida. Abaixo, o carro 3D: os mesmos modelos e o mesmo A* da
-  \cref{fig:arquitetura} decidem a velocidade e a faixa no meio do tráfego.}
+\caption{Modo Trip: em cima, a escolha da rota a cada \un{5}{min}; em baixo, o carro 3D, conduzido pela cadeia da
+  \cref{fig:arquitetura}.}
 \label{fig:trip}
 \end{figure}
 
 \subsection{Planeador}
 
-Usam-se dois planeadores A* sobre a decomposição caminho-velocidade (\cref{sec:planeamento}). O do
-\emph{benchmark} (\cref{sec:resultados}) tem estados $(s, v, t)$ com passo de \un{0,1}{s}, horizonte de \un{3}{s}, quatro
-acelerações ($-3$ a \un{$+1,5$}{m/s$^2$}) e uma penalização elevada por cada passo a menos de \un{3,5}{m} de uma
-posição prevista; a variante 2D (Frenet) acrescenta o desvio lateral (até \un{1,5}{m}). O do sistema de ponta a ponta
-trata a segurança como restrição: grelha de \un{0,5}{m}, seis acelerações entre $-4$ e \un{$+2$}{m/s$^2$} e heurística
-que nunca sobrestima o tempo perdido. As restrições rígidas são não sobrepor a caixa orientada de nenhum objeto
+O planeador é um A* sobre a decomposição caminho-velocidade (\cref{sec:planeamento}): o caminho é dado (nas cenas
+gravadas, o que o condutor real seguiu) e o A* escolhe a velocidade ao longo dele. O estado é $(s, v, t)$
+(distância percorrida, velocidade, instante), numa grelha de \un{0,5}{m} e \un{0,25}{m/s}; as ações são seis
+acelerações entre $-4$ e \un{$+2$}{m/s$^2$}, mantidas \un{0,5}{s}; a heurística nunca sobrestima o tempo perdido,
+pelo que o plano é o mais barato na grelha. As restrições rígidas são não sobrepor a caixa orientada de nenhum objeto
 previsto, não passar a linha de paragem com o semáforo vermelho, respeitar o limite da faixa e terminar
 num estado de onde ainda é possível parar; os custos penalizam o tempo perdido, a aceleração e o \emph{jerk}.
 Sem plano válido, trava-se a fundo e o caso é contado.
 
-O sistema é um servidor \emph{FastAPI}, que treina os modelos no arranque, e uma aplicação \emph{Angular} com uma cidade sintética. Os veículos seguem o modelo IDM e só cedem a peões quando o modelo prevê a travessia.
+\paragraph{Avaliação nas cenas gravadas.}
+Em cada episódio de \un{8}{s}, os outros repetem a gravação e não reagem. O mesmo A* conduz sem previsão (trata os
+outros como parados), com velocidade constante, com o modelo aprendido e com o futuro real, que dá o teto.
+Conta como \textbf{colisão por culpa do planeador} qualquer sobreposição com a posição real de outro objeto, exceto o
+\textbf{embate de um seguidor}: alguém que vem atrás bate no veículo autónomo porque este vai mais atrasado do que o
+condutor real ia, um artefacto da repetição que conta à parte. Os intervalos de confiança vêm da reamostragem dos
+locais.
 
-\paragraph{Eventos aleatórios.}
-A cidade é uma grelha de $5\times5$ cruzamentos, a \un{70}{m} uns dos outros, com semáforos de ciclo fixo,
-32 veículos e 32 peões. Uma semente sorteia a posição, a velocidade e as escolhas de direção de cada veículo e,
-para cada peão, se atravessa ao chegar a uma esquina (probabilidade 0,6) e quanto espera antes; depois atravessa
-sem olhar ao tráfego nem aos semáforos. A mesma semente gera o mesmo mundo para as três fontes de previsão, que
-se comparam semente a semente.
+\paragraph{Cidade simulada.}
+O sistema completo corre também numa cidade sintética (aplicação \emph{Angular} com um servidor
+\emph{FastAPI}): $5\times5$ cruzamentos com semáforos, 32 veículos que seguem o IDM e 32 peões que atravessam ao
+acaso, sem olhar ao tráfego. Cada semente gera o mesmo mundo para as três fontes de previsão.

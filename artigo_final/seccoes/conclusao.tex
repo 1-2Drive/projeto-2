@@ -2,13 +2,15 @@
 \label{sec:conclusoes}
 
 Este artigo avaliou, de ponta a ponta, uma arquitetura \aspas{prever para planear} só com modelos clássicos.
-A previsão aprendida reduz para metade o erro da velocidade constante aos \un{3}{s} e, com o A* em ciclo fechado,
-as colisões por culpa do planeador são 2,4\,\%, contra 5,8\,\% com velocidade constante e 4,8\,\% sem previsão. Na cidade simulada, o veículo percorreu \un{15,6}{km} sem colisões, com um contacto com um peão e uma passagem em vermelho.
+Prever melhor tornou a condução mais segura nas cenas gravadas: a previsão aprendida reduz para metade o erro da
+velocidade constante aos \un{3}{s} e, com o mesmo A*, as colisões por culpa do planeador descem de 5,8\,\% para
+2,4\,\% (IC da diferença de 0,8 a 6,4 pontos); sem previsão, o veículo colide 4,8\,\%, mas anda menos e sofre mais
+embates de seguidor. O A* fica entre os três primeiros do juiz TOPSIS e é o único deles que garante o plano mais
+barato; o planeador TOPSIS é mais rápido, mas anda menos. No modo Trip (METR-LA), o erro aos \un{15}{min} é
+14\,\% menor do que o da persistência.
 
-No modo Trip, com tráfego real (METR-LA), o erro aos \un{15}{min} é 14\,\% menor que o da persistência, e os desvios poupam poucos minutos.
-
-O trabalho tem limitações: os resultados em ciclo fechado são de desenvolvimento, sem intervalos por fonte, e o
-\emph{gradient boosting}, apesar do menor erro de previsão, não conduz melhor do que o \emph{random forest}; na cidade,
-a previsão aprendida não se distingue da velocidade constante nas travagens bruscas, o reativo trava menos, e a cidade
-é sintética, com 16 execuções. Fica como trabalho futuro
-a avaliação em mais cenas reais.
+O trabalho tem limitações: os resultados em ciclo fechado são de desenvolvimento, com o teste final por fazer; o
+\emph{gradient boosting}, apesar do menor erro de previsão, não conduz melhor do que o \emph{random forest}; na
+cidade simulada, sintética e com 16 execuções, nenhuma fonte colidiu e a previsão aprendida não se distinguiu da
+velocidade constante; e, em dados de tráfego de 2026, o modelo de rotas só iguala a persistência depois de
+retreinado. Fica como trabalho futuro o teste final e a avaliação em mais cenas reais.
