@@ -40,7 +40,7 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
     \node[zona, fill=corEscura!6, fit=(var) (mv) (mp) (traj)] (zml) {};
     \node[zona, fill=corAviso!10, fit=(astar) (ver) (trav) (astar |- mv.north)] (zpl) {};
   \end{scope}
-  \node[titulo, anchor=south west] at (zml.north west) {Previsão (aprendizagem automática)};
+  \node[titulo, anchor=south west] at (zml.north west) {Previsão};
   \node[titulo, anchor=south west] at (zpl.north west) {Decisão (A*)};
   % ligações
   \draw[seta] (mundo) -- (obs);
@@ -148,7 +148,73 @@ velocidade constante. Se a probabilidade ultrapassa o limiar, acrescenta-se uma 
 
 O modo Trip repete o METR-LA~\cite{li2018dcrnn} (207 sensores de Los Angeles, 2012), com divisão temporal (70/10/20\,\%) e sem dados sintéticos.
 Um \emph{HistGradientBoosting} prevê a velocidade de cada sensor aos \un{15}{min}; no grafo do DCRNN, o A* dá a rota mais rápida e a penalização~\cite{abraham2013alternative}
-as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa o PeMS e os incidentes da CHP; o ego 3D é conduzido pelos modelos do Waymo.
+as alternativas, propondo-se o desvio que poupe \un{1}{min}. Um modo ao vivo usa o PeMS e os incidentes da CHP; o ego 3D é conduzido pelos modelos do Waymo
+(\cref{fig:trip}).
+
+\begin{figure}[!htb]
+\centering
+\scalebox{0.85}{%
+\begin{tikzpicture}[
+    node distance=3mm and 3mm,
+    caixa/.style={draw=corEscura, fill=white, rounded corners=2pt, align=center,
+      font=\fontsize{6.5}{7.6}\selectfont, inner sep=1.5pt, minimum height=9mm},
+    modelo/.style={caixa, fill=corEscura!12},
+    decis/.style={draw=corEscura, fill=white, diamond, aspect=1.8, align=center,
+      font=\fontsize{6.5}{7.6}\selectfont, inner sep=0pt, text width=9mm},
+    zona/.style={rounded corners=5pt, inner xsep=1.8mm, inner ysep=2mm},
+    titulo/.style={font=\scriptsize\bfseries, text=corEscura, inner sep=1.5pt},
+    seta/.style={-{Stealth[length=1.6mm]}, draw=corEscura},
+    rot/.style={font=\tiny, inner sep=1pt, text=corEscura}]
+  % ciclo das rotas (cada amostra de 5 min), da esquerda para a direita
+  \node[caixa, text width=13mm] (mundo) {Réplica do\\\mbox{METR-LA}\\(período\\de teste)};
+  \node[caixa, text width=12.5mm, right=of mundo] (obs) {Velocidades\\medidas até\\agora\\(\un{5}{min})};
+  \node[caixa, text width=13mm, right=of obs] (var) {Variáveis\\(última hora,\\hora, dia)};
+  \node[modelo, text width=16mm, right=3mm of var] (hgb) {\emph{HistGradient-}\\\emph{Boosting}:\\velocidade\\a \un{15}{min}};
+  \node[caixa, text width=13mm, right=3mm of hgb] (tempo) {Tempo previsto\\de cada\\ligação};
+  \node[caixa, text width=15mm, right=3.5mm of tempo] (astar) {A* + penalização\\(até 3 rotas)};
+  \node[caixa, text width=12.5mm, right=3.5mm of astar] (rota) {Rota\\seguida à\\velocidade\\medida};
+  \node[decis, below=3mm of astar] (ver) {Poupa\\$\geq$\,\un{1}{min}?};
+  \node[caixa, text width=17.5mm, below=3mm of ver] (prop) {Propor desvio\\(o condutor\\aceita ou não)};
+  % carro 3D (cada 0,3 s), por baixo da previsão
+  \node[caixa, text width=14mm, below=11mm of mundo] (amb) {Carros à volta\\(IDM, fluxo\\do PeMS)};
+  \node[caixa, text width=12.5mm, right=of amb] (hist) {Último \un{1,1}{s}\\(\un{10}{Hz})};
+  \node[modelo, text width=22mm, right=of hist] (wm) {Previsão do Waymo\\+ A* $(s,v,t)$\\(\cref{fig:arquitetura})};
+  \node[caixa, text width=13mm, right=of wm] (ego) {Velocidade\\e faixa do\\carro 3D};
+  % zonas
+  \begin{scope}[on background layer]
+    \node[zona, fill=corEscura!6, fit=(var) (hgb) (tempo)] (zml) {};
+    \node[zona, fill=corAviso!10, fit=(astar) (ver) (prop) (astar |- tempo.north)] (zpl) {};
+    \node[zona, draw=corEscura!40, dashed, fill=black!3, fit=(amb) (hist) (wm) (ego)] (z3d) {};
+  \end{scope}
+  \node[titulo, anchor=south west] at (zml.north west) {Previsão (aprendizagem automática)};
+  \node[titulo, anchor=south west] at (zpl.north west) {Decisão (A*)};
+  \node[titulo, anchor=south east] at (z3d.north east) {Condução do carro 3D, a cada \un{0,3}{s}};
+  % ligações do ciclo das rotas
+  \draw[seta] (mundo) -- (obs);
+  \draw[seta] (obs) -- (var);
+  \draw[seta] (var) -- (hgb);
+  \draw[seta] (hgb) -- (tempo);
+  \draw[seta] (tempo) -- (astar);
+  \draw[seta] (astar) -- (ver);
+  \draw[seta] (ver.east) -| node[rot, pos=0.25, above] {não} (rota.south);
+  \draw[seta] (ver) -- node[rot, right=1pt] {sim} (prop);
+  \draw[seta] (prop.east) -| (rota.south);
+  \coordinate (cima) at ([yshift=4.5mm]zml.north);
+  \draw[seta] (rota.north) -- (rota.north |- cima)
+    -- node[rot, above] {ciclo fechado: nova previsão e nova rota a cada amostra (\un{5}{min})} (cima -| mundo.north) -- (mundo.north);
+  % ligações do carro 3D
+  \draw[seta] (mundo.south) -- node[rot, right, align=left] {velocidade medida\\e fluxo típico} (amb.north |- z3d.north) -- (amb.north);
+  \draw[seta] (amb) -- (hist);
+  \draw[seta] (hist) -- (wm);
+  \draw[seta] (wm) -- (ego);
+  \draw[seta] (ego.south) -- ++(0,-2.5mm) -| (amb.south);
+\end{tikzpicture}}
+\caption{Modo Trip. Acima, as rotas: a cada amostra de \un{5}{min} da réplica, o modelo prevê a velocidade a
+  \un{15}{min} em cada sensor, o A* com penalização dá até três rotas e propõe-se um desvio se poupar pelo menos
+  \un{1}{min}; o carro avança à velocidade realmente medida. Abaixo, o carro 3D: os mesmos modelos e o mesmo A* da
+  \cref{fig:arquitetura} decidem a velocidade e a faixa no meio do tráfego.}
+\label{fig:trip}
+\end{figure}
 
 \subsection{Planeador}
 
