@@ -203,7 +203,22 @@ if ($onWindows) {
     if (-not (Get-Command $npm -ErrorAction SilentlyContinue) -and (Get-Command 'npm.exe' -ErrorAction SilentlyContinue)) { $npm = 'npm.exe' }
 }
 $npmReady = [bool](Get-Command $npm -ErrorAction SilentlyContinue)
-$webReady = Test-Path -LiteralPath (Join-Path $root 'web/node_modules') -PathType Container
+# npm writes node_modules/.package-lock.json at the end of every install. When package-lock.json is
+# newer (a pull added or changed packages), the installed packages are out of date.
+$webModules = Join-Path $root 'web/node_modules'
+$webReady = Test-Path -LiteralPath $webModules -PathType Container
+$webState = ''
+if ($webReady) {
+    $installedLock = Join-Path $webModules '.package-lock.json'
+    $projectLock = Join-Path $root 'web/package-lock.json'
+    if (-not (Test-Path -LiteralPath $installedLock -PathType Leaf)) {
+        $webReady = $false
+    } elseif ((Test-Path -LiteralPath $projectLock -PathType Leaf) -and
+              ((Get-Item -LiteralPath $projectLock).LastWriteTimeUtc -gt (Get-Item -LiteralPath $installedLock).LastWriteTimeUtc)) {
+        $webReady = $false
+    }
+    if (-not $webReady) { $webState = ' (desatualizados)' }
+}
 
 $shownVenv = 'venv ou .venv'
 if ($venvReady) { $shownVenv = $venvDir }
@@ -213,7 +228,7 @@ Write-Host ("Ambiente virtual Python: {0}           {1}" -f $shownVenv, (Format-
 Write-Host ("Servidor de decisao: fastapi e uvicorn                 {0}" -f (Format-YesNo $pythonReady))
 Write-Host ("Pagina: Node {0} ou posterior (encontrado: {1})   {2}" -f $minNode, $shownNode, (Format-YesNo $nodeReady))
 Write-Host ("Pagina: npm                                            {0}" -f (Format-YesNo $npmReady))
-Write-Host ("Pagina: pacotes em web/node_modules                    {0}" -f (Format-YesNo $webReady))
+Write-Host ("Pagina: pacotes em web/node_modules                    {0}{1}" -f (Format-YesNo $webReady), $webState)
 
 if ($checkOnly) {
     if ($venvReady -and $pythonReady -and $nodeReady -and $npmReady -and $webReady) { exit 0 }

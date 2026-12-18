@@ -10,32 +10,27 @@ tiver em conta a posição que os outros veículos vão ocupar nos segundos
 seguintes. Esse futuro, porém, é desconhecido e tem de ser estimado a partir do
 que foi observado até ao momento.
 
-Este artigo aborda conjuntamente estas duas vertentes do problema.
-No que respeita à previsão, procura-se quantificar o ganho obtido com os
+Na previsão, este artigo quantifica o ganho dos
 modelos clássicos de aprendizagem automática (árvores
 de decisão, \emph{random forests}, \emph{gradient boosting}) face às
 extrapolações físicas mais simples. A restrição a modelos clássicos é
 deliberada: treinam-se em segundos num computador comum e funcionam com
 volumes reduzidos de dados.
-No que respeita ao planeamento, importa saber se uma previsão mais precisa
-resulta num plano melhor. Para o avaliar, as trajetórias previstas são integradas,
-como obstáculos móveis, num planeador A* de velocidade.
+No planeamento, avalia-se se uma previsão mais precisa dá um plano melhor,
+com as trajetórias previstas como obstáculos móveis num planeador A* de velocidade.
 
 Os dados são do Waymo Open Motion Dataset
 (WOMD)~\cite{ettinger2021large}, que contém as trajetórias reais dos
-veículos, peões e ciclistas em meio urbano. A definição do problema foi
-condicionada pelas características destes dados. Cada cena tem uma duração aproximada de
-\un{20}{s}, ao longo da qual o veículo da Waymo percorre \un{96}{m} (mediana). Em
-82\% das cenas analisadas, existe um único percurso possível tendo em conta
-o ponto de partida e o de chegada. Os dados não incluem pedidos de viagem nem informação sobre frotas,
+veículos, peões e ciclistas em meio urbano. Cada cena dura cerca de
+\un{20}{s}, em que o veículo da Waymo percorre \un{96}{m} (mediana), e em
+82\% das cenas há um único percurso possível entre a partida e a chegada. Os dados não incluem pedidos de viagem nem informação sobre frotas,
 pelo que as longas rotas são tratadas à parte, com tráfego real do METR-LA (modo Trip), e o despacho
 de veículos fica fora do âmbito. As interações locais entre veículos, pelo contrário,
 estão presentes em todas as cenas.
 
 O objetivo central é mostrar que prever com aprendizagem automática torna a condução autónoma mais
-segura, suave e confortável: o veículo antecipa nos \un{3}{s} seguintes veículos, peões e semáforos, e o planeador A*
-usa essas previsões para ajustar a velocidade com antecedência e evitar travagens bruscas e colisões, com modelos que
-correm em CPU em menos de \un{0,1}{ms}.
+segura e confortável: o planeador A* usa a previsão dos \un{3}{s} seguintes para ajustar a velocidade com
+antecedência e evitar travagens bruscas e colisões, com modelos que correm em CPU em menos de \un{0,1}{ms}.
 
 Os principais contributos deste artigo são:
 \begin{itemize}

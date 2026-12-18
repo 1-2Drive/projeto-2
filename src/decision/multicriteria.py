@@ -14,8 +14,8 @@ AHP     (Saaty, 1980) The decision maker compares the criteria two by two on Saa
 TOPSIS  (Hwang and Yoon, 1981) The alternatives are points in the space of the criteria. The
         best alternative is the one closest to the ideal point (the best value seen on every
         criterion) and furthest from the anti-ideal point (the worst value on every criterion).
-        The lecture lists three ways to normalise the decision matrix; vector normalisation,
-        its first, is the one used here.
+        The lecture lists three ways to normalise the decision matrix, and all three are
+        available (`normalisation`): vector (its first, and the default), min-max and z-score.
 
 Reference: Saaty, T. L. (1980). The Analytic Hierarchy Process. McGraw-Hill, New York.
 """
@@ -33,6 +33,9 @@ RANDOM_INDEX = (0.00, 0.00, 0.58, 0.90, 1.12, 1.24, 1.32, 1.41, 1.45, 1.49, 1.51
 
 # Above this consistency ratio the judgments may be too inconsistent to be reliable.
 MAX_CONSISTENCY_RATIO = 0.1
+
+# Normalisations of the decision matrix listed in the lecture, in its order.
+NORMALISATIONS = ("vector", "min-max", "z-score")
 
 
 @dataclass(frozen=True)
@@ -93,19 +96,54 @@ class TopsisResult:
     anti_ideal: np.ndarray  # per criterion: the worst weighted value among the alternatives
 
 
-def topsis(matrix: ArrayLike, weights: ArrayLike, benefit: ArrayLike) -> TopsisResult:
+def normalise(values: np.ndarray, normalisation: str = "vector") -> np.ndarray:
+    """
+    The normalised decision matrix (step 1 of TOPSIS), column by column, as in the lecture:
+
+    vector    x / sqrt(sum of x^2)
+    min-max   (x - min) / (max - min), into [0, 1]
+    z-score   (x - mean) / standard deviation (of the alternatives given: population, ddof 0)
+
+    Cost and benefit columns are normalised the same way: step 3 takes the smallest value of a
+    cost column as the ideal. A column on which every alternative is equal cannot change the
+    ranking: with min-max and z-score it becomes zeros, and with vector normalisation it stays
+    constant (a column of zeros stays zero). "Equal" means bit for bit: the test is on the range,
+    because numpy can give exact copies a standard deviation of 1e-15 instead of 0. Values that
+    differ only by rounding (0.3 and 0.1 + 0.2) are not equal, and min-max or z-score stretch that
+    difference to the whole scale.
+
+    Min-max and z-score only look at differences within a column, so adding a constant to a
+    column changes nothing; vector normalisation divides by the norm, which the constant changes.
+    """
+    if normalisation == "vector":
+        scale = np.sqrt((values**2).sum(axis=0))
+        return np.divide(values, scale, out=np.zeros_like(values), where=scale > 0)
+    if normalisation == "min-max":
+        scale, shift = values.max(axis=0) - values.min(axis=0), values.min(axis=0)
+    elif normalisation == "z-score":
+        scale, shift = values.std(axis=0), values.mean(axis=0)
+    else:
+        raise ValueError(f"unknown normalisation {normalisation!r}: one of {NORMALISATIONS}")
+    varies = values.max(axis=0) > values.min(axis=0)
+    return np.divide(values - shift, scale, out=np.zeros_like(values), where=varies)
+
+
+def topsis(matrix: ArrayLike, weights: ArrayLike, benefit: ArrayLike, normalisation: str = "vector") -> TopsisResult:
     """
     Ranks alternatives (rows) on criteria (columns).
 
-    weights   importance of each criterion; rescaled to sum to one
-    benefit   True where a larger value is better, False where a smaller value is better
+    weights         importance of each criterion; rescaled to sum to one
+    benefit         True where a larger value is better, False where a smaller value is better
+    normalisation   how the decision matrix is normalised: one of NORMALISATIONS (see `normalise`)
 
     Alternatives with the same closeness keep the order in which they were given, so the
     ranking is always a permutation of 1..m; compare `closeness` to detect a tie.
 
     Raises ValueError if the shapes do not match, a weight is negative, all weights are zero,
-    or the decision matrix has missing or infinite values.
+    the decision matrix has missing or infinite values, or the normalisation is unknown.
     """
+    if normalisation not in NORMALISATIONS:
+        raise ValueError(f"unknown normalisation {normalisation!r}: one of {NORMALISATIONS}")
     values = np.asarray(matrix, dtype=float)
     weights = np.asarray(weights, dtype=float)
     benefit = np.asarray(benefit, dtype=bool)
@@ -117,10 +155,9 @@ def topsis(matrix: ArrayLike, weights: ArrayLike, benefit: ArrayLike) -> TopsisR
         raise ValueError("the decision matrix has missing or infinite values")
     weights = weights / weights.sum()
 
-    # 1. Normalised decision matrix (vector normalisation). A column of zeros stays zero:
-    #    every alternative is equal on it, so it cannot change the ranking.
-    norms = np.sqrt((values**2).sum(axis=0))
-    normalised = np.divide(values, norms, out=np.zeros_like(values), where=norms > 0)
+    # 1. Normalised decision matrix. A column on which every alternative is equal cannot change
+    #    the ranking (see `normalise`).
+    normalised = normalise(values, normalisation)
     # 2. Weighted normalised decision matrix.
     weighted = normalised * weights
     # 3. Ideal and anti-ideal solutions.

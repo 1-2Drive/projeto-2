@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Scalable Extraction Script:
-Processes all downloaded training and validation TFRecord shards,
+Processes all downloaded training TFRecord shards (never the validation shard, the final test set),
 runs vectorized cleaning and feature engineering with NumPy and Pandas,
 and writes out processed datasets and summary metadata.
 """
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))  # the waymo_open_dataset package lives inside src/
 
-from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
+from src.data.tfrecord_reader import iter_scenarios, select_shards
 from src.preprocessing.sequence_extractor import SequenceExtractor
 from src.features.pandas_feature_pipeline import PandasFeaturePipeline
 
@@ -26,8 +26,10 @@ def main():
     print("⚡ EXTRAÇÃO E PRÉ-PROCESSAMENTO VETORIZADO EM LARGA ESCALA (NUMPY & PANDAS)")
     print("=" * 70)
 
-    all_shards = discover_tfrecords()
-    train_shards = [s for s in all_shards if "training" in s.name or "validation" in s.name]
+    try:
+        train_shards = select_shards(["training*"])
+    except FileNotFoundError as exc:
+        sys.exit(str(exc))
     print(f"\n[1/4] Shards identificados para processamento: {len(train_shards)}")
     for s in train_shards:
         print(f"  • {s.name} ({s.stat().st_size / (1024*1024):.1f} MB)")

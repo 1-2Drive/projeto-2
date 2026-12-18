@@ -138,6 +138,73 @@ def test_topsis_ties_keep_the_order_given():
     assert list(tied.ranking) == [1, 2, 3]
 
 
+def test_topsis_min_max_normalisation_by_hand():
+    # The lecture's min-max (new_min 0, new_max 1): v' = (v - min) / (max - min), the same for benefit
+    # and cost columns; the direction only decides, in step 3, whether the ideal is the max or the min.
+    # Its exercise: 200, 300, 400, 600, 1000 -> 0, 0.125, 0.25, 0.5, 1.
+    exercise = topsis(np.array([[200.0, 300.0, 400.0, 600.0, 1000.0]]).T, [1.0], [True], normalisation="min-max")
+    assert exercise.weighted[:, 0] == pytest.approx([0.0, 0.125, 0.25, 0.5, 1.0])
+    # Columns: a benefit (200, 400, 1000), a cost (3, 1, 5) and a constant one; weights 2:1:1.
+    matrix = [[200.0, 3.0, 7.0], [400.0, 1.0, 7.0], [1000.0, 5.0, 7.0]]
+    result = topsis(matrix, weights=[2, 1, 1], benefit=[True, False, False], normalisation="min-max")
+    # normalised: (0, 0.25, 1), (0.5, 0, 1) and zeros (a constant column cannot rank anyone)
+    assert result.weighted == pytest.approx(np.array([[0.0, 0.125, 0.0], [0.125, 0.0, 0.0], [0.5, 0.25, 0.0]]))
+    assert result.ideal == pytest.approx([0.5, 0.0, 0.0])                    # largest benefit, smallest cost
+    assert result.anti_ideal == pytest.approx([0.0, 0.25, 0.0])
+    assert result.distance_to_ideal == pytest.approx([np.hypot(0.5, 0.125), 0.375, 0.25])
+    assert result.distance_to_anti_ideal == pytest.approx([0.125, np.hypot(0.125, 0.25), 0.5])
+    assert result.closeness == pytest.approx([0.125 / (0.125 + np.hypot(0.5, 0.125)),
+                                              np.hypot(0.125, 0.25) / (np.hypot(0.125, 0.25) + 0.375), 2 / 3])
+    assert list(result.ranking) == [3, 2, 1]
+
+
+def test_topsis_z_score_normalisation_by_hand():
+    # The lecture's z-score: v' = (v - mean) / sigma, with the population standard deviation.
+    # Benefit (1, 2, 3): mean 2, sigma sqrt(2/3). Cost (2, 2, 8): mean 4, sigma sqrt(8). Constant: zeros.
+    # 22.4 is the clearance cap, which every candidate gets on a free road: numpy gives its three copies
+    # a standard deviation of 3.6e-15, not 0, and dividing by it would turn rounding into +-1.
+    matrix = [[1.0, 2.0, 22.4], [2.0, 2.0, 22.4], [3.0, 8.0, 22.4]]
+    result = topsis(matrix, weights=[1, 1, 2], benefit=[True, False, True], normalisation="z-score")
+    z_benefit = np.array([-1.0, 0.0, 1.0]) * np.sqrt(1.5)
+    z_cost = np.array([-2.0, -2.0, 4.0]) / np.sqrt(8.0)
+    assert result.weighted == pytest.approx(np.column_stack([z_benefit * 0.25, z_cost * 0.25, np.zeros(3)]))
+    assert result.ideal == pytest.approx([z_benefit[2] * 0.25, z_cost[0] * 0.25, 0.0])
+    assert result.anti_ideal == pytest.approx([z_benefit[0] * 0.25, z_cost[2] * 0.25, 0.0])
+    # B: middle on the benefit, best on the cost. C: best on the benefit, worst on the cost.
+    to_ideal = np.hypot(np.sqrt(1.5) * 0.25, 0.0), np.hypot(0.0, 6 / np.sqrt(8.0) * 0.25)
+    to_anti = np.hypot(np.sqrt(1.5) * 0.25, 6 / np.sqrt(8.0) * 0.25), np.hypot(2 * np.sqrt(1.5) * 0.25, 0.0)
+    assert result.distance_to_ideal[1:] == pytest.approx(to_ideal)
+    assert result.distance_to_anti_ideal[1:] == pytest.approx(to_anti)
+    assert result.closeness[1:] == pytest.approx([to_anti[0] / (to_anti[0] + to_ideal[0]), to_anti[1] / (to_anti[1] + to_ideal[1])])
+
+
+def test_vector_normalisation_is_the_default():
+    matrix, weights, benefit = [[4.0, 1.0], [2.0, 2.0], [1.0, 4.0]], [0.3, 0.7], [True, False]
+    assert topsis(matrix, weights, benefit).weighted == pytest.approx(topsis(matrix, weights, benefit, normalisation="vector").weighted)
+
+
+def test_linear_normalisations_do_not_depend_on_where_a_column_starts_and_vector_does():
+    """
+    A constant added to a column (distance still to go instead of distance travelled, as a cost) does
+    not change min-max or z-score, which only look at differences. Vector normalisation divides by the
+    norm, which the constant inflates, so the same differences count for less.
+    """
+    travelled = np.array([[0.0, 0.0], [10.0, 1.0], [25.0, 2.0]])           # distance (benefit), effort (cost)
+    to_go = np.column_stack([60.0 - travelled[:, 0], travelled[:, 1]])        # distance still to go (cost)
+    for normalisation in ("min-max", "z-score"):
+        a = topsis(travelled, [1, 1], [True, False], normalisation=normalisation)
+        b = topsis(to_go, [1, 1], [False, False], normalisation=normalisation)
+        assert b.closeness == pytest.approx(a.closeness), normalisation
+    a = topsis(travelled, [1, 1], [True, False])
+    b = topsis(to_go, [1, 1], [False, False])
+    assert a.ranking[2] == 1 and b.ranking[0] == 1                            # with "to go", the vehicle that went nowhere wins
+
+
+def test_topsis_rejects_an_unknown_normalisation():
+    with pytest.raises(ValueError, match="normalisation"):
+        topsis([[1.0, 2.0]], [1, 1], [True, True], normalisation="x/max")
+
+
 @pytest.mark.parametrize(
     "matrix, weights, benefit",
     [

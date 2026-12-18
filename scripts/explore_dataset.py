@@ -20,9 +20,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from src.data.dataset_exporter import DatasetExporter
 from src.data.scenario_parser import ScenarioParser
 from src.data.tfrecord_reader import (
-    discover_tfrecords,
     get_dataset_metadata,
     iter_scenarios,
+    select_shards,
 )
 from src.preprocessing.preprocessing import run_full_quality_audit
 
@@ -43,7 +43,7 @@ def main():
     max_scenarios = int(os.environ.get("MAX_SCENARIOS_EXPLORE", "100"))
     print(f"\n[2] Reading and decoding up to {max_scenarios} scenarios...")
 
-    scenarios = list(iter_scenarios(max_scenarios=max_scenarios))
+    scenarios = list(iter_scenarios(select_shards(["training*"]), max_scenarios=max_scenarios))
     print(f"    Successfully decoded {len(scenarios)} scenarios.")
 
     # 3. Parse DataFrames

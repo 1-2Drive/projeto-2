@@ -7,10 +7,65 @@ Scenario protobuf definitions.
 from __future__ import annotations
 
 import os
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Generator, List, Optional, Tuple, Union
+from typing import Generator, Iterable, List, Optional, Sequence, Tuple, Union
 
 from waymo_open_dataset.protos import scenario_pb2
+
+# The Waymo validation shard is the project's final test set: it is read once, in final-test
+# mode, and never before (rule 3 of the project).
+FINAL_TEST_MARK = "validation"
+
+
+class FinalTestShardError(RuntimeError):
+    """A selection would read the final test file outside final-test mode, or mix it with other files."""
+
+
+def is_final_test_shard(path: Union[str, Path]) -> bool:
+    """Whether the file is a final test shard: its name contains 'validation', or its folder is
+    named exactly 'validation' (in any case). A folder such as 'cross-validation' is not."""
+    path = Path(path)
+    return FINAL_TEST_MARK in path.name.lower() or path.parent.name.lower() == FINAL_TEST_MARK
+
+
+def check_final_test_shards(files: Iterable[Union[str, Path]], final_test: bool = False) -> None:
+    """Refuse the final test file outside final-test mode, and any other file inside it."""
+    files = [Path(f) for f in files]
+    if final_test:
+        others = [str(f) for f in files if not is_final_test_shard(f)]
+        if others:
+            raise FinalTestShardError(
+                f"final-test mode reads only the {FINAL_TEST_MARK} file; also selected: {', '.join(others)}"
+            )
+        return
+    refused = [str(f) for f in files if is_final_test_shard(f)]
+    if refused:
+        raise FinalTestShardError(
+            f"{', '.join(refused)} is the final test set: it is only read in final-test mode (--final-test). "
+            "Select the development files, for example 'training*'."
+        )
+
+
+def select_shards(
+    patterns: Sequence[str],
+    data_dir: Optional[Union[str, Path]] = None,
+    final_test: bool = False,
+) -> List[Path]:
+    """TFRecord files whose name matches one of the patterns, without the 'testing' files.
+
+    Raises FinalTestShardError if the selection contains the final test file outside final-test
+    mode, or anything else in final-test mode; FileNotFoundError if no file is selected.
+    """
+    found = discover_tfrecords(data_dir)
+    files = [path for path in found
+             if not path.name.startswith("testing") and any(fnmatch(path.name, p) for p in patterns)]
+    check_final_test_shards(files, final_test)
+    if not files:
+        raise FileNotFoundError(
+            f"No TFRecord files matching {' '.join(patterns)} in {found[0].parent} ('testing' files are never selected)"
+        )
+    return files
 
 
 def get_default_data_dir() -> Path:
@@ -81,7 +136,8 @@ def discover_tfrecords(
 def get_dataset_metadata(
     data_dir: Optional[Union[str, Path]] = None,
 ) -> dict:
-    """Retrieve metadata about local dataset files.
+    """Retrieve metadata about local dataset files, without the final test file (not even its
+    name or size: it is left out of the listing, see is_final_test_shard).
 
     Returns:
         dict containing:
@@ -91,7 +147,8 @@ def get_dataset_metadata(
             - total_bytes: combined size in bytes
             - total_mb: combined size in megabytes
     """
-    files = discover_tfrecords(data_dir)
+    found = discover_tfrecords(data_dir)
+    files = [f for f in found if not is_final_test_shard(f)]
     file_info = []
     total_bytes = 0
 
@@ -106,7 +163,7 @@ def get_dataset_metadata(
         })
 
     return {
-        "directory": str(files[0].parent),
+        "directory": str(found[0].parent),
         "file_count": len(files),
         "files": file_info,
         "total_bytes": total_bytes,
@@ -131,6 +188,7 @@ def decode_scenario(raw_bytes: bytes) -> scenario_pb2.Scenario:
 def iter_scenarios(
     tfrecord_files: Optional[Union[str, Path, List[Union[str, Path]]]] = None,
     max_scenarios: Optional[int] = None,
+    final_test: bool = False,
 ) -> Generator[scenario_pb2.Scenario, None, None]:
     """Incrementally stream and decode Scenario objects across TFRecord files.
 
@@ -139,20 +197,23 @@ def iter_scenarios(
     Args:
         tfrecord_files: Single file path, list of paths, or None to auto-discover.
         max_scenarios: Maximum scenarios to yield (None for all).
+        final_test: Read the final test file (and only it). Without it, the final test file
+            is refused before any file is opened (FinalTestShardError).
 
     Yields:
         scenario_pb2.Scenario objects.
     """
-    # TensorFlow is only needed to read the files, so it is imported here: everything else
-    # in this package (discovery, parsing, export) works on a machine without it.
-    import tensorflow as tf
-
     if tfrecord_files is None:
         files = discover_tfrecords()
     elif isinstance(tfrecord_files, (str, Path)):
         files = [Path(tfrecord_files).expanduser().resolve()]
     else:
         files = [Path(f).expanduser().resolve() for f in tfrecord_files]
+    check_final_test_shards(files, final_test)
+
+    # TensorFlow is only needed to read the files, so it is imported here: everything else
+    # in this package (discovery, parsing, export) works on a machine without it.
+    import tensorflow as tf
 
     yielded_count = 0
 

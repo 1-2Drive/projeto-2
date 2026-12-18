@@ -1,5 +1,11 @@
 """Tests for the speed planner, its geometry, the prediction sources and the closed-loop episode."""
 
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -34,6 +40,15 @@ from src.planning.speed_planner import (
 
 CAR = np.array([4.8, 2.0])
 DT = 0.1
+ROOT = Path(__file__).resolve().parents[1]
+SCENES = ROOT / "data" / "processed" / "planning_scenes.pkl"
+SAMPLES = ROOT / "data" / "processed" / "planning_samples.csv"
+
+
+def run_script(name, *args, timeout=600):
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "PYTHONPATH": f"{ROOT / 'src'}{os.pathsep}{ROOT}"}
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / name), *map(str, args)], cwd=ROOT, env=env,
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def straight_path(length=200.0):
@@ -123,6 +138,7 @@ def test_plan_never_overlaps_the_predicted_obstacles():
         assert not hit.any()
 
 
+@pytest.mark.slow
 def test_astar_and_uniform_cost_search_agree():
     """With an admissible heuristic A* must find a plan as cheap as uniform-cost search, expanding fewer states."""
     rng = np.random.default_rng(1)
@@ -434,6 +450,7 @@ def test_corridor_is_measured_from_the_road_edges():
     assert corridor.right[10] == pytest.approx(-(1.6 - CAR[1] / 2 - SimulationConfig().road_edge_margin))
 
 
+@pytest.mark.slow
 def test_search_strategies_compare_as_expected():
     """A* and uniform-cost search find the same cost; greedy is never cheaper and expands fewer states."""
     rng = np.random.default_rng(3)
@@ -494,6 +511,339 @@ def test_depth_first_search_reaches_the_horizon_quickly_on_a_free_road():
 def test_unknown_search_strategy_is_refused():
     with pytest.raises(ValueError):
         PlannerConfig(search="random")
+
+
+# ----------------------------------------------------------------------------- weighted A*, IDA*, depth-first branch and bound
+def search_problems(seed, count, horizon):
+    """Random straight-road problems with one vehicle ahead, some of them with no plan at all: (args, kwargs) of `plan`."""
+    rng = np.random.default_rng(seed)
+    steps = round(horizon / DT)
+    problems = []
+    for _ in range(count):
+        obstacles = obstacle_at(rng.uniform(6, 45), rng.uniform(-1, 1), steps, speed=rng.uniform(0, 6))
+        args = (straight_path(), 0.0, float(rng.uniform(0, 14)), CAR, obstacles, DT)
+        problems.append((args, {"speed_limit": 12.0, "start_acceleration": float(rng.choice([-1.0, 0.0, 1.0]))}))
+    return problems
+
+
+def plans_of(config, problems):
+    planner = SpeedPlanner(config)
+    return [planner.plan(*args, **kwargs) for args, kwargs in problems]
+
+
+def test_weighted_astar_with_weight_one_returns_the_astar_plan():
+    problems = search_problems(seed=10, count=8, horizon=3.0)
+    astar = plans_of(PlannerConfig(search="astar", horizon=3.0), problems)
+    weighted = plans_of(PlannerConfig(search="weighted_astar", search_weight=1.0, horizon=3.0), problems)
+    for a, w in zip(astar, weighted):
+        assert (a.feasible, a.cost, a.expanded) == (w.feasible, w.cost, w.expanded)
+        assert np.array_equal(a.stations, w.stations) and np.array_equal(a.speeds, w.speeds)
+
+
+@pytest.mark.parametrize("weight", [1.5, 2.0])
+def test_weighted_astar_costs_at_most_the_weight_times_the_optimum(weight):
+    problems = search_problems(seed=11, count=30, horizon=3.0)
+    astar = plans_of(PlannerConfig(search="astar", horizon=3.0), problems)
+    weighted = plans_of(PlannerConfig(search="weighted_astar", search_weight=weight, horizon=3.0), problems)
+    solved = [(a, w) for a, w in zip(astar, weighted) if a.feasible]
+    assert len(solved) >= 20
+    for a, w in solved:
+        assert w.feasible
+        assert w.cost <= weight * a.cost + 1e-9
+
+
+@pytest.mark.parametrize("weight", [1.5, 2.0])
+def test_weighted_astar_expands_fewer_states_than_astar(weight):
+    problems = search_problems(seed=11, count=30, horizon=3.0)
+    astar = plans_of(PlannerConfig(search="astar", horizon=3.0), problems)
+    weighted = plans_of(PlannerConfig(search="weighted_astar", search_weight=weight, horizon=3.0), problems)
+    # strictly fewer, and some plans dearer than A*'s: a weighted A* that ignored its weight would fail here
+    assert np.median([w.expanded for w in weighted]) < np.median([a.expanded for a in astar])
+    assert any(w.cost > a.cost + 1e-9 for a, w in zip(astar, weighted) if a.feasible)
+
+
+@pytest.mark.parametrize("settings", [
+    {"search": "weighted_astar", "search_weight": 0.9},  # below 1 the bound on the cost is lost
+    {"search": "weighted_astar", "search_weight": float("nan")},
+    {"search": "weighted_astar", "search_weight": float("inf")},
+    {"search": "astar", "search_weight": 2.0},  # the weight would be saved with the run but not used
+])
+def test_search_weight_that_cannot_be_used_is_refused(settings):
+    with pytest.raises(ValueError, match="search_weight"):
+        PlannerConfig(**settings)
+
+
+def test_search_weight_is_a_command_line_option_of_the_closed_loop_evaluation():
+    done = run_script("evaluate_closed_loop.py", "--help")
+    assert done.returncode == 0, done.stderr
+    assert "--search-weight" in done.stdout
+
+
+@pytest.mark.slow  # trains a model and drives three real scenes
+@pytest.mark.skipif(not (SCENES.exists() and SAMPLES.exists()), reason="needs data/processed/planning_scenes.pkl and planning_samples.csv (Waymo data, not in the repository)")
+def test_search_weight_and_strategy_are_saved_with_the_run(tmp_path):
+    """The .json of a run keeps the whole PlannerConfig, so the strategy and its weight are in it."""
+    out = tmp_path / "weighted.csv"
+    done = run_script("evaluate_closed_loop.py", "--search", "weighted_astar", "--search-weight", 1.5, "--max-scenes", 3,
+                      "--splits", 2, "--bootstrap", 20, "--out", out)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    record = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
+    assert record["planeador"]["search"] == "weighted_astar"
+    assert record["planeador"]["search_weight"] == 1.5
+
+
+
+def assert_same_cost_and_feasibility_as_astar(search, problems, horizon):
+    astar = plans_of(PlannerConfig(search="astar", horizon=horizon), problems)
+    other = plans_of(PlannerConfig(search=search, horizon=horizon), problems)
+    assert any(a.feasible for a in astar) and not all(a.feasible for a in astar)  # both kinds of problem are in the set
+    for i, (a, o) in enumerate(zip(astar, other)):
+        assert not o.limit_reached, i  # a budget stop would pass for "no plan, like A*"
+        assert o.feasible == a.feasible, i
+        if a.feasible:
+            assert o.cost == pytest.approx(a.cost, rel=1e-9, abs=1e-9), i
+
+
+@pytest.mark.parametrize("search", ["idastar", "dfbnb"])
+def test_depth_first_optimal_searches_find_the_astar_cost(search):
+    assert_same_cost_and_feasibility_as_astar(search, search_problems(seed=12, count=8, horizon=2.0), horizon=2.0)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("search", ["idastar", "dfbnb"])
+def test_depth_first_optimal_searches_find_the_astar_cost_on_thirty_problems(search):
+    assert_same_cost_and_feasibility_as_astar(search, search_problems(seed=13, count=30, horizon=2.0), horizon=2.0)
+
+
+# A problem where A* keeps, for a merged state (0.5 m, 0.25 m/s), a path that is not the one that
+# continues best: (x, y, speed of the vehicle, speed of the ego, acceleration of the ego), 3 s horizon.
+MERGED_STATE_PROBLEM = (23.55, -0.64, 5.45, 7.95, -1.0)
+
+
+def test_tree_searches_can_be_cheaper_than_astar_because_astar_merges_close_states():
+    """A* is optimal on the graph of merged states, not over every sequence of actions; dfbnb searches the latter."""
+    x, y, obstacle_speed, ego_speed, ego_acceleration = MERGED_STATE_PROBLEM
+    problem = (straight_path(), 0.0, ego_speed, CAR, obstacle_at(x, y, 30, speed=obstacle_speed), DT)
+    plans = {name: SpeedPlanner(PlannerConfig(search=name, horizon=3.0)).plan(*problem, speed_limit=12.0, start_acceleration=ego_acceleration)
+             for name in ("astar", "uniform", "dfbnb")}
+    assert plans["astar"].cost == pytest.approx(plans["uniform"].cost, rel=1e-9)
+    assert plans["dfbnb"].cost < plans["astar"].cost - 0.01
+    assert plans["dfbnb"].cost == pytest.approx(lateral_plan_cost_from_its_steps(plans["dfbnb"], PlannerConfig(horizon=3.0), 12.0, ego_acceleration), abs=1e-6)
+
+
+@pytest.mark.slow
+def test_ida_star_and_branch_and_bound_agree_and_never_cost_more_than_astar():
+    """Whatever the horizon: both find the cheapest sequence of actions, which costs at most what A* finds."""
+    x, y, obstacle_speed, ego_speed, ego_acceleration = MERGED_STATE_PROBLEM
+    merged = ((straight_path(), 0.0, ego_speed, CAR, obstacle_at(x, y, 30, speed=obstacle_speed), DT),
+              {"speed_limit": 12.0, "start_acceleration": ego_acceleration})
+    cases = [(3.0, merged)] + [(2.0, problem) for problem in search_problems(seed=14, count=10, horizon=2.0)]
+    plans = {name: [SpeedPlanner(PlannerConfig(search=name, horizon=horizon, max_expansions=100_000)).plan(*args, **kwargs)
+                    for horizon, (args, kwargs) in cases] for name in ("astar", "idastar", "dfbnb")}
+    for i, (a, ida, bnb) in enumerate(zip(plans["astar"], plans["idastar"], plans["dfbnb"])):
+        assert not ida.limit_reached and not bnb.limit_reached, i
+        assert a.feasible == ida.feasible == bnb.feasible, i
+        if a.feasible:
+            assert ida.cost == pytest.approx(bnb.cost, rel=1e-9), i
+            assert ida.cost <= a.cost + 1e-9, i
+
+
+@pytest.mark.parametrize("search", ["idastar", "dfbnb"])
+def test_depth_first_optimal_searches_report_no_plan_when_there_is_none(search):
+    steps = round(PlannerConfig().horizon / DT)
+    plan = SpeedPlanner(PlannerConfig(search=search)).plan(straight_path(), 0.0, 15.0, CAR, obstacle_at(8.0, 0.0, steps), DT, speed_limit=15.0)
+    assert not plan.feasible and not plan.limit_reached
+
+
+def test_ida_star_stops_at_the_expansion_limit():
+    budget = 300
+    steps = round(PlannerConfig().horizon / DT)
+    planner = SpeedPlanner(PlannerConfig(search="idastar", max_expansions=budget))
+    plan = planner.plan(straight_path(), 0.0, 9.0, CAR, obstacle_at(40.0, 0.3, steps, speed=3.0), DT, speed_limit=12.0)
+    assert plan.limit_reached and not plan.feasible
+    assert plan.expanded == budget
+
+
+def test_ida_star_keeps_one_path_in_memory_and_astar_every_state_reached():
+    planner = {name: SpeedPlanner(PlannerConfig(search=name, horizon=2.0)) for name in ("astar", "idastar")}
+    steps = round(2.0 / DT)
+    plans = {name: p.plan(straight_path(), 0.0, 9.0, CAR, obstacle_at(25.0, 0.3, steps, speed=3.0), DT, speed_limit=12.0)
+             for name, p in planner.items()}
+    layers = round(2.0 / PlannerConfig().step)
+    assert plans["idastar"].feasible
+    assert plans["idastar"].stored_states == layers + 1  # the start and one state per decision step
+    assert plans["astar"].stored_states > 3 * (layers + 1)
+    assert plans["idastar"].expanded > plans["astar"].expanded  # it pays for the memory with repeated expansions
+
+
+def test_branch_and_bound_prunes_plans_that_only_tie_with_the_best_one():
+    """
+    At the speed limit holding, +1 and +2 m/s^2 all keep the limit and cost nothing: every plan made of them
+    ties with the first one found. Once a plan of cost 0 is known, nothing can be cheaper, so the search
+    goes straight down, one state per decision step.
+    """
+    planner = SpeedPlanner(PlannerConfig(search="dfbnb"))
+    steps = round(planner.config.horizon / DT)
+    plan = planner.plan(straight_path(), 0.0, 10.0, CAR, PredictedObstacles.empty(steps), DT, speed_limit=10.0)
+    assert plan.feasible and plan.cost == 0.0
+    assert plan.expanded == round(planner.config.horizon / planner.config.step)
+
+
+def test_branch_and_bound_out_of_budget_returns_the_best_plan_found_so_far():
+    steps = round(PlannerConfig().horizon / DT)
+    problem = (straight_path(), 0.0, 9.0, CAR, obstacle_at(40.0, 0.3, steps, speed=3.0), DT)
+    cfg = PlannerConfig(search="dfbnb", max_expansions=1000)  # the first plan is found after a few hundred
+    plan = SpeedPlanner(cfg).plan(*problem, speed_limit=12.0)
+    optimum = SpeedPlanner().plan(*problem, speed_limit=12.0)
+    assert plan.limit_reached and plan.feasible  # a complete plan, not yet proved the cheapest
+    assert plan.cost >= optimum.cost - 1e-9
+    assert plan.cost == pytest.approx(plan_cost_from_its_steps(plan, cfg, 12.0), abs=1e-6)
+
+
+ALL_STRATEGIES = ["astar", "uniform", "greedy", "bfs", "dfs", "weighted_astar", "idastar", "dfbnb"]
+
+
+# IDA* repeats its expansions in every pass: at 3 s it runs out of its budget on these problems, so it is checked at 2 s.
+SHORTER_HORIZON = {"idastar": 2.0}
+
+
+def strategy_config(search, horizon, **settings):
+    """PlannerConfig for one strategy; weighted A* with a weight above 1, so that it does differ from A*."""
+    return PlannerConfig(search=search, search_weight=2.0 if search == "weighted_astar" else 1.0,
+                         horizon=min(horizon, SHORTER_HORIZON.get(search, horizon)), **settings)
+
+
+# Straight road with one vehicle ahead: (x, y, speed of the vehicle, speed of the ego). Short horizon
+# so that the searches that ignore costs stay fast. On each of these problems the greedy search or
+# the breadth-first search used to report a cost different from the cost of the plan it returned.
+COST_CHECK_LIMIT = 12.0
+COST_CHECK_PROBLEMS = [
+    (16.3, -0.75, 4.02, 7.82),
+    (45.8, 0.30, 4.13, 5.50),
+    (32.6, 0.78, 1.36, 7.61),
+    (33.2, -0.60, 0.54, 7.22),
+]
+
+
+def plan_cost_from_its_steps(plan, cfg, limit):
+    """Cost of a plan on a straight road with a constant limit, from its own stations and speeds."""
+    sub = round(cfg.step / plan.dt)
+    total, previous = 0.0, 0.0
+    for k in range((len(plan.speeds) - 1) // sub):
+        i0, i1 = k * sub, (k + 1) * sub
+        acceleration = (plan.speeds[i1] - plan.speeds[i0]) / cfg.step
+        average_speed = (plan.stations[i1] - plan.stations[i0]) / cfg.step
+        total += (
+            cfg.weight_progress * max(limit - average_speed, 0.0)
+            + cfg.weight_acceleration * acceleration**2
+            + cfg.weight_jerk * ((acceleration - previous) / cfg.step) ** 2
+            + cfg.weight_overspeed * max(plan.speeds[i1] - limit, 0.0) ** 2
+        ) * cfg.step
+        previous = acceleration
+    return total
+
+
+def step_is_an_action_from_where_the_last_one_ended(plan, cfg, k, speed_cap):
+    """Whether decision step k is one of the allowed accelerations, applied from the end of step k - 1."""
+    sub = round(cfg.step / plan.dt)
+    i0 = k * sub
+    times = (np.arange(sub) + 1) * plan.dt
+    for acceleration in cfg.accelerations:
+        travelled, speeds = SpeedPlanner._advance(plan.speeds[i0], acceleration, times, speed_cap)
+        if np.allclose(plan.stations[i0 + 1 : i0 + sub + 1], plan.stations[i0] + travelled, atol=1e-6) and np.allclose(
+            plan.speeds[i0 + 1 : i0 + sub + 1], speeds, atol=1e-6
+        ):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("search", ALL_STRATEGIES)
+def test_reported_cost_is_the_cost_of_the_plan_returned(search):
+    cfg = strategy_config(search, horizon=3.0)
+    steps = int(cfg.horizon / DT)
+    for x, y, obstacle_speed, ego_speed in COST_CHECK_PROBLEMS:
+        obstacles = obstacle_at(x, y, steps, speed=obstacle_speed)
+        plan = SpeedPlanner(cfg).plan(straight_path(), 0.0, ego_speed, CAR, obstacles, DT, speed_limit=COST_CHECK_LIMIT)
+        assert plan.feasible
+        assert plan.cost == pytest.approx(plan_cost_from_its_steps(plan, cfg, COST_CHECK_LIMIT), abs=1e-6), (x, y, obstacle_speed, ego_speed)
+
+
+# Same check with sideways moves allowed and the ego already accelerating or braking:
+# (x, y, speed of the vehicle, speed of the ego, acceleration of the ego).
+LATERAL_COST_CHECK_PROBLEMS = [
+    (24.1, -0.04, 0.80, 8.14, -1.0),
+    (31.5, -0.41, 0.01, 9.81, 1.0),
+    (17.5, -0.64, 3.73, 8.27, 1.0),
+]
+
+
+def lateral_plan_cost_from_its_steps(plan, cfg, limit, start_acceleration):
+    """Cost of a plan with sideways moves on a straight road, from its own stations, speeds and offsets."""
+    sub = round(cfg.step / plan.dt)
+    total, previous = 0.0, start_acceleration
+    for k in range((len(plan.speeds) - 1) // sub):
+        i0, i1 = k * sub, (k + 1) * sub
+        acceleration = (plan.speeds[i1] - plan.speeds[i0]) / cfg.step
+        average_speed = (plan.stations[i1] - plan.stations[i0]) / cfg.step
+        lateral_speed = (plan.offsets[i1] - plan.offsets[i0]) / cfg.step
+        mean_offset = (plan.offsets[i0] + plan.offsets[i1]) / 2.0
+        total += (
+            cfg.weight_progress * max(limit - average_speed, 0.0)
+            + cfg.weight_acceleration * acceleration**2
+            + cfg.weight_jerk * ((acceleration - previous) / cfg.step) ** 2
+            + cfg.weight_overspeed * max(plan.speeds[i1] - limit, 0.0) ** 2
+            + cfg.weight_lateral_speed * lateral_speed**2
+            + cfg.weight_lateral_offset * mean_offset**2
+        ) * cfg.step
+        previous = acceleration
+    return total
+
+
+@pytest.mark.parametrize("search", [pytest.param(s, marks=pytest.mark.slow) if s == "idastar" else s for s in ALL_STRATEGIES])
+def test_reported_cost_is_the_cost_of_the_plan_returned_with_sideways_moves(search):
+    cfg = strategy_config(search, horizon=2.0, max_lateral_offset=1.0)
+    steps = int(cfg.horizon / DT)
+    for x, y, obstacle_speed, ego_speed, ego_acceleration in LATERAL_COST_CHECK_PROBLEMS:
+        obstacles = obstacle_at(x, y, steps, speed=obstacle_speed)
+        plan = SpeedPlanner(cfg).plan(
+            straight_path(), 0.0, ego_speed, CAR, obstacles, DT, speed_limit=COST_CHECK_LIMIT, start_acceleration=ego_acceleration
+        )
+        assert plan.feasible
+        expected = lateral_plan_cost_from_its_steps(plan, cfg, COST_CHECK_LIMIT, ego_acceleration)
+        assert plan.cost == pytest.approx(expected, abs=1e-6), (x, y, obstacle_speed, ego_speed, ego_acceleration)
+
+
+@pytest.mark.parametrize("search, weight, vehicles, ego_speed, ego_acceleration, limit", [
+    ("weighted_astar", 2.0, [(31.59, 0.98, 3.54), (29.63, -0.36, 4.33), (13.78, 0.11, 8.29)], 7.88, -1.0, 12.46),
+    ("astar", 1.0, [(36.66, 0.70, 6.83)], 7.37, 1.0, 13.51),
+])
+def test_reported_cost_is_the_cost_of_the_plan_returned_when_a_state_is_reached_again_more_cheaply(
+    search, weight, vehicles, ego_speed, ego_acceleration, limit
+):
+    """
+    The search expands a merged state, then finds a cheaper way to it from a slightly different station
+    and speed. The plan must be rebuilt along the path that was really expanded, not along the newer one:
+    otherwise it jumps and its cost is not the one reported. Coarse resolutions make such states common.
+    """
+    obstacles = [obstacle_at(x, y, 30, speed=v) for x, y, v in vehicles]
+    obstacles = PredictedObstacles(*(np.concatenate([getattr(o, name) for o in obstacles]) for name in ("positions", "headings", "sizes", "active")))
+    cfg = PlannerConfig(search=search, search_weight=weight, horizon=3.0, station_resolution=2.0, speed_resolution=1.0)
+    plan = SpeedPlanner(cfg).plan(straight_path(), 0.0, ego_speed, CAR, obstacles, DT, speed_limit=limit, start_acceleration=ego_acceleration)
+    assert plan.feasible
+    assert plan.cost == pytest.approx(lateral_plan_cost_from_its_steps(plan, cfg, limit, ego_acceleration), abs=1e-6)
+    assert all(step_is_an_action_from_where_the_last_one_ended(plan, cfg, k, max(limit, ego_speed)) for k in range(round(cfg.horizon / cfg.step)))
+
+
+@pytest.mark.parametrize("search", ALL_STRATEGIES)
+def test_every_step_of_the_plan_starts_where_the_previous_one_ended(search):
+    cfg = strategy_config(search, horizon=3.0)
+    steps = int(cfg.horizon / DT)
+    for x, y, obstacle_speed, ego_speed in COST_CHECK_PROBLEMS:
+        obstacles = obstacle_at(x, y, steps, speed=obstacle_speed)
+        plan = SpeedPlanner(cfg).plan(straight_path(), 0.0, ego_speed, CAR, obstacles, DT, speed_limit=COST_CHECK_LIMIT)
+        speed_cap = max(COST_CHECK_LIMIT, ego_speed)
+        broken = [k for k in range(round(cfg.horizon / cfg.step)) if not step_is_an_action_from_where_the_last_one_ended(plan, cfg, k, speed_cap)]
+        assert not broken, ((x, y, obstacle_speed, ego_speed), broken)
 
 
 # ----------------------------------------------------------------------------- evaluation rules
@@ -618,6 +968,7 @@ def test_assert_disjoint_stops_a_leak():
         assert_disjoint(["a", "b"], ["b", "c"])
 
 
+@pytest.mark.slow
 def test_heuristic_never_overestimates():
     """A* is optimal only if its estimate is a lower bound: its plan must cost the same as uniform-cost search."""
     rng = np.random.default_rng(1)
@@ -633,3 +984,29 @@ def test_heuristic_never_overestimates():
         if plans["astar"].feasible:
             assert plans["astar"].cost == pytest.approx(plans["uniform"].cost, rel=1e-9)
             assert plans["astar"].expanded <= plans["uniform"].expanded
+
+
+# ----------------------------------------------------------------------------- compare_search_strategies.py
+def test_search_comparison_refuses_the_final_test_scenes(tmp_path):
+    sealed = tmp_path / "test_scenes.pkl"
+    sealed.write_bytes(b"not read")  # it exists: the refusal is by name, before anything is loaded
+    done = run_script("compare_search_strategies.py", "--scenes", sealed)
+    assert done.returncode == 2, done.stdout[-2000:] + done.stderr[-2000:]
+    assert "test_scenes.pkl" in done.stderr
+
+
+@pytest.mark.slow  # runs every strategy, IDA* and branch and bound included, on real problems
+@pytest.mark.skipif(not SCENES.exists(), reason="needs data/processed/planning_scenes.pkl (Waymo data, not in the repository)")
+def test_search_comparison_reports_every_strategy(tmp_path):
+    out = tmp_path / "strategies.csv"
+    done = run_script("compare_search_strategies.py", "--max-problems", 3, "--horizon", 2.0, "--search-weights", 1.5, 2.0,
+                      "--out", out)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    table = pd.read_csv(out)
+    assert list(table["estratégia"]) == ["astar", "custo uniforme (branch and bound)", "greedy", "bfs", "dfs",
+                                         "weighted_astar w=1.5", "weighted_astar w=2", "idastar", "dfbnb"]
+    for column in ("custo / ótimo (média)", "planos ótimos (%)", "estados expandidos (mediana)", "tempo (ms, mediana)",
+                   "estados guardados (mediana)", "limite atingido (%)"):
+        assert column in table.columns, column
+    astar_row = table.set_index("estratégia").loc["astar"]
+    assert astar_row["planos ótimos (%)"] == 100.0

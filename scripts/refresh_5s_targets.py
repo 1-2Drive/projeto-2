@@ -3,7 +3,6 @@
 import argparse
 import json
 import sys
-from fnmatch import fnmatch
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
+from src.data.tfrecord_reader import FinalTestShardError, iter_scenarios, select_shards
 
 FILES = ("train.csv", "val.csv", "test.csv", "predict_to_plan_samples.csv")
 KEYS = ["scenario_id", "track_id", "current_time_step"]
@@ -62,9 +61,8 @@ def main():
     if any((args.out_dir / name).exists() for name in (*FILES, "manifesto_5s.json")):
         parser.error("the output directory already contains refreshed files")
     try:
-        shards = [path for path in discover_tfrecords(args.data_dir)
-                  if any(fnmatch(path.name, pattern) for pattern in args.files)]
-    except FileNotFoundError as exc:
+        shards = select_shards(args.files, data_dir=args.data_dir)
+    except (FileNotFoundError, FinalTestShardError) as exc:
         parser.error(str(exc))
     if not shards:
         parser.error("no TFRecords match --files")

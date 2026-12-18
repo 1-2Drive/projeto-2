@@ -3,3 +3,5 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 
+# Pickles may be text (protocol 0, as adj_mx.pkl): line-ending conversion corrupts them.
+*.pkl binary

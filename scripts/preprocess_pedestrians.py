@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from src.data.tfrecord_reader import discover_tfrecords, iter_scenarios
+from src.data.tfrecord_reader import iter_scenarios, select_shards
 from src.preprocessing.pedestrian_extractor import PedestrianExtractor
 
 
@@ -27,7 +27,10 @@ def main():
     ap.add_argument("--agent", choices=["pedestrian", "cyclist"], default="pedestrian")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    shards = [s for s in discover_tfrecords() if "training" in s.name or "validation" in s.name]
+    try:
+        shards = select_shards(["training*"])
+    except FileNotFoundError as exc:
+        sys.exit(str(exc))
     out = args.out or str(ROOT / f"data/processed/{args.agent}_samples.csv")
     extractor = PedestrianExtractor(object_type=3 if args.agent == "cyclist" else 2)
     rows, n, t0 = [], 0, time.time()
