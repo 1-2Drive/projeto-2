@@ -13,9 +13,7 @@ veículos, peões e ciclistas, o mapa e o estado dos semáforos, distribuídas e
 janelas de \un{9,1}{s}: \un{1}{s} de histórico, o instante atual e \un{8}{s} a
 prever. O estado dos semáforos é pouco fiável: 71,7\,\% dos estados nas
 interseções com semáforos estão em falta ou são
-desconhecidos~\cite{yan2026improving}; este trabalho usa os dados originais.
-O Argoverse~\cite{chang2019argoverse} (\un{2}{s} observados, \un{3}{s} a
-prever) publica, ao lado dos modelos neuronais, referências não neuronais. O
+desconhecidos~\cite{yan2026improving}; este trabalho usa os dados originais. O
 erro médio de deslocamento (ADE) é a distância média entre a trajetória
 prevista e a real ao longo do horizonte, e o erro final (FDE) é a distância no
 último instante; com $K$ trajetórias propostas, conta a melhor (minADE,
@@ -63,17 +61,13 @@ WOMD & \un{8}{s} & minADE & 11,0 & 1,34 (LSTM, $K{=}6$)
 \end{table}
 
 \paragraph{Aprendizagem automática clássica.}
-Em autoestrada, com mais de 30\,000~km de dados, um \emph{random forest} classificou as manobras melhor do que um perceptrão
-multicamada, com um erro lateral mediano inferior a \un{0,21}{m} a
-\un{5}{s}~\cite{wirthmuller2021teaching}. Mais recentemente, o
+Em autoestrada, um \emph{random forest} classificou as manobras melhor do que um perceptrão
+multicamada~\cite{wirthmuller2021teaching}, e o
 \emph{gradient boosting}~\cite{friedman2001greedy} (LightGBM) superou uma rede
-LSTM na intenção de mudança de faixa, com teste em locais não vistos, embora,
-em rampas, o F1 macro desça de 0,90 para 0,78 entre 1 e
-\un{3}{s}~\cite{shi2026multiscenario}. Em contrapartida, a regressão por
+LSTM na intenção de mudança de faixa~\cite{shi2026multiscenario}; a regressão por
 vizinhos mais próximos sobre as trajetórias passadas fica ao nível da
 velocidade constante~\cite{chang2019argoverse}: o que conta são as variáveis.
-Estes trabalhos classificam manobras em autoestrada; não se encontrou nenhum
-que aplique \emph{random forests}~\cite{breiman2001random} ou \emph{gradient
+Não se encontrou nenhum trabalho que aplique \emph{random forests}~\cite{breiman2001random} ou \emph{gradient
 boosting} à regressão de trajetórias no WOMD, em meio urbano.
 A \cref{tab:familias} resume as três famílias.
 
@@ -146,14 +140,11 @@ trabalho (\cref{sec:abordagem}), com as mesmas ações, custos, heurística e
 restrições, em \preencher{197} problemas das cenas de desenvolvimento
 (previsão de velocidade constante, horizonte de \un{5}{s}, limite de
 50\,000 estados expandidos). Só o A* e o custo uniforme dão sempre o plano mais
-barato, e o A* expande um terço dos estados do custo uniforme. A pesquisa em profundidade, a
-mais rápida, dá planos 73\,\% mais caros em média, a gulosa 5,7 vezes e a
-pesquisa em largura 42 vezes; o IDA* atinge o limite em 67\,\% dos
-problemas. Ordenadas por TOPSIS, com pesos do AHP fixados antes dos resultados
-(qualidade do plano 0,48, fiabilidade 0,27, tempo 0,16 e memória 0,09), fica
-em primeiro o A* com peso $w=2$, com planos 2\,\% mais caros em metade do
-tempo, e em terceiro o A*, que o planeador usa; com pesos iguais, a pesquisa em
-profundidade passa para primeiro.
+barato, e o A* expande um terço dos estados do custo uniforme. No TOPSIS, com
+pesos do AHP fixados antes dos resultados (qualidade do plano 0,48,
+fiabilidade 0,27, tempo 0,16 e memória 0,09), o A* com peso $w=2$ fica em
+primeiro e o A*, que o planeador usa, em terceiro; com pesos iguais, a pesquisa
+em profundidade passa para primeiro.
 
 \begin{table}[!htb]
 \centering
@@ -184,17 +175,11 @@ Um controlador reativo segue uma política fixa, sem modelo do mundo; um
 planeador deliberativo otimiza um objetivo sobre um modelo; muitos sistemas
 combinam os dois~\cite[secção~26.9]{russell2021artificial}. Neste trabalho, o
 A* é a componente deliberativa e o replaneamento a cada \un{0,5}{s} dá a
-reatividade. A pesquisa continua competitiva: numa pré-publicação de 2026, os melhores de dezasseis
-planeadores clássicos, entre eles o A* e a pesquisa S--T, ficaram a menos de 3
-pontos do PDM-Closed (\cref{sec:integracao}) no nuPlan~\cite{look2026old}.
+reatividade.
 
 % ---------------------------------------------------------------
 \subsection{Da previsão ao planeamento}
 \label{sec:integracao}
-
-Ao veículo só interessa o plano, e o erro de previsão só pesa quando muda uma
-decisão: meio metro no veículo da frente pode bastar para uma colisão, mas num
-veículo que não se cruza com o nosso não tem consequências.
 
 \paragraph{Integração e interação.}
 A integração pode ser sequencial (a previsão entra no planeador), não dirigida
@@ -227,12 +212,9 @@ aberto~\cite{dauner2023parting}.
 Em ciclo aberto, compara-se o plano com o registo, o que não antecipa o
 desempenho em ciclo fechado~\cite{dauner2023parting}. Em ciclo fechado, o plano é
 executado num simulador, com os outros a repetir o registo ou controlados
-pelo IDM; o nuPlan mede colisões, permanência na zona transitável,
-progresso, tempo até à colisão e conforto~\cite{karnchanachari2024towards}. A
-repetição do registo faz surgir colisões com veículos que, na realidade,
-teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}. Por
-isso, aqui o plano é avaliado face ao futuro registado (colisões, folgas,
-travagens) e depois em ciclo fechado.
+pelo IDM, e a repetição do registo faz surgir colisões com veículos que, na
+realidade, teriam reagido~\cite{karnchanachari2024towards,hagedorn2025integration}.
+Por isso, aqui o plano é avaliado face ao futuro registado e depois em ciclo fechado.
 
 % ---------------------------------------------------------------
 \subsection{Tráfego e escolha de rotas}
@@ -255,11 +237,6 @@ pré-processamento: a rede é pequena e os pesos mudam a cada previsão.
 \subsection{Síntese}
 \label{sec:sintese}
 
-A velocidade constante é a referência obrigatória
-(\cref{tab:baselines}); os modelos clássicos são competitivos a classificar
-manobras em autoestrada, mas não se encontraram trabalhos que os usem para
-prever trajetórias no WOMD; a pesquisa em grafos continua competitiva no
-planeamento; e o ganho em exatidão só conta se se refletir no plano. Tanto
-quanto foi possível apurar, não existe uma avaliação de um planeador por
+Tanto quanto foi possível apurar, não existe uma avaliação de um planeador por
 pesquisa alimentado por modelos clássicos, comparado com a velocidade
 constante e com a ausência de previsão, nas cenas do WOMD e em ciclo fechado.

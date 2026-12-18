@@ -88,19 +88,16 @@ Futuro real & 0,0\,\% (0) & 0,3\,\% & 0,81 & 0,55 & 76,2 \\
 
 \paragraph{A* contra um planeador TOPSIS.}
 Um segundo planeador gera perfis de velocidade, põe de parte os que violam as restrições rígidas do A* e escolhe
-um por TOPSIS, com pesos do AHP (segurança 0,57, progresso 0,21, conforto e suavidade 0,11 cada). Nos mesmos
-episódios e com o \emph{random forest}, planeia cerca de cinco vezes mais depressa (${\approx}\,$\un{150}{ms} por
-ciclo, contra ${\approx}\,$\un{800}{ms} do A* sem previsão ou com velocidade constante), mas anda \un{9,5}{m} a
-menos por episódio, tem mais 3,8 passos de travagem forte e é embatido por trás em 16,2\,\% dos episódios, contra
-1,0\,\%; nas colisões por culpa do planeador (4,1 contra 2,4\,\%), o intervalo inclui o zero. Com velocidade
-constante, o TOPSIS colide menos (2,7 contra 5,8\,\%, intervalo que exclui o zero), mas também anda menos, e um
-planeador que anda menos colide menos.
+um por TOPSIS (pesos do AHP: segurança 0,57, progresso 0,21, conforto e suavidade 0,11 cada). Planeia cerca de
+cinco vezes mais depressa (${\approx}\,$\un{150}{ms} por ciclo, contra ${\approx}\,$\un{800}{ms} do A* sem
+previsão ou com velocidade constante), mas, com o \emph{random forest}, anda \un{9,5}{m} a menos por episódio e é
+embatido por trás em 16,2\,\% dos episódios, contra 1,0\,\%; nas colisões por culpa do planeador (4,1 contra
+2,4\,\%), o intervalo inclui o zero. Com velocidade constante colide menos (2,7 contra 5,8\,\%), mas também anda menos.
 
 \paragraph{Sensibilidade aos pesos.}
-Nos pesos do custo do A*, dar dez vezes mais peso ao conforto reduz as travagens fortes de 1,90 para 0,94 passos
-por episódio, mas o veículo anda menos e é embatido por trás em 16,8\,\% dos episódios; sem termos de conforto, as
-travagens fortes sobem para 9,3. As colisões por culpa do planeador variam entre 1,4 e 2,7\,\% nos cinco perfis,
-sem intervalos de confiança que permitam distingui-los.
+No A*, dez vezes mais peso ao conforto reduz as travagens fortes de 1,90 para 0,94 passos por episódio, mas o
+veículo anda menos e é embatido por trás em 16,8\,\% dos episódios. As colisões por culpa do planeador variam entre
+1,4 e 2,7\,\% nos cinco perfis, sem intervalos que permitam distingui-los.
 
 \subsection{Modo Trip}
 
@@ -132,6 +129,6 @@ Jerk RMS (m/s$^3$) & 7,0 & 7,8 & 8,4 \\
 \end{tabular*}
 \end{table}
 
-Nenhuma fonte colidiu. O reativo passou 4 semáforos vermelhos; com ML houve um vermelho e um contacto com um peão (um por fonte). O ML fez menos travagens bruscas do que a velocidade constante (121 contra 148), mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações.
+Nenhuma fonte colidiu, e o reativo passou 4 vermelhos. O ML fez menos travagens bruscas do que a velocidade constante (121 contra 148), mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações.
 
 Cada modelo responde em menos de \un{0,1}{ms} por agente; uma decisão completa, em execuções sequenciais, leva ${\approx}\,$\un{135}{ms} com ML e \un{117}{ms} sem ele (previsão \un{12,7}{ms}, planeamento \un{15}{ms}).

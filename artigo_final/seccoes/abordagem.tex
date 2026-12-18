@@ -78,14 +78,10 @@ agrupada por cena, e o planeador é avaliado em 122 cenas de teste (treino nas o
 passadeira nos \un{3}{s} seguintes (27,8\% de positivos).
 
 \paragraph{Natureza dos dados.}
-Cada cena regista o mapa (faixas, limites da estrada, passadeiras, linhas de paragem), o estado dos
-semáforos e a posição, a velocidade, a orientação e o tamanho de cada veículo, peão e ciclista
-(\cref{fig:dados}, esquerda). É tráfego urbano lento e denso, sobretudo junto a cruzamentos: na maior
-parte das amostras há um veículo à frente, numa em cada três um semáforo, e o próprio veículo autónomo
-está muitas vezes parado. A matriz de correlação
-(\cref{fig:dados}, direita) mostra o que a abordagem aproveita: o avanço a \un{3}{s} acompanha quase
-só a velocidade atual, o que explica a força da velocidade constante, e o desvio lateral acompanha a
-taxa de viragem. A aceleração quase não se reflete no avanço: falta prever os desvios ao movimento
+É tráfego urbano lento e denso, sobretudo junto a cruzamentos (\cref{fig:dados}, esquerda): na maior
+parte das amostras há um veículo à frente e numa em cada três um semáforo. Na matriz de correlação
+(\cref{fig:dados}, direita), o avanço a \un{3}{s} acompanha quase só a velocidade atual, o que explica a
+força da velocidade constante, e o desvio lateral a taxa de viragem: falta prever os desvios ao movimento
 atual, a correção que o modelo aprende.
 
 \begin{figure}[!htb]
@@ -100,12 +96,10 @@ atual, a correção que o modelo aprende.
 \end{figure}
 
 \paragraph{Análise exploratória.}
-A \cref{fig:exploratoria} mostra o conjunto das amostras. À volta do veículo autónomo, os outros
-veículos concentram-se na estrada em que ele circula, à frente e atrás, e numa faixa transversal, a rua
-que a cruza: a forma típica de um cruzamento. Três segundos depois, cada um no seu referencial,
-os veículos formam um leque: a maioria avança em linha reta, até cerca de \un{50}{m}; quem trava fica a
-poucos metros; as viragens espalham-se para cada lado até cerca de \un{15}{m}. A velocidade constante
-prevê sempre o eixo central; o modelo tem de reproduzir o resto do leque.
+Na \cref{fig:exploratoria}, os outros veículos concentram-se na via do veículo autónomo e na rua que a
+cruza. Três segundos depois, formam um leque: a maioria segue em frente, quem trava fica a poucos metros e
+as viragens afastam-se até cerca de \un{15}{m} para cada lado. A velocidade constante prevê sempre o eixo
+central; o modelo tem de reproduzir o resto do leque.
 
 \begin{figure}[!htb]
 \centering
@@ -231,13 +225,8 @@ Sem plano válido, trava-se a fundo e o caso é contado.
 O sistema é um servidor \emph{FastAPI}, que treina os modelos no arranque, e uma aplicação \emph{Angular} com uma cidade sintética. Os veículos seguem o modelo IDM e só cedem a peões quando o modelo prevê a travessia.
 
 \paragraph{Eventos aleatórios.}
-A cidade é uma grelha de $5\times5$ cruzamentos com semáforos, a \un{70}{m} uns dos outros, com 32 veículos e 32 peões
-(dois por quarteirão). Cada execução é definida por uma semente, que inicia dois geradores pseudoaleatórios
-(\emph{Mulberry32}), um para o tráfego e outro para os peões. Sorteiam-se, com distribuição uniforme: a faixa,
-a posição (pelo menos \un{16}{m} entre veículos) e a velocidade inicial de cada veículo (3 a \un{9}{m/s}); a
-direção que cada veículo toma em cada cruzamento; a posição e a velocidade de cada peão (1,1 a \un{1,6}{m/s});
-e, quando um peão chega a uma esquina, se atravessa (probabilidade 0,6), para que lado e quanto tempo espera
-antes (0 a \un{6}{s}). Depois da espera atravessa, sem olhar ao tráfego nem aos semáforos. Os semáforos não são
-aleatórios: cada cruzamento repete um ciclo fixo (verde \un{5}{s}, amarelo \un{3}{s} e todos vermelhos
-\un{1,5}{s} por entrada), desfasado dos vizinhos. A mesma semente gera o mesmo mundo para as três fontes de
-previsão, o que permite compará-las semente a semente.
+A cidade é uma grelha de $5\times5$ cruzamentos, a \un{70}{m} uns dos outros, com semáforos de ciclo fixo,
+32 veículos e 32 peões. Uma semente sorteia a posição, a velocidade e as escolhas de direção de cada veículo e,
+para cada peão, se atravessa ao chegar a uma esquina (probabilidade 0,6) e quanto espera antes; depois atravessa
+sem olhar ao tráfego nem aos semáforos. A mesma semente gera o mesmo mundo para as três fontes de previsão, que
+se comparam semente a semente.
