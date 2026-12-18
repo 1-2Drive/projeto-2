@@ -40,7 +40,7 @@ que evita as posições previstas. A decisão é refeita a cada \un{0,5}{s}. Nen
     \node[zona, fill=corEscura!6, fit=(var) (mv) (mp) (traj)] (zml) {};
     \node[zona, fill=corAviso!10, fit=(astar) (ver) (trav) (astar |- mv.north)] (zpl) {};
   \end{scope}
-  \node[titulo, anchor=south west] at (zml.north west) {Previsão};
+  \node[titulo, anchor=south west] at (zml.north west) {Previsão (aprendizagem automática)};
   \node[titulo, anchor=south west] at (zpl.north west) {Decisão (A*)};
   % ligações
   \draw[seta] (mundo) -- (obs);
