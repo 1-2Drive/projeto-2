@@ -981,6 +981,8 @@ export class World {
         }
         V.dwell = 0;
         V.stopDone = undefined;
+        V.yellowStop = undefined;
+        V.yellowPlan = undefined;
         V.s -= lane.length;
         V.lane = V.queue.shift();
       }

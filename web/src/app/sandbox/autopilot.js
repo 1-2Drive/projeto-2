@@ -387,18 +387,19 @@ export class Autopilot {
   /**
    * A yellow the ego can still stop for comfortably is a stop line from now on. Left to choose, the
    * planner set off on a yellow from a crawl and gave up half way, too late to stop before the line.
-   * Latched: as the room shrinks the answer must not flip back to "go".
+   * Latched: as the room shrinks the answer must not flip back to "go". The latch is kept on the ego
+   * so that the world drops it when the ego leaves the lane.
    */
   #stopsForYellow(ego, signal) {
     if (signal.laneId !== ego.lane) return false;
     const state = lightState(this.world.city, signal.approachKey, this.world.t);
     if (state !== 'yellow') {
-      if (state !== 'red') this.yellowLane = undefined;
+      if (state !== 'red') ego.yellowPlan = undefined;
       return false;
     }
     const room = (signal.x - ego.x) * Math.cos(signal.heading) + (signal.y - ego.y) * Math.sin(signal.heading) - ego.length / 2 - STOP_CLEARANCE;
-    if ((ego.v * ego.v) / (2 * YELLOW_DECEL) <= room) this.yellowLane = signal.laneId;
-    return this.yellowLane === signal.laneId;
+    if ((ego.v * ego.v) / (2 * YELLOW_DECEL) <= room) ego.yellowPlan = signal.laneId;
+    return ego.yellowPlan === signal.laneId;
   }
 
   /** Summary of the run so far. */

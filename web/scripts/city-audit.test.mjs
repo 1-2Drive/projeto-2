@@ -415,3 +415,40 @@ test('at a STOP only the head of a queue is released, even if the car behind was
   assert.equal(ego.stopDone, lane.id);
   assert.notEqual(behind.stopDone, lane.id);
 });
+
+test('a yellow stop remembered on a lane is forgotten once the ego leaves it', () => {
+  const world = new World({ agents: 0, extended: true });
+  const pilot = new Autopilot(world, { decide: async () => null });
+  const signal = pilot.signals.find((s) => lightState(world.city, s.approachKey, 0) !== 'stop' && lightState(world.city, s.approachKey, 0) !== 'free');
+  const lane = world.city.lanes[signal.laneId];
+  while (lightState(world.city, lane.approachKey, world.t) !== 'yellow') world.t += 0.1;
+  const { ego } = world;
+  world.vehicles = [ego];
+  world.peds = [];
+  const place = (frontToLine, v) => {
+    Object.assign(ego, { lane: lane.id, s: lane.length - ego.length / 2 - frontToLine, v, queue: [lane.next[0]] });
+    Object.assign(ego, pointAt(lane, ego.s));
+    pilot.record();
+  };
+  const told = () => pilot.observation().signals.find((s) => s.x === signal.x && s.y === signal.y).must_stop[0];
+
+  // Both memories are set while there is room to stop.
+  place(10, 0.8);
+  assert.equal(told(), true);
+  world.egoControl = () => 0;
+  world.step(1 / 60);
+  assert.equal(ego.yellowStop, lane.id);
+
+  // The ego drives off the lane while still remembering it.
+  Object.assign(ego, { s: lane.length - 0.01, v: 7 });
+  world.egoControl = () => 0;
+  world.guards = false;
+  world.step(1 / 60);
+  assert.notEqual(ego.lane, lane.id);
+  assert.equal(ego.yellowStop, undefined);
+
+  // Back on the same lane, on top of the line at speed: too late to stop.
+  while (lightState(world.city, lane.approachKey, world.t) !== 'yellow') world.t += 0.1;
+  place(2, 7);
+  assert.equal(told(), false);
+});
