@@ -9,9 +9,11 @@ clássicos de aprendizagem automática, sem redes neuronais. Modelos leves
 prevêm a trajetória de veículos e a intenção de atravessar dos peões; um planeador A* trata essas
 previsões como obstáculos móveis e ajusta a velocidade com antecedência. Em validação cruzada por cena
 (487 cenas), o erro de posição aos \un{3}{s} desce de \un{4,86}{m} (velocidade constante) para
-\un{2,32}{m}. Nas 269 cenas críticas, o planeador com previsão reduz as colisões de 4,1\,\% para 1,1--1,5\,\%.
+\un{2,32}{m}. Em ciclo fechado (291 episódios), o A* com previsão aprendida colide por culpa própria em 2,4\,\% dos
+episódios, contra 5,8\,\% com velocidade constante e 4,8\,\% sem previsão.
 Numa cidade simulada com semáforos, tráfego e peões que atravessam aleatoriamente (16 sementes $\times$ \un{300}{s}),
-o veículo com previsão aprendida não teve colisões. Limites: a previsão aprendida não se distingue estatisticamente da velocidade
+o veículo com previsão aprendida não teve colisões. Limites: os resultados em ciclo fechado são de desenvolvimento, sem
+intervalos por fonte; na cidade, a previsão aprendida não se distingue estatisticamente da velocidade
 constante, o reativo trava menos mas passa vermelhos e a simulação é sintética. Um modo Trip usa tráfego real (METR-LA) e o A* para propor rotas.
 
 \keywords{\palavraschave}

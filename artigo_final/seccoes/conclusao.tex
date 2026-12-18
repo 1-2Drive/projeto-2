@@ -2,11 +2,13 @@
 \label{sec:conclusoes}
 
 Este artigo avaliou, de ponta a ponta, uma arquitetura \aspas{prever para planear} só com modelos clássicos.
-A previsão aprendida reduz para metade o erro da velocidade constante aos \un{3}{s} e, com o A*, baixa as colisões do
-\emph{baseline} sem previsão de 4,1\,\% para 1,1--1,5\,\%. Na cidade simulada, o veículo percorreu \un{15,6}{km} sem colisões, com um contacto com um peão e uma passagem em vermelho.
+A previsão aprendida reduz para metade o erro da velocidade constante aos \un{3}{s} e, com o A* em ciclo fechado,
+as colisões por culpa do planeador são 2,4\,\%, contra 5,8\,\% com velocidade constante e 4,8\,\% sem previsão. Na cidade simulada, o veículo percorreu \un{15,6}{km} sem colisões, com um contacto com um peão e uma passagem em vermelho.
 
 No modo Trip, com tráfego real (METR-LA), o erro aos \un{15}{min} é 14\,\% menor que o da persistência, e os desvios poupam poucos minutos.
 
-O trabalho tem limitações: a previsão aprendida não se distingue da velocidade constante nas colisões nem nas
-travagens bruscas, o reativo trava menos, e a cidade é sintética, com 16 execuções. Fica como trabalho futuro
+O trabalho tem limitações: os resultados em ciclo fechado são de desenvolvimento, sem intervalos por fonte, e o
+\emph{gradient boosting}, apesar do menor erro de previsão, não conduz melhor do que o \emph{random forest}; na cidade,
+a previsão aprendida não se distingue da velocidade constante nas travagens bruscas, o reativo trava menos, e a cidade
+é sintética, com 16 execuções. Fica como trabalho futuro
 a avaliação em mais cenas reais.

@@ -131,6 +131,54 @@ habitualmente controlados pelo IDM, que calcula a aceleração a partir da
 distância e da velocidade relativa ao veículo da
 frente~\cite{treiber2000congested,karnchanachari2024towards}.
 
+\paragraph{Estratégias de pesquisa.}
+As pesquisas não informadas expandem primeiro os estados menos profundos (em
+largura), os de menor custo acumulado (custo uniforme, ou algoritmo de Dijkstra)
+ou os mais profundos (em profundidade); as informadas ordenam-nos com uma
+heurística: a gulosa só pela estimativa do custo restante, o A* pela soma com o
+custo acumulado e o A* com peso $w>1$ pela soma com a estimativa multiplicada
+por $w$, o que dá um plano de custo entre $C^*$ e $w\,C^*$, sendo $C^*$ o
+ótimo. O IDA* guarda apenas o caminho atual, à custa de repetir
+expansões~\cite[secções~3.4 e~3.5]{russell2021artificial}; o \emph{branch and
+bound} em profundidade também, e devolve o melhor plano que encontrou se
+atingir o limite. A \cref{tab:estrategias} compara-as no planeador deste
+trabalho (\cref{sec:abordagem}), com as mesmas ações, custos, heurística e
+restrições, em \preencher{197} problemas das cenas de desenvolvimento
+(previsão de velocidade constante, horizonte de \un{5}{s}, limite de
+50\,000 estados expandidos). Só o A* e o custo uniforme dão sempre o plano mais
+barato, e o A* expande um terço dos estados do custo uniforme. A pesquisa em profundidade, a
+mais rápida, dá planos 73\,\% mais caros em média, a gulosa 5,7 vezes e a
+pesquisa em largura 42 vezes; o IDA* atinge o limite em 67\,\% dos
+problemas. Ordenadas por TOPSIS, com pesos do AHP fixados antes dos resultados
+(qualidade do plano 0,48, fiabilidade 0,27, tempo 0,16 e memória 0,09), fica
+em primeiro o A* com peso $w=2$, com planos 2\,\% mais caros em metade do
+tempo, e em terceiro o A*, que o planeador usa; com pesos iguais, a pesquisa em
+profundidade passa para primeiro.
+
+\begin{table}[!htb]
+\centering
+\caption{Estratégias de pesquisa no planeador deste trabalho: custo do plano face ao do A* (média,
+  só nos problemas em que a estratégia encontra plano), problemas com plano sem atingir o limite,
+  estados expandidos e tempo por plano (medianas) e proximidade ao ideal no TOPSIS (posição).}
+\label{tab:estrategias}
+\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Estratégia & Custo/A* & Com plano & Expandidos & ms & TOPSIS \\
+\midrule
+A* & 1,00 & 100,0\,\% & 809 & 404 & 0,985 (3.º) \\
+Custo uniforme (Dijkstra) & 1,00 & 100,0\,\% & 2\,351 & 921 & 0,958 (5.º) \\
+Gulosa & 5,74 & 100,0\,\% & 91 & 154 & 0,893 (7.º) \\
+Em largura & 41,98 & 100,0\,\% & 13\,777 & 5\,183 & 0,194 (9.º) \\
+Em profundidade & 1,73 & 100,0\,\% & 14 & 84 & 0,983 (4.º) \\
+A* com peso, $w=1{,}5$ & 1,01 & 100,0\,\% & 312 & 234 & 0,994 (2.º) \\
+A* com peso, $w=2$ & 1,02 & 100,0\,\% & 182 & 204 & 0,996 (1.º) \\
+IDA* & 1,00 & 33,0\,\% & 50\,000 & 15\,196 & 0,752 (8.º) \\
+\emph{Branch and bound} em prof. & 1,01 & 68,5\,\% & 14\,288 & 4\,923 & 0,898 (6.º) \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
 \paragraph{Deliberativo, reativo e híbrido.}
 Um controlador reativo segue uma política fixa, sem modelo do mundo; um
 planeador deliberativo otimiza um objetivo sobre um modelo; muitos sistemas

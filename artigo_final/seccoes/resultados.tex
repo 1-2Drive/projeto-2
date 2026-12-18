@@ -55,6 +55,53 @@ ML, A* 2D (Frenet) & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0 & 221 \\
 Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a previsão aprendida e a velocidade constante a diferença
 \emph{não} é significativa. O A* 2D é o único sem travagens bruscas, com oito vezes mais tempo.
 
+\subsection{Planeador A* em ciclo fechado}
+
+O planeador atual (\cref{sec:abordagem}) foi também avaliado em ciclo fechado (\cref{tab:ciclo}): conduz 291 episódios
+de \un{8}{s}, em 116 cenas de 90 locais, replaneando a cada segundo com horizonte de \un{5}{s}, e os modelos são
+treinados em validação cruzada por local (cinco partes). São números de desenvolvimento, sem intervalos por fonte.
+Com qualquer dos dois modelos, as colisões por culpa do planeador são 2,4\,\%, contra 5,8\,\% com velocidade constante e
+4,8\,\% sem previsão; com o futuro real, nenhuma. A velocidade constante não reduz as colisões face a nenhuma previsão,
+mas quase elimina os embates por trás (de 23,0 para 1,4\,\%): sem previsão, o veículo trava mais e anda menos.
+O \emph{gradient boosting}, com menor erro de previsão (\cref{tab:previsao}), não conduz melhor do que o
+\emph{random forest}: nas mesmas medidas, todas as diferenças têm intervalo de confiança a 95\,\% (reamostragem dos
+90 locais) que inclui o zero.
+
+\begin{table}[!htb]
+\centering
+\caption{Planeador A* em ciclo fechado (desenvolvimento): 291 episódios de \un{8}{s} por fonte, em 116 cenas de
+  90 locais. Colisões por culpa do planeador (número de episódios), embates por trás de um seguidor, passos de
+  travagem forte e \emph{jerk} médio (m/s$^3$) por episódio e distância percorrida (m).}
+\label{tab:ciclo}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcrrrr@{}}
+\toprule
+Previsão & Colisões & Por trás & Trav. fortes & \emph{Jerk} & Distância \\
+\midrule
+Nenhuma & 4,8\,\% (14) & 23,0\,\% & 5,18 & 0,92 & 54,7 \\
+Velocidade constante & 5,8\,\% (17) & 1,4\,\% & 2,51 & 0,80 & 73,4 \\
+\emph{Random forest} & 2,4\,\% (7) & 1,0\,\% & 1,90 & 0,80 & 74,6 \\
+\emph{Gradient boosting} & 2,4\,\% (7) & 1,4\,\% & 1,88 & 0,79 & 74,0 \\
+Futuro real & 0,0\,\% (0) & 0,3\,\% & 0,81 & 0,55 & 76,2 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\paragraph{A* contra um planeador TOPSIS.}
+Um segundo planeador gera perfis de velocidade, põe de parte os que violam as restrições rígidas do A* e escolhe
+um por TOPSIS, com pesos do AHP (segurança 0,57, progresso 0,21, conforto e suavidade 0,11 cada). Nos mesmos
+episódios e com o \emph{random forest}, planeia cerca de cinco vezes mais depressa (${\approx}\,$\un{150}{ms} por
+ciclo, contra ${\approx}\,$\un{800}{ms} do A* sem previsão ou com velocidade constante), mas anda \un{9,5}{m} a
+menos por episódio, tem mais 3,8 passos de travagem forte e é embatido por trás em 16,2\,\% dos episódios, contra
+1,0\,\%; nas colisões por culpa do planeador (4,1 contra 2,4\,\%), o intervalo inclui o zero. Com velocidade
+constante, o TOPSIS colide menos (2,7 contra 5,8\,\%, intervalo que exclui o zero), mas também anda menos, e um
+planeador que anda menos colide menos.
+
+\paragraph{Sensibilidade aos pesos.}
+Nos pesos do custo do A*, dar dez vezes mais peso ao conforto reduz as travagens fortes de 1,90 para 0,94 passos
+por episódio, mas o veículo anda menos e é embatido por trás em 16,8\,\% dos episódios; sem termos de conforto, as
+travagens fortes sobem para 9,3. As colisões por culpa do planeador variam entre 1,4 e 2,7\,\% nos cinco perfis,
+sem intervalos de confiança que permitam distingui-los.
+
 \subsection{Modo Trip}
 
 No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é \un{4,79}{km/h}, contra 5,57 da persistência ($-14$\,\%, $R^2=0{,}84$);
