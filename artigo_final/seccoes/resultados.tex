@@ -2,16 +2,18 @@
 \label{sec:resultados}
 
 \subsection{Previsão}
+\label{sec:res-previsao}
 
 A \cref{tab:previsao} mostra que a representação conta mais do que o modelo: o \emph{random forest} em coordenadas do mapa perde para a aceleração
 constante, mas no referencial do veículo reduz o erro para metade. O \emph{gradient boosting} é o melhor
-(\un{2,36}{m} aos \un{3}{s}, $-51$\,\%); a variante com histogramas do sistema chega a \un{2,32}{m}. Os valores da
-velocidade constante coincidem com os publicados (\cref{tab:baselines}).
+(\un{2,36}{m} aos \un{3}{s}, $-51$\,\%), e o HistGB afinado que conduz (\cref{sec:modelos}) chega a \un{2,32}{m}. Os
+valores da velocidade constante coincidem com os publicados (\cref{tab:baselines}). Para peões ainda fora da
+passadeira, o classificador de intenção tem AUC de 0,988 e F1 de 0,73, e o erro aos \un{3}{s} desce de \un{0,80}{m} para \un{0,64}{m}.
 
-\begin{table}[!htb]
+\begin{table}[H]
 \centering
-\caption{FDE (m) na validação cruzada. \aspas{(mapa)}: posição prevista em coordenadas do mapa;
-  os restantes modelos aprendidos preveem a correção à velocidade constante.}
+\caption{FDE (m) na validação cruzada por cena. \aspas{(mapa)}: prevê a posição no mapa; os outros modelos
+  aprendidos preveem a correção à velocidade constante.}
 \label{tab:previsao}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccc@{}}
 \toprule
@@ -28,97 +30,103 @@ Aceleração constante & 0,43 & 3,32 & 9,47 \\
 \end{tabular*}
 \end{table}
 
-A aceleração estimada (0,50) e a taxa de viragem (0,19) dominam as variáveis. Para peões ainda fora da passadeira, o classificador
-de intenção tem AUC de 0,988 e F1 de 0,73 (regra fixa: 0,66), e o erro aos \un{3}{s} desce de \un{0,80}{m} para \un{0,64}{m}.
+\subsection{Prever melhor dá uma condução mais segura?}
+\label{sec:res-ciclo}
 
-\subsection{Planeador A* nas cenas críticas}
+A \cref{tab:ciclo} mostra o mesmo A* com as quatro fontes de previsão, em 291 episódios de \un{8}{s} (116 das 149
+cenas, em 90 locais). Com o modelo aprendido (\emph{random forest}), as colisões por culpa do planeador descem de 5,8\,\% (velocidade
+constante) para 2,4\,\%: 3,4 pontos, com intervalo de confiança de 0,8 a 6,4. Com o futuro real não há colisões: o
+que resta vem dos erros de previsão. Sem previsão, o veículo colide um pouco menos do que com a velocidade constante,
+mas só porque anda menos (\un{55}{m} por episódio contra \un{73}{m}) e sofre embates de seguidor em 23\,\% dos episódios: as
+colisões só se comparam entre fontes que avançam o mesmo. O \emph{gradient boosting}, com menor erro de previsão
+(\cref{tab:previsao}), não conduz melhor do que o \emph{random forest}: colidem em 7 episódios cada, e todas as
+diferenças entre os dois têm intervalo de confiança que inclui o zero.
 
-Nas 269 cenas críticas de teste, cada plano é comparado com o futuro real (\cref{tab:planeamento}).
-
-\begin{table}[!htb]
+\begin{table}[H]
 \centering
-\caption{Planeador A* nas 269 cenas críticas: colisões (IC 95\,\% de Wilson), passos com folga
-  inferior a \un{3,5}{m}, travagens bruscas por execução e tempo de planeamento.}
-\label{tab:planeamento}
-\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccc@{}}
-\toprule
-Método & Colisões & Folga $<$3,5\,m & Trav./exec. & ms \\
-\midrule
-Sem previsão & 4,1\,\% [2,3; 7,2] & 27,5\,\% & 0,11 & 27,2 \\
-Velocidade constante & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0,03 & 27,6 \\
-ML, A* 1D & 1,5\,\% [0,6; 3,8] & 24,2\,\% & 0,04 & 27,8 \\
-ML, A* 2D (Frenet) & 1,1\,\% [0,4; 3,2] & 24,5\,\% & 0 & 221 \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-Todos os métodos com previsão reduzem as colisões do \emph{baseline}; entre a previsão aprendida e a velocidade constante a diferença
-\emph{não} é significativa. O A* 2D é o único sem travagens bruscas, com oito vezes mais tempo.
-
-\subsection{Planeador A* em ciclo fechado}
-
-O planeador atual (\cref{sec:abordagem}) foi também avaliado em ciclo fechado (\cref{tab:ciclo}): conduz 291 episódios
-de \un{8}{s}, em 116 cenas de 90 locais, replaneando a cada segundo com horizonte de \un{5}{s}, e os modelos são
-treinados em validação cruzada por local (cinco partes). São números de desenvolvimento, sem intervalos por fonte.
-Com qualquer dos dois modelos, as colisões por culpa do planeador são 2,4\,\%, contra 5,8\,\% com velocidade constante e
-4,8\,\% sem previsão; com o futuro real, nenhuma. A velocidade constante não reduz as colisões face a nenhuma previsão,
-mas quase elimina os embates por trás (de 23,0 para 1,4\,\%): sem previsão, o veículo trava mais e anda menos.
-O \emph{gradient boosting}, com menor erro de previsão (\cref{tab:previsao}), não conduz melhor do que o
-\emph{random forest}: nas mesmas medidas, todas as diferenças têm intervalo de confiança a 95\,\% (reamostragem dos
-90 locais) que inclui o zero.
-
-\begin{table}[!htb]
-\centering
-\caption{Planeador A* em ciclo fechado (desenvolvimento): 291 episódios de \un{8}{s} por fonte, em 116 cenas de
-  90 locais. Colisões por culpa do planeador (número de episódios), embates por trás de um seguidor, passos de
-  travagem forte e \emph{jerk} médio (m/s$^3$) por episódio e distância percorrida (m).}
+\caption{O mesmo A* com cada fonte de previsão, em 291 episódios de \un{8}{s} (desenvolvimento); médias por
+  episódio, com IC a 95\,\% por local.}
 \label{tab:ciclo}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcrrrr@{}}
 \toprule
-Previsão & Colisões & Por trás & Trav. fortes & \emph{Jerk} & Distância \\
+Previsão & Colisões & Seguidor & Trav.\ forte & \emph{Jerk} & Distância \\
+ & (\%) & (\%) & (s) & (m/s$^3$) & (m) \\
 \midrule
-Nenhuma & 4,8\,\% (14) & 23,0\,\% & 5,18 & 0,92 & 54,7 \\
-Velocidade constante & 5,8\,\% (17) & 1,4\,\% & 2,51 & 0,80 & 73,4 \\
-\emph{Random forest} & 2,4\,\% (7) & 1,0\,\% & 1,90 & 0,80 & 74,6 \\
-\emph{Gradient boosting} & 2,4\,\% (7) & 1,4\,\% & 1,88 & 0,79 & 74,0 \\
-Futuro real & 0,0\,\% (0) & 0,3\,\% & 0,81 & 0,55 & 76,2 \\
+Sem previsão & 4,8 [2,6; 7,5] & 23,0 & 0,52 & 0,92 & 54,7 \\
+Velocidade constante & 5,8 [3,0; 9,1] & 1,4 & 0,25 & 0,80 & 73,4 \\
+\emph{Random forest} & 2,4 [0,7; 4,6] & 1,0 & 0,19 & 0,80 & 74,6 \\
+\emph{Gradient boosting} & 2,4 [1,0; 4,3] & 1,4 & 0,19 & 0,79 & 74,0 \\
+Futuro real & 0,0 & 0,3 & 0,08 & 0,55 & 76,2 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-\paragraph{A* contra um planeador TOPSIS.}
-Um segundo planeador gera perfis de velocidade, põe de parte os que violam as restrições rígidas do A* e escolhe
-um por TOPSIS (pesos do AHP: segurança 0,57, progresso 0,21, conforto e suavidade 0,11 cada). Planeia cerca de
-cinco vezes mais depressa (${\approx}\,$\un{150}{ms} por ciclo, contra ${\approx}\,$\un{800}{ms} do A* sem
-previsão ou com velocidade constante), mas, com o \emph{random forest}, anda \un{9,5}{m} a menos por episódio e é
-embatido por trás em 16,2\,\% dos episódios, contra 1,0\,\%; nas colisões por culpa do planeador (4,1 contra
-2,4\,\%), o intervalo inclui o zero. Com velocidade constante colide menos (2,7 contra 5,8\,\%), mas também anda menos.
+\subsection{Porquê o A*}
+\label{sec:res-astar}
+
+A \cref{tab:estrategias} resolve 197 problemas das cenas gravadas (previsão de velocidade constante, horizonte de
+\un{5}{s}, limite de 50\,000 estados expandidos) com nove estratégias. Só o A* e o custo uniforme dão sempre o plano
+mais barato, e o A* expande um terço dos estados e demora menos de metade do tempo. No juiz TOPSIS (qualidade do
+plano 0,48, fiabilidade 0,27, tempo 0,16 e memória 0,09), o A* com peso fica em primeiro, com planos 1 a 2\,\% mais
+caros em cerca de metade do tempo, e o A* em terceiro, a 0,011; com pesos iguais, a pesquisa em profundidade passa para
+primeiro. Mantém-se o A*, o único dos três primeiros que garante o plano mais barato.
+
+\begin{table}[H]
+\centering
+\caption{Nove estratégias nos mesmos 197 problemas: custo face ao A* (média, onde há plano), problemas
+  resolvidos sem atingir o limite, estados expandidos e tempo (medianas) e nota do juiz TOPSIS.}
+\label{tab:estrategias}
+\small
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Estratégia & Custo/A* & Com plano & Expandidos & ms & TOPSIS \\
+\midrule
+A* & 1,00 & 100,0\,\% & 809 & 404 & 0,985 (3.º) \\
+Custo uniforme (Dijkstra) & 1,00 & 100,0\,\% & 2\,351 & 921 & 0,958 (5.º) \\
+Gulosa & 5,74 & 100,0\,\% & 91 & 154 & 0,893 (7.º) \\
+Em largura & 41,98 & 100,0\,\% & 13\,777 & 5\,183 & 0,194 (9.º) \\
+Em profundidade & 1,73 & 100,0\,\% & 14 & 84 & 0,983 (4.º) \\
+A* com peso, $w=1{,}5$ & 1,01 & 100,0\,\% & 312 & 234 & 0,994 (2.º) \\
+A* com peso, $w=2$ & 1,02 & 100,0\,\% & 182 & 204 & 0,996 (1.º) \\
+IDA* & 1,00 & 33,0\,\% & 50\,000 & 15\,196 & 0,752 (8.º) \\
+\emph{Branch and bound} em prof. & 1,01 & 68,5\,\% & 14\,288 & 4\,923 & 0,898 (6.º) \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\paragraph{A* contra o planeador TOPSIS.}
+O planeador TOPSIS dispensa a pesquisa: gera perfis de velocidade (aceleração $a_1$ durante $k$ passos e depois
+$a_2$), põe de parte os que violam as restrições do A* e escolhe um por TOPSIS. Nos mesmos 291 episódios, com o \emph{random forest}, o planeador TOPSIS é mais rápido (\un{143}{ms} por ciclo,
+contra \un{628}{ms} do A*, medianas), mas anda \un{9,5}{m} a menos por episódio, passa o triplo do tempo em travagem
+forte e sofre embates de seguidor em 16,2\,\% dos episódios, contra 1,0\,\%; nas colisões por culpa do planeador (4,1
+contra 2,4\,\%), o intervalo da diferença inclui o zero. Com o futuro real, o A* não colide e o TOPSIS colide em 3
+episódios (intervalo da diferença de 0 a 2,7 pontos).
 
 \paragraph{Sensibilidade aos pesos.}
-No A*, dez vezes mais peso ao conforto reduz as travagens fortes de 1,90 para 0,94 passos por episódio, mas o
-veículo anda menos e é embatido por trás em 16,8\,\% dos episódios. As colisões por culpa do planeador variam entre
+No A*, dez vezes mais peso ao conforto reduz o tempo em travagem forte de 0,19 para \un{0,09}{s} por episódio, mas o
+veículo anda menos e sofre embates de seguidor em 16,8\,\% dos episódios. As colisões por culpa do planeador variam entre
 1,4 e 2,7\,\% nos cinco perfis, sem intervalos que permitam distingui-los.
 
 \subsection{Modo Trip}
+\label{sec:res-trip}
 
 No teste do METR-LA (1\,233\,682 amostras), o erro aos \un{15}{min} é \un{4,79}{km/h}, contra 5,57 da persistência ($-14$\,\%, $R^2=0{,}84$);
-em dados PeMS de 2026 é 5,5 contra 3,3, e o modelo retreinado iguala a persistência e serve o modo ao vivo.
+em dados PeMS de 2026, o erro é 5,5 contra 3,3 da persistência; retreinado nesses dados, o modelo iguala a
+persistência e é o que serve o modo ao vivo.
 Em seis viagens, os desvios pouparam \un{1,3--3,5}{min} (chegada no ETA).
 
 
 \subsection{Sistema de ponta a ponta}
 
-O sistema completo corre na cidade sintética da \cref{sec:abordagem}, com peões que atravessam
-\emph{independentemente} do tráfego. Compararam-se três fontes
-em 16 sementes (1 a 16) de \un{300}{s} (\cref{tab:sandbox}): só posições (reativo), velocidade constante e modelos aprendidos.
+A \cref{tab:sandbox} compara as três fontes na cidade simulada; sem previsão, o planeador só vê as posições atuais.
 
-\begin{table}[!htb]
+\begin{table}[H]
 \centering
-\caption{Ciclo fechado: 16 execuções de \un{300}{s} por fonte.}
+\caption{Cidade simulada: 16 execuções de \un{300}{s} por fonte.}
 \label{tab:sandbox}
 \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lccc@{}}
 \toprule
- & Reativo & Vel. const. & ML \\
+ & Sem previsão & Vel. const. & ML \\
 \midrule
 Colisões (total) & 0 & 0 & 0 \\
 Contactos com peões (total) & 1 & 1 & 1 \\
@@ -129,6 +137,4 @@ Jerk RMS (m/s$^3$) & 7,0 & 7,8 & 8,4 \\
 \end{tabular*}
 \end{table}
 
-Nenhuma fonte colidiu, e o reativo passou 4 semáforos vermelhos. O ML fez menos travagens bruscas do que a velocidade constante (121 contra 148), mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); o reativo trava \emph{menos} e tem menor jerk ($p<0{,}01$), à custa de infrações.
-
-Cada modelo responde em menos de \un{0,1}{ms} por agente; uma decisão completa, em execuções sequenciais, leva ${\approx}\,$\un{135}{ms} com ML e \un{117}{ms} sem ele (previsão \un{12,7}{ms}, planeamento \un{15}{ms}).
+O ML fez menos travagens bruscas do que a velocidade constante, mas a diferença emparelhada por semente não é significativa (Wilcoxon $p=0{,}17$); sem previsão trava-se \emph{menos} e com menor jerk ($p<0{,}01$), à custa de 4 semáforos vermelhos.
