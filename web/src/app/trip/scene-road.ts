@@ -26,13 +26,13 @@ export const LANES: Lane[] = [
 export const EGO_LANE = 1;
 
 /** Right edge of our carriageway and of the shoulder, the median, the far edge and shoulder. */
-const EDGE_R = 7.2;
-const ROAD_R = 10.2;
-const MED_L = -7.2;
-const MED_R = -11.2;
-const MED_C = -9.2;
-const EDGE_L = -25.6;
-const ROAD_L = -28.6;
+export const EDGE_R = 7.2;
+export const ROAD_R = 10.2;
+export const MED_L = -7.2;
+export const MED_R = -11.2;
+export const MED_C = -9.2;
+export const EDGE_L = -25.6;
+export const ROAD_L = -28.6;
 /** The corridor (m right of the path) that belongs to the road: no trees, side roads or buildings in it. */
 export const CORRIDOR: [number, number] = [ROAD_L - 2.6, ROAD_R + 1.2];
 
@@ -464,10 +464,21 @@ export class GeoBuf {
 type SegMask = (i: number) => boolean;
 
 /**
- * Cross-section profile [lat, y][] extruded along samples i0..i1. List the profile clockwise (lat to the right,
- * y up), e.g. a barrier from its bottom-left up and over to its bottom-right, so faces point outwards.
+ * Cross-section profile [lat, y][] extruded along samples i0..i1, moved `shift(i)` m to the right and `lift(i)` m
+ * up at each sample when given. List the profile clockwise (lat to the right, y up), e.g. a barrier from its
+ * bottom-left up and over to its bottom-right, so faces point outwards.
  */
-export function extrude(buf: GeoBuf, P: Path, i0: number, i1: number, profile: [number, number][], keep: SegMask, tile = 4): void {
+export function extrude(
+  buf: GeoBuf,
+  P: Path,
+  i0: number,
+  i1: number,
+  profile: [number, number][],
+  keep: SegMask,
+  tile = 4,
+  shift?: (i: number) => number,
+  lift?: (i: number) => number,
+): void {
   for (let k = 0; k < profile.length - 1; k++) {
     const [l0, y0] = profile[k];
     const [l1, y1] = profile[k + 1];
@@ -478,8 +489,10 @@ export function extrude(buf: GeoBuf, P: Path, i0: number, i1: number, profile: [
       const nx = -P.tz[i];
       const nz = P.tx[i];
       const u = (i * STEP_M) / tile;
-      buf.vert(P.x[i] + nx * l0, y0, P.z[i] + nz * l0, u, v0);
-      buf.vert(P.x[i] + nx * l1, y1, P.z[i] + nz * l1, u, v1);
+      const sh = shift ? shift(i) : 0;
+      const lf = lift ? lift(i) : 0;
+      buf.vert(P.x[i] + nx * (l0 + sh), y0 + lf, P.z[i] + nz * (l0 + sh), u, v0);
+      buf.vert(P.x[i] + nx * (l1 + sh), y1 + lf, P.z[i] + nz * (l1 + sh), u, v1);
     }
     for (let i = i0; i < i1; i++) {
       if (!keep(i)) continue;
@@ -489,15 +502,25 @@ export function extrude(buf: GeoBuf, P: Path, i0: number, i1: number, profile: [
   }
 }
 
-/** Flat strip from `lo` to `hi` m right of the path at height y; UVs in metres / tile (u across, v along). */
-export function strip(buf: GeoBuf, P: Path, i0: number, i1: number, lo: number, hi: number, y: number, keep: SegMask, tile = 8): void {
+/** A value that is fixed or depends on the sample. */
+export type PerSample = number | ((i: number) => number);
+const valueAt = (v: PerSample, i: number) => (typeof v === 'number' ? v : v(i));
+
+/**
+ * Flat strip from `lo` to `hi` m right of the path at height y (each fixed or per sample); UVs in metres / tile
+ * (u across, v along). It faces up when lo < hi, down when lo > hi.
+ */
+export function strip(buf: GeoBuf, P: Path, i0: number, i1: number, lo: PerSample, hi: PerSample, y: PerSample, keep: SegMask, tile = 8): void {
   const base = buf.count;
   for (let i = i0; i <= i1; i++) {
     const nx = -P.tz[i];
     const nz = P.tx[i];
     const v = (i * STEP_M) / tile;
-    buf.vert(P.x[i] + nx * lo, y, P.z[i] + nz * lo, lo / tile, v);
-    buf.vert(P.x[i] + nx * hi, y, P.z[i] + nz * hi, hi / tile, v);
+    const l = valueAt(lo, i);
+    const h = valueAt(hi, i);
+    const yy = valueAt(y, i);
+    buf.vert(P.x[i] + nx * l, yy, P.z[i] + nz * l, l / tile, v);
+    buf.vert(P.x[i] + nx * h, yy, P.z[i] + nz * h, h / tile, v);
   }
   for (let i = i0; i < i1; i++) {
     if (!keep(i)) continue;
@@ -543,12 +566,15 @@ const wbeam = (c: number): [number, number][] => [
   [c, 0.5],
 ];
 
-/** The road surface, markings, barriers, rails, kerbs and verges, as merged meshes per 400 m segment. */
-export function buildRoad(P: Path, mats: RoadMats): { group: THREE.Group; posts: THREE.Matrix4[]; lamps: { m: THREE.Matrix4; double: boolean }[] } {
+/**
+ * The road surface, lane markings, kerbs and verges, as merged meshes per 400 m segment. The edge lines, the
+ * freeway's barriers, guard rail and median lamps, and its other carriageway are built apart (`Rails`), since they
+ * change where a road joins or leaves.
+ */
+export function buildRoad(P: Path, mats: RoadMats): { group: THREE.Group; lamps: { m: THREE.Matrix4; double: boolean }[] } {
   const group = new THREE.Group();
   const fw = (i: number) => P.fwy[i] === 1 && P.fwy[Math.min(i + 1, P.n - 1)] === 1;
   const st = (i: number) => !fw(i);
-  const all = () => true;
   const dash = (i: number) => i % 6 < 2;
   for (let i0 = 0; i0 < P.n - 1; i0 += SEG) {
     const i1 = Math.min(i0 + SEG, P.n - 1);
@@ -562,21 +588,16 @@ export function buildRoad(P: Path, mats: RoadMats): { group: THREE.Group; posts:
       kerb: new GeoBuf(),
       verge: new GeoBuf(),
     };
-    strip(bufs.asphalt, P, i0, i1, ROAD_L, ROAD_R, Y.road, all);
-    // Our carriageway: solid edge lines, dashed lane lines.
-    strip(bufs.white, P, i0, i1, EDGE_R - 0.2, EDGE_R, Y.mark, all);
+    // Freeway: our carriageway to the middle of the median (the other one is in `Rails`: it swings away at a left
+    // fork). City street: the whole width.
+    strip(bufs.asphalt, P, i0, i1, MED_C, ROAD_R, Y.road, fw);
+    strip(bufs.asphalt, P, i0, i1, ROAD_L, ROAD_R, Y.road, st);
+    // Our carriageway's dashed lane lines (its edge lines are in `Rails`).
     for (const l of [-LANE_W, 0, LANE_W]) strip(bufs.white, P, i0, i1, l - 0.08, l + 0.08, Y.mark, dash);
-    strip(bufs.yellow, P, i0, i1, MED_L, MED_L + 0.15, Y.mark, fw);
-    // Opposite carriageway.
-    strip(bufs.white, P, i0, i1, EDGE_L, EDGE_L + 0.2, Y.mark, all);
-    for (const l of [-14.8, -18.4, -22]) strip(bufs.white, P, i0, i1, l - 0.08, l + 0.08, Y.mark, dash);
-    strip(bufs.yellow, P, i0, i1, MED_R - 0.15, MED_R, Y.mark, fw);
-    // Freeway: concrete median barrier, guard rail on the right, concrete barrier on the far side, planted verges.
-    extrude(bufs.concrete, P, i0, i1, jersey(MED_C).map(([l, y]) => [l, y + Y.road]), fw, 2);
-    extrude(bufs.concrete, P, i0, i1, jersey(ROAD_L - 0.3).map(([l, y]) => [l, y + Y.road]), fw, 2);
-    extrude(bufs.steel, P, i0, i1, wbeam(ROAD_R + 0.4).map(([l, y]) => [l, y + Y.road]), fw, 2);
+    // City street: the opposite lanes.
+    for (const l of [-14.8, -18.4, -22]) strip(bufs.white, P, i0, i1, l - 0.08, l + 0.08, Y.mark, (i) => st(i) && dash(i));
+    // Freeway: our planted verge.
     strip(bufs.verge, P, i0, i1, ROAD_R, ROAD_R + 6, Y.verge, fw, 6);
-    strip(bufs.verge, P, i0, i1, ROAD_L - 10, ROAD_L, Y.verge, fw, 6);
     // City street: double yellow centre line, kerbs and sidewalks.
     strip(bufs.yellow, P, i0, i1, MED_C - 0.28, MED_C - 0.14, Y.mark, st);
     strip(bufs.yellow, P, i0, i1, MED_C + 0.14, MED_C + 0.28, Y.mark, st);
@@ -610,26 +631,15 @@ export function buildRoad(P: Path, mats: RoadMats): { group: THREE.Group; posts:
     }
   }
 
-  // Guard-rail posts every 4 m, lamps on the median (double-armed) or on the sidewalks.
-  const posts: THREE.Matrix4[] = [];
+  // Lamps on the sidewalks (the freeway's, on the median barrier, are in `Rails`).
   const lamps: { m: THREE.Matrix4; double: boolean }[] = [];
   const p = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const one = new THREE.Vector3(1, 1, 1);
   const up = new THREE.Vector3(0, 1, 0);
-  for (let i = 0; i < P.n; i += 2) {
-    if (!P.fwy[i]) continue;
-    const h = pointAt(P, i * STEP_M, ROAD_R + 0.5, p);
-    p.y = Y.road;
-    posts.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(up, h), one));
-  }
   for (let i = 0; i < P.n; i += 25) {
     const h = pointAt(P, i * STEP_M, 0, p);
-    if (P.fwy[i]) {
-      pointAt(P, i * STEP_M, MED_C, p);
-      p.y = Y.road + 0.81;
-      lamps.push({ m: new THREE.Matrix4().compose(p, q.setFromAxisAngle(up, h), one), double: true });
-    } else {
+    if (!P.fwy[i]) {
       for (const [lat, yaw] of [
         [ROAD_R + 0.8, h + Math.PI],
         [ROAD_L - 0.8, h],
@@ -640,5 +650,522 @@ export function buildRoad(P: Path, mats: RoadMats): { group: THREE.Group; posts:
       }
     }
   }
-  return { group, posts, lamps };
+  return { group, lamps };
 }
+
+/**
+ * A stretch of the path (sample indices, inclusive) where a connected road joins or leaves on one side
+ * (+1 right, -1 left). The barrier on that side is left open there: the guard rail on the right; on the left the
+ * far-side barrier, and the median barrier too when `median` (a branch leaving from our own carriageway).
+ */
+export interface RailGap {
+  from: number;
+  to: number;
+  side: 1 | -1;
+  median?: boolean;
+  /** A left branch that never meets the other carriageway (it swung away, or the branch crosses it on a bridge):
+   * the far-side barrier stays. */
+  keepFar?: boolean;
+}
+
+/** Largest angle (deg) between a road and the path where they meet for the road to join or leave it (a road
+ * meeting it more steeply crosses it, on a bridge or below, and the barriers stay). */
+export const JUNCTION_MAX_DEG = 40;
+/** How far along the joining road (m) the opening follows it while it is still beside the path. */
+const JUNCTION_REACH_M = 250;
+/** Farther than this from the path (m), the joining road has left it. */
+const JUNCTION_NEAR_M = 60;
+/** Extra opening (samples) before and after the stretch where the road is beside the path. */
+const JUNCTION_PAD = 8;
+
+/**
+ * The opening a road needs where it meets the path, or null when it only crosses it, never comes near, or stays
+ * alongside it (OSM's own lines of the freeway run along the edge of the drawn road and are no junction): the road
+ * must really move away, farther than JUNCTION_NEAR_M within JUNCTION_REACH_M (unless `known`, for a branch the
+ * planner itself drew, which may peel away more slowly).
+ * `pts` (x, z) start where the road meets the path's corridor and go away from it.
+ */
+export function junctionGap(cor: Corridor, P: Path, pts: [number, number][], known = false): RailGap | null {
+  // Resample every ~5 m, so sparse OSM rings are followed closely.
+  const dense: [number, number][] = [];
+  let walked = 0;
+  for (let k = 0; k < pts.length - 1 && walked <= JUNCTION_REACH_M; k++) {
+    const [ax, az] = pts[k];
+    const [bx, bz] = pts[k + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    const n = Math.max(1, Math.ceil(len / 5));
+    for (let j = 0; j < n && walked <= JUNCTION_REACH_M; j++) {
+      dense.push([ax + ((bx - ax) * j) / n, az + ((bz - az) * j) / n]);
+      walked += len / n;
+    }
+  }
+  if (pts.length && walked <= JUNCTION_REACH_M) dense.push(pts[pts.length - 1]);
+  let lo = Infinity;
+  let hi = -Infinity;
+  let first = -1;
+  let lat = 0;
+  let count = 0;
+  let leaves = false;
+  for (const [x, z] of dense) {
+    const q = cor.query(x, z);
+    if (!q || q.d > JUNCTION_NEAR_M) {
+      leaves = true;
+      break;
+    }
+    if (first < 0) first = q.i;
+    lo = Math.min(lo, q.i);
+    hi = Math.max(hi, q.i);
+    lat = q.lat;
+    count++;
+  }
+  if ((!leaves && !known) || count < 3 || first < 0) return null;
+  // The road's heading over its first ~40 m against the path's where they meet.
+  const a = dense[0];
+  const b = dense[Math.min(8, count - 1)];
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const len = Math.hypot(dx, dz);
+  if (len < 1) return null;
+  const cos = Math.abs(dx * P.tx[first] + dz * P.tz[first]) / len;
+  if (cos < Math.cos((JUNCTION_MAX_DEG * Math.PI) / 180)) return null;
+  return { from: Math.max(0, lo - JUNCTION_PAD), to: Math.min(P.n - 1, hi + JUNCTION_PAD), side: lat > 0 ? 1 : -1 };
+}
+
+/** Length (m) of the opening along a ramp the server detected (`/route/buildings` ramps): its gore and merge. */
+export const RAMP_GAP_M = 150;
+
+/** The opening at a ramp of the server's list, at `s` m along the path: an off-ramp opens after the point where it
+ * leaves, an on-ramp before the point where it joins. */
+export function rampGap(P: Path, s: number, kind: 'on' | 'off', side: 1 | -1): RailGap {
+  const from = kind === 'off' ? s - 20 : s - RAMP_GAP_M;
+  const to = kind === 'off' ? s + RAMP_GAP_M : s + 20;
+  return { from: Math.max(0, Math.floor(from / STEP_M)), to: Math.min(P.n - 1, Math.ceil(to / STEP_M)), side };
+}
+
+/** Per sample: 1 where a gap opens the barrier of `which`. */
+function gapMask(n: number, gaps: RailGap[], which: 'right' | 'median' | 'far'): Uint8Array {
+  const m = new Uint8Array(n);
+  for (const g of gaps) {
+    const open = which === 'right' ? g.side === 1 : which === 'far' ? g.side === -1 && !g.keepFar : g.side === -1 && !!g.median;
+    if (!open) continue;
+    for (let i = Math.max(0, g.from); i <= Math.min(n - 1, g.to); i++) m[i] = 1;
+  }
+  return m;
+}
+
+/** Their barrier stands apart from ours where the other carriageway has swung farther than this (m). */
+const SPLIT_M = 0.6;
+
+/**
+ * The parts of the road that change where a connected road joins or leaves, as merged meshes per 400 m segment:
+ * the edge lines, the freeway's concrete median barrier, guard rail on the right (with its posts every 4 m), concrete
+ * barrier on the far side and lamps on the median, and its other carriageway with its lanes and verge.
+ * `update(gaps, swing)` opens the barriers and dashes the edge lines where roads join or leave, and moves the other
+ * carriageway `swing[i]` m (negative: to the left) away from ours, which widens the median (a grass strip, a
+ * barrier on each side); only the segments whose openings or swing changed are rebuilt.
+ */
+export class Rails {
+  readonly group = new THREE.Group();
+  /** Guard-rail posts and median lamps (instanced by the caller); refreshed by `update`. */
+  posts: THREE.Matrix4[] = [];
+  lamps: THREE.Matrix4[] = [];
+  private readonly segs = new Map<number, { key: string; meshes: THREE.Mesh[] }>();
+
+  constructor(
+    private readonly P: Path,
+    private readonly mats: RoadMats,
+  ) {}
+
+  /** Opens the barriers at `gaps` and swings the other carriageway; returns whether anything changed. */
+  update(gaps: RailGap[], swing?: Float32Array): boolean {
+    const P = this.P;
+    const right = gapMask(P.n, gaps, 'right');
+    const median = gapMask(P.n, gaps, 'median');
+    const far = gapMask(P.n, gaps, 'far');
+    const sw = swing && swing.length === P.n ? swing : new Float32Array(P.n);
+    const theirs = (lat: number) => (i: number) => lat + sw[i];
+    let changed = false;
+    for (let i0 = 0; i0 < P.n - 1; i0 += SEG) {
+      const i1 = Math.min(i0 + SEG, P.n - 1);
+      let key = '';
+      for (let i = i0; i <= i1; i++) {
+        if (right[i] || median[i] || far[i] || sw[i] !== 0) key += `${i}:${right[i]}${median[i]}${far[i]}${Math.round(sw[i] * 20)},`;
+      }
+      const old = this.segs.get(i0);
+      if (old && old.key === key) continue;
+      changed = true;
+      if (old) for (const m of old.meshes) {
+        m.geometry.dispose();
+        this.group.remove(m);
+      }
+      const fw = (i: number) => P.fwy[i] === 1 && P.fwy[Math.min(i + 1, P.n - 1)] === 1;
+      const wide = (i: number) => fw(i) && Math.min(sw[i], sw[Math.min(i + 1, P.n - 1)]) < -0.01;
+      const apart = (i: number) => fw(i) && Math.max(sw[i], sw[Math.min(i + 1, P.n - 1)]) < -SPLIT_M;
+      const bufs: Record<'concrete' | 'steel' | 'white' | 'yellow' | 'asphalt' | 'verge', GeoBuf> = {
+        concrete: new GeoBuf(),
+        steel: new GeoBuf(),
+        white: new GeoBuf(),
+        yellow: new GeoBuf(),
+        asphalt: new GeoBuf(),
+        verge: new GeoBuf(),
+      };
+      // Edge lines of both carriageways, dashed where a road leaves or joins (the lanes split there).
+      const dash = (i: number) => i % 6 < 2;
+      strip(bufs.white, P, i0, i1, EDGE_R - 0.2, EDGE_R, Y.mark, (i) => !right[i] || dash(i));
+      strip(bufs.white, P, i0, i1, theirs(EDGE_L), theirs(EDGE_L + 0.2), Y.mark, (i) => !far[i] || dash(i));
+      strip(bufs.yellow, P, i0, i1, MED_L, MED_L + 0.15, Y.mark, (i) => fw(i) && (!median[i] || dash(i)));
+      // The freeway's other carriageway: surface, lanes, yellow edge line and verge; the median between them.
+      strip(bufs.asphalt, P, i0, i1, theirs(ROAD_L), theirs(MED_C), Y.road, fw);
+      for (const l of [-14.8, -18.4, -22]) strip(bufs.white, P, i0, i1, theirs(l - 0.08), theirs(l + 0.08), Y.mark, (i) => fw(i) && dash(i));
+      strip(bufs.yellow, P, i0, i1, theirs(MED_R - 0.15), theirs(MED_R), Y.mark, fw);
+      strip(bufs.verge, P, i0, i1, theirs(ROAD_L - 10), theirs(ROAD_L), Y.verge, fw, 6);
+      strip(bufs.verge, P, i0, i1, theirs(MED_C), MED_C, Y.verge, wide, 6);
+      // Barriers: ours on the median, theirs once the median has widened, the far one, the guard rail.
+      const onRoad = (prof: [number, number][]) => prof.map(([l, y]) => [l, y + Y.road] as [number, number]);
+      extrude(bufs.concrete, P, i0, i1, onRoad(jersey(MED_C)), (i) => fw(i) && !median[i], 2);
+      extrude(bufs.concrete, P, i0, i1, onRoad(jersey(MED_C)), apart, 2, (i) => sw[i]);
+      extrude(bufs.concrete, P, i0, i1, onRoad(jersey(ROAD_L - 0.3)), (i) => fw(i) && !far[i], 2, (i) => sw[i]);
+      extrude(bufs.steel, P, i0, i1, onRoad(wbeam(ROAD_R + 0.4)), (i) => fw(i) && !right[i], 2);
+      const meshes: THREE.Mesh[] = [];
+      for (const [k, buf] of Object.entries(bufs) as [keyof typeof bufs, GeoBuf][]) {
+        const g = buf.geometry();
+        if (!g) continue;
+        const m = new THREE.Mesh(g, this.mats[k]);
+        m.receiveShadow = true;
+        m.castShadow = k === 'concrete' || k === 'steel';
+        meshes.push(m);
+        this.group.add(m);
+      }
+      this.segs.set(i0, { key, meshes });
+    }
+    if (changed || (!this.posts.length && !this.lamps.length)) {
+      const p = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      const one = new THREE.Vector3(1, 1, 1);
+      const up = new THREE.Vector3(0, 1, 0);
+      this.posts = [];
+      for (let i = 0; i < P.n; i += 2) {
+        if (!P.fwy[i] || right[i]) continue;
+        const h = pointAt(P, i * STEP_M, ROAD_R + 0.5, p);
+        p.y = Y.road;
+        this.posts.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(up, h), one));
+      }
+      // Double-armed lamps on the median barrier, where it is single and closed.
+      this.lamps = [];
+      for (let i = 0; i < P.n; i += 25) {
+        if (!P.fwy[i] || median[i] || sw[i] < -SPLIT_M) continue;
+        const h = pointAt(P, i * STEP_M, MED_C, p);
+        p.y = Y.road + 0.81;
+        this.lamps.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(up, h), one));
+      }
+    }
+    return changed;
+  }
+}
+
+/** Half width (m) of a drawn alternative branch with its verges: buildings and trees inside it are hidden. */
+export const BRANCH_CLEAR_M = 13;
+
+/** Vertical wall `lat` m right of the path, from `top(i)` down to `bot(i)`, facing right (out = 1) or left (-1). */
+function wall(buf: GeoBuf, P: Path, i0: number, i1: number, lat: number, top: (i: number) => number, bot: (i: number) => number, keep: SegMask, out: 1 | -1, tile = 4): void {
+  const base = buf.count;
+  for (let i = i0; i <= i1; i++) {
+    const x = P.x[i] - P.tz[i] * lat;
+    const z = P.z[i] + P.tx[i] * lat;
+    const u = (i * STEP_M) / tile;
+    buf.vert(x, top(i), z, u, top(i) / tile);
+    buf.vert(x, bot(i), z, u, bot(i) / tile);
+  }
+  for (let i = i0; i < i1; i++) {
+    if (!keep(i)) continue;
+    const a = base + (i - i0) * 2;
+    if (out > 0) buf.idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+    else buf.idx.push(a, a + 2, a + 1, a + 2, a + 3, a + 1);
+  }
+}
+
+/** Above this lift (m) a branch is on its ramp or bridge: parapets and walls instead of verges and guard rail. */
+const UP_M = 0.3;
+/** Depth (m) of a bridge deck; below DECK_FILL_M of lift the walls go down to the ground (a ramp on fill). */
+export const DECK_M = 1.2;
+const DECK_FILL_M = 3.5;
+/** Height (m) of a pier's cap (the cross beam under the deck). */
+export const PIER_CAP_M = 1.0;
+
+/**
+ * An alternative route where it leaves the trip road, drawn as a freeway like the main road: four lanes (dashed
+ * lane lines, solid edge lines), shoulders, planted verges, a guard rail with posts on the right, a concrete barrier
+ * on the left and lamps every 50 m. The surface lies just below the main road's, so where the two overlap at the fork
+ * the main road shows; verges, barriers, posts and lamps are only placed where `clear(x, z)` says the spot is off the
+ * main road. `lift(i)` raises the branch: a little to draw it over the main road's other carriageway where it crosses
+ * it at grade (a city street), or onto a ramp and bridge (a flyover): there it has concrete parapets on both sides,
+ * lamps on the right one, a deck with side walls (down to the ground while low, as on fill) and piers every 30 m
+ * where `pierOk(x, z)` (never on a carriageway; the caller instances `piers`, scaled to their height, and `caps`).
+ * `edges(i)` narrows the surface (m left and right of the centre line, at most 8.5) where the branch grows out of our
+ * road's edge; the edge lines follow it and lane lines outside it are left out. Samples `start..end` of `B`.
+ */
+export function buildBranch(
+  B: Path,
+  start: number,
+  end: number,
+  mats: RoadMats,
+  clear: (x: number, z: number) => boolean,
+  lift: (i: number) => number = () => 0,
+  pierOk: (x: number, z: number) => boolean = () => true,
+  edges: (i: number) => [number, number] = () => [-8.5, 8.5],
+): { group: THREE.Group; posts: THREE.Matrix4[]; lamps: THREE.Matrix4[]; piers: THREE.Matrix4[]; caps: THREE.Matrix4[] } {
+  const group = new THREE.Group();
+  const y = Y.road - 0.04;
+  const L = (i: number) => lift(Math.min(i, B.n - 1));
+  const up = (i: number) => L(i) > UP_M || L(i + 1) > UP_M;
+  const ground = (i: number) => !up(i);
+  const at = (dy: number) => (i: number) => y + L(i) + dy;
+  const dash = (i: number) => i % 6 < 2;
+  const all = () => true;
+  // Are the barrier (8.9 m) and the verge (11 m) on each side off the main road? (Asked once per sample: `clear`
+  // may be slow.)
+  const offR = new Uint8Array(end - start + 2);
+  const offL = new Uint8Array(end - start + 2);
+  const clearAt = (i: number, lat: number) => clear(B.x[i] - B.tz[i] * lat, B.z[i] + B.tx[i] * lat);
+  for (let i = start; i <= Math.min(end + 1, B.n - 1); i++) {
+    offR[i - start] = clearAt(i, 11) && clearAt(i, 8.9) ? 1 : 0;
+    offL[i - start] = clearAt(i, -11) && clearAt(i, -8.9) ? 1 : 0;
+  }
+  // Roadside things only off the main road, and where the surface has fully opened out on that side.
+  const open = (i: number, k: 0 | 1) => Math.abs(edges(i)[k]) >= 8.49 && Math.abs(edges(Math.min(i + 1, end))[k]) >= 8.49;
+  const right = (i: number) => offR[i - start] === 1 && offR[Math.min(i + 1, end) - start] === 1 && open(i, 1);
+  const left = (i: number) => offL[i - start] === 1 && offL[Math.min(i + 1, end) - start] === 1 && open(i, 0);
+  const bufs = { asphalt: new GeoBuf(), white: new GeoBuf(), concrete: new GeoBuf(), steel: new GeoBuf(), verge: new GeoBuf() };
+  const top = at(-0.02);
+  const bottom = (i: number) => (L(i) < DECK_FILL_M ? Y.ground - 0.1 : y + L(i) - DECK_M);
+  const span = (i: number) => L(i) >= DECK_FILL_M && L(i + 1) >= DECK_FILL_M;
+  for (let i0 = start; i0 < end; i0 += SEG) {
+    const i1 = Math.min(i0 + SEG, end);
+    const eL = (i: number) => edges(i)[0];
+    const eR = (i: number) => edges(i)[1];
+    strip(bufs.asphalt, B, i0, i1, eL, eR, at(0), all);
+    strip(bufs.white, B, i0, i1, (i) => eR(i) - 1.5, (i) => eR(i) - 1.3, at(0.01), all);
+    strip(bufs.white, B, i0, i1, (i) => eL(i) + 1.3, (i) => eL(i) + 1.5, at(0.01), all);
+    const inside = (l: number) => (i: number) => l - 0.08 > Math.max(eL(i), eL(i + 1)) + 1.5 && l + 0.08 < Math.min(eR(i), eR(i + 1)) - 1.5;
+    for (const l of [-LANE_W, 0, LANE_W]) strip(bufs.white, B, i0, i1, l - 0.08, l + 0.08, at(0.01), (i) => dash(i) && inside(l)(i));
+    // On the ground: verges, guard rail, barrier.
+    strip(bufs.verge, B, i0, i1, 8.5, 14, Y.verge, (i) => right(i) && ground(i), 6);
+    strip(bufs.verge, B, i0, i1, -14, -8.5, Y.verge, (i) => left(i) && ground(i), 6);
+    extrude(bufs.steel, B, i0, i1, wbeam(8.9).map(([l, h]) => [l, h + y]), (i) => right(i) && ground(i), 2);
+    extrude(bufs.concrete, B, i0, i1, jersey(-8.9).map(([l, h]) => [l, h + y]), (i) => left(i) && ground(i), 2);
+    // Ramp and bridge: parapets, the deck's side walls and its underside.
+    extrude(bufs.concrete, B, i0, i1, jersey(8.9).map(([l, h]) => [l, h + y]), up, 2, undefined, L);
+    extrude(bufs.concrete, B, i0, i1, jersey(-8.9).map(([l, h]) => [l, h + y]), up, 2, undefined, L);
+    wall(bufs.concrete, B, i0, i1, 9.2, top, bottom, up, 1);
+    wall(bufs.concrete, B, i0, i1, -9.2, top, bottom, up, -1);
+    strip(bufs.concrete, B, i0, i1, 9.2, -9.2, at(-DECK_M), span, 4);
+  }
+  // Where the drawn branch starts or ends up in the air (it crosses a carriageway right there), an abutment closes it,
+  // if it can stand there (never on a carriageway: then the deck just ends).
+  for (const [i, dir] of [
+    [start, -1],
+    [end, 1],
+  ] as [number, 1 | -1][]) {
+    if (L(i) <= UP_M || start >= end) continue;
+    const nx = -B.tz[i];
+    const nz = B.tx[i];
+    if (![-9.2, 0, 9.2].every((l) => pierOk(B.x[i] + nx * l, B.z[i] + nz * l))) continue;
+    const yTop = y + L(i);
+    const yBot = Y.ground - 0.1;
+    const c = bufs.concrete;
+    const a = c.vert(B.x[i] - nx * 9.2, yTop, B.z[i] - nz * 9.2, 0, yTop / 4);
+    c.vert(B.x[i] + nx * 9.2, yTop, B.z[i] + nz * 9.2, 18.4 / 4, yTop / 4);
+    c.vert(B.x[i] - nx * 9.2, yBot, B.z[i] - nz * 9.2, 0, yBot / 4);
+    c.vert(B.x[i] + nx * 9.2, yBot, B.z[i] + nz * 9.2, 18.4 / 4, yBot / 4);
+    if (dir < 0) c.idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    else c.idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+  for (const [k, b] of Object.entries(bufs) as [keyof typeof bufs, GeoBuf][]) {
+    const g = b.geometry();
+    if (!g) continue;
+    const m = new THREE.Mesh(g, mats[k]);
+    m.receiveShadow = true;
+    m.castShadow = k === 'concrete' || k === 'steel';
+    group.add(m);
+  }
+  const posts: THREE.Matrix4[] = [];
+  const lamps: THREE.Matrix4[] = [];
+  const piers: THREE.Matrix4[] = [];
+  const caps: THREE.Matrix4[] = [];
+  const p = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const one = new THREE.Vector3(1, 1, 1);
+  const upV = new THREE.Vector3(0, 1, 0);
+  for (let i = start; i <= end; i += 2) {
+    const lamp = (i - start) % 26 === 0;
+    if (up(i)) {
+      if (lamp) {
+        const h = pointAt(B, i * STEP_M, 8.9, p);
+        p.y = y + L(i) + 0.81;
+        lamps.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(upV, h + Math.PI), one));
+      }
+      const pierTop = y + L(i) - DECK_M - PIER_CAP_M;
+      if ((i - start) % 15 === 0 && L(i) >= DECK_FILL_M && pierTop > 1) {
+        const h = pointAt(B, i * STEP_M, 0, p);
+        if (pierOk(p.x, p.z)) {
+          q.setFromAxisAngle(upV, h);
+          piers.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, Y.ground, p.z), q, new THREE.Vector3(1, pierTop - Y.ground, 1)));
+          caps.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, pierTop, p.z), q, one));
+        }
+      }
+      continue;
+    }
+    if (!right(i)) continue;
+    const h = pointAt(B, i * STEP_M, 9.0, p);
+    p.y = y;
+    posts.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(upV, h), one));
+    if (lamp) {
+      pointAt(B, i * STEP_M, 10.2, p);
+      p.y = Y.verge;
+      lamps.push(new THREE.Matrix4().compose(p, q.setFromAxisAngle(upV, h + Math.PI), one));
+    }
+  }
+  return { group, posts, lamps, piers, caps };
+}
+
+/**
+ * Is a branch centred at (x, z) entirely over the main road's other carriageway (left of our lanes), so that drawn
+ * below the main road it would stay hidden and look detached from our lanes?
+ */
+export function overOtherCarriageway(cor: Corridor, x: number, z: number): boolean {
+  const q = cor.query(x, z);
+  return !!q && q.d < 60 && q.lat <= MED_L - 8.5 && q.lat >= ROAD_L - 8.5;
+}
+
+/** An area kept free of buildings and trees (a drawn branch with its verges), with its bounding box. */
+export interface KeepOut {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  inside(x: number, z: number): boolean;
+}
+
+/** The strip `half` m to each side of samples `start..end` of `B`. */
+export function stripKeepOut(B: Path, start: number, end: number, half: number): KeepOut {
+  const cor = new Corridor(B);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = start; i <= end; i++) {
+    minX = Math.min(minX, B.x[i] - half);
+    maxX = Math.max(maxX, B.x[i] + half);
+    minZ = Math.min(minZ, B.z[i] - half);
+    maxZ = Math.max(maxZ, B.z[i] + half);
+  }
+  return {
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    inside: (x, z) => {
+      if (x < minX || x > maxX || z < minZ || z > maxZ) return false;
+      const qq = cor.query(x, z);
+      return !!qq && qq.i >= start && qq.i <= end && Math.abs(qq.lat) <= half && qq.d <= half + 2;
+    },
+  };
+}
+
+/** Widest gore (m between the two roads' edge lines) drawn; beyond it the verge and barriers take over. */
+export const GORE_MAX_M = 10;
+
+/**
+ * The gore where a branch leaves (or joins) our road on `side` (+1 right, -1 left): the paved triangle between our
+ * edge line and the branch's near edge line, hatched with white chevrons every 8 m and outlined in solid white on
+ * our side, and the place of the crash cushion at its nose (where it reaches `maxW`). Branch samples are
+ * walked from `from` towards `to` (either direction), starting where the branch begins to separate.
+ */
+export function buildGore(
+  P: Path,
+  cor: Corridor,
+  B: Path,
+  from: number,
+  to: number,
+  side: 1 | -1,
+  mats: RoadMats,
+  maxW = GORE_MAX_M,
+): { group: THREE.Group; cushion: THREE.Matrix4 | null } {
+  const group = new THREE.Group();
+  const step = to >= from ? 1 : -1;
+  const pts: { inner: [number, number]; outer: [number, number]; w: number }[] = [];
+  let nose: { x: number; z: number; tx: number; tz: number } | null = null;
+  for (let i = from; step > 0 ? i <= to : i >= to; i += step) {
+    const q = cor.query(B.x[i], B.z[i]);
+    if (!q) continue;
+    const w = side * q.lat - 2 * EDGE_R; // our edge at side*EDGE_R, the branch's near edge EDGE_R back from its centre
+    if (w < 0.2) {
+      if (pts.length) break;
+      continue;
+    }
+    const pi = q.i;
+    const inner: [number, number] = [P.x[pi] - P.tz[pi] * side * EDGE_R, P.z[pi] + P.tx[pi] * side * EDGE_R];
+    const outer: [number, number] = [B.x[i] + B.tz[i] * side * EDGE_R, B.z[i] - B.tx[i] * side * EDGE_R];
+    if (w >= maxW) {
+      nose = { x: (inner[0] + outer[0]) / 2, z: (inner[1] + outer[1]) / 2, tx: B.tx[i] * step, tz: B.tz[i] * step };
+      break;
+    }
+    pts.push({ inner, outer, w });
+  }
+  if (pts.length < 2) return { group, cushion: null };
+  const paving = new GeoBuf();
+  const white = new GeoBuf();
+  // Flat quad a-b-c-d at height y, its triangles wound to face up whatever the order of the corners.
+  const quad = (buf: GeoBuf, a: [number, number], b: [number, number], c: [number, number], d: [number, number], y: number) => {
+    const k = buf.vert(a[0], y, a[1], 0, 0);
+    buf.vert(b[0], y, b[1], 1, 0);
+    buf.vert(c[0], y, c[1], 1, 1);
+    buf.vert(d[0], y, d[1], 0, 1);
+    const up = (p: [number, number], q: [number, number], r: [number, number]) => (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1]) > 0;
+    buf.idx.push(...(up(a, b, c) ? [k, k + 1, k + 2] : [k, k + 2, k + 1]), ...(up(a, c, d) ? [k, k + 2, k + 3] : [k, k + 3, k + 2]));
+  };
+  const yPave = Y.road - 0.02;
+  const yMark = Y.mark + 0.02;
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k];
+    const b = pts[k + 1];
+    quad(paving, a.inner, b.inner, b.outer, a.outer, yPave);
+    // Solid line along our side of the gore.
+    const nx = a.outer[0] - a.inner[0];
+    const nz = a.outer[1] - a.inner[1];
+    const nl = Math.hypot(nx, nz) || 1;
+    const ox = (nx / nl) * 0.2;
+    const oz = (nz / nl) * 0.2;
+    quad(white, a.inner, b.inner, [b.inner[0] + ox, b.inner[1] + oz], [a.inner[0] + ox, a.inner[1] + oz], yMark);
+  }
+  // Chevrons: from the branch's edge back to our edge 6 m further along, every 8 m (4 samples), 0.45 m wide.
+  for (let k = 0; k + 3 < pts.length; k += 4) {
+    const a = pts[k].outer;
+    const b = pts[k + 3].inner;
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const l = Math.hypot(dx, dz) || 1;
+    const px = (-dz / l) * 0.225;
+    const pz = (dx / l) * 0.225;
+    quad(white, [a[0] - px, a[1] - pz], [b[0] - px, b[1] - pz], [b[0] + px, b[1] + pz], [a[0] + px, a[1] + pz], yMark);
+  }
+  for (const [buf, mat] of [
+    [paving, mats.asphalt],
+    [white, mats.white],
+  ] as [GeoBuf, THREE.Material][]) {
+    const g = buf.geometry();
+    if (g) group.add(Object.assign(new THREE.Mesh(g, mat), { receiveShadow: true }));
+  }
+  let cushion: THREE.Matrix4 | null = null;
+  if (nose) {
+    // Facing the traffic that reaches the nose (against `step`'s direction for a split, with it for a merge).
+    const yaw = Math.atan2(-nose.tz, nose.tx);
+    cushion = new THREE.Matrix4().compose(
+      new THREE.Vector3(nose.x, Y.road, nose.z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+      new THREE.Vector3(1, 1, 1),
+    );
+  }
+  return { group, cushion };
+}
+
