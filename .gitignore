@@ -10,6 +10,7 @@ data/raw/*
 # Environment and Python
 .env
 .venv/
+.venv-*/
 env/
 venv/
 __pycache__/
@@ -49,6 +50,14 @@ data/processed/planner_weights_results*.csv
 data/processed/planner_weights_results*.json
 data/processed/metrla_models.joblib
 data/processed/pems2026_models.joblib
+
+# City evaluation raw results: regenerable with the commands in reports/city/README.md (the simulation
+# is deterministic). Versioned: the README, the CSV summaries and the JSON of the final validation.
+reports/city/*.json
+reports/city/*.log
+!reports/city/cycle-18-seed-*.json
+!reports/city/cycle-18-stop-left.json
+!reports/city/cycle-18-red-right.json
 
 # Scene ids grouped by place, reference for tests/test_locations.py (Waymo scenario ids)
 data/processed/location_groups_reference.json

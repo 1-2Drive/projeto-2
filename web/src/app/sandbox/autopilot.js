@@ -28,6 +28,7 @@ export const HORIZON_STEPS = 30;
  * stops the front bumper at the line it is given, so the line is sent this much earlier.
  */
 export const STOP_CLEARANCE = 0.5;
+const YELLOW_DECEL = 2.5; // m/s², as the sandbox's own guard
 /** The planner's hardest braking (m/s2): -min(PlannerConfig.accelerations). */
 export const MAX_DECEL = 4.0;
 /**
@@ -64,6 +65,8 @@ function sampleAt(values, k) {
 }
 
 const STANDSTILL = 0.15; // m/s
+/** A plan that never goes faster than this is not going anywhere: the ego holds (the STOP rule's standstill). */
+const CRAWL = 0.3; // m/s
 /** Largest change of the commanded acceleration (m/s3): smooth, not jerky, driving. */
 export const MAX_JERK = Number(globalThis.process?.env?.MAX_JERK ?? 2.5); // m/s3 while accelerating or easing the brake
 export const MAX_JERK_BRAKE = Number(globalThis.process?.env?.MAX_JERK_BRAKE ?? 6); // m/s3 while braking harder
@@ -213,7 +216,8 @@ export class Autopilot {
     const k = (this.world.t - this.plan.t0) / STEP;
     let target = sampleAt(this.plan.v, k + 1);
     // Planned crawl speeds are noise of the planner's grid: hold still instead of creeping over a line.
-    if (target < STANDSTILL) target = 0;
+    // A crawl the plan keeps over its whole horizon (e.g. a constant 0.27 m/s) crept into a stopped cyclist.
+    if (target < STANDSTILL || (target <= CRAWL && Math.max(...this.plan.v) <= CRAWL)) target = 0;
     if (this.plan.s) {
       const ahead = this.odometer - this.plan.odo0 - sampleAt(this.plan.s, k + 1);
       if (ahead > 0) target = Math.max(0, target - POSITION_GAIN * ahead);
@@ -373,9 +377,29 @@ export class Autopilot {
           must_stop:
             lightState(w.city, s.approachKey, w.t) === 'stop'
               ? Array(HORIZON_STEPS + 1).fill(ego.stopDone !== s.laneId)
+              : this.#stopsForYellow(ego, s)
+              ? Array(HORIZON_STEPS + 1).fill(true)
               : Array.from({ length: HORIZON_STEPS + 1 }, (_, k) => lightState(w.city, s.approachKey, w.t + k * STEP) === 'red'),
         })),
     };
+  }
+
+  /**
+   * A yellow the ego can still stop for comfortably is a stop line from now on. Left to choose, the
+   * planner set off on a yellow from a crawl and gave up half way, too late to stop before the line.
+   * Latched: as the room shrinks the answer must not flip back to "go". The latch is kept on the ego
+   * so that the world drops it when the ego leaves the lane.
+   */
+  #stopsForYellow(ego, signal) {
+    if (signal.laneId !== ego.lane) return false;
+    const state = lightState(this.world.city, signal.approachKey, this.world.t);
+    if (state !== 'yellow') {
+      if (state !== 'red') ego.yellowPlan = undefined;
+      return false;
+    }
+    const room = (signal.x - ego.x) * Math.cos(signal.heading) + (signal.y - ego.y) * Math.sin(signal.heading) - ego.length / 2 - STOP_CLEARANCE;
+    if ((ego.v * ego.v) / (2 * YELLOW_DECEL) <= room) ego.yellowPlan = signal.laneId;
+    return ego.yellowPlan === signal.laneId;
   }
 
   /** Summary of the run so far. */

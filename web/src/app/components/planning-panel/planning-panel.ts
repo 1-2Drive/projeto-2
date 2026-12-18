@@ -22,6 +22,8 @@ import { ViewStateService } from '../../services/view-state.service';
           <dd>
             @if (sandbox.following() && sandbox.decision(); as d) {
               A* plan, ML predictions
+            } @else if (sandbox.waitingForDecision()) {
+              Waiting for plan
             } @else {
               IDM (no recent plan)
             }
@@ -45,8 +47,10 @@ import { ViewStateService } from '../../services/view-state.service';
           @if (sandbox.summary(); as s) {
             <dt>Driven</dt>
             <dd>{{ s.distanceM }} m · {{ s.meanSpeedKmh }} km/h</dd>
-            <dt>Collisions · red lights run</dt>
-            <dd>{{ s.collisions }} · {{ s.egoRedLightViolations }}</dd>
+            <dt>Collisions · pedestrian contacts</dt>
+            <dd>{{ s.collisions }} · {{ s.pedContacts }}</dd>
+            <dt>Red lights · STOP signs run</dt>
+            <dd>{{ s.egoRedLightViolations }} · {{ s.egoStopSignRuns }}</dd>
             <dt>Decisions (failed)</dt>
             <dd>{{ s.decisions }} ({{ s.failures }})</dd>
           }

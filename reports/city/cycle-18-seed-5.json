@@ -1,0 +1,650 @@
+{
+  "mode": "ml",
+  "seed": 5,
+  "simulatedSeconds": 600,
+  "distanceM": 1983,
+  "meanSpeedKmh": 11.9,
+  "decisions": 1200,
+  "failures": 0,
+  "fallbackShare": 0,
+  "collisions": 0,
+  "pedContacts": 0,
+  "contactLog": [],
+  "hardBrakes": 22,
+  "maxDecelMs2": 6,
+  "rmsJerk": 6.7,
+  "egoRedLightViolations": 0,
+  "egoStopSignRuns": 0,
+  "events": 0,
+  "minGapM": 3.45,
+  "meanMlAgents": 8.4,
+  "meanDecisionMs": 320,
+  "meanFeaturesMs": 2.41,
+  "meanPredictMs": 35.41,
+  "meanPointModelsMs": 4.28,
+  "meanConeMs": 9.27,
+  "meanPlanMs": 25.87,
+  "stopReasonsAtDecisions": {
+    "none": 925,
+    "yellow": 6,
+    "red": 262,
+    "box": 7
+  },
+  "realSeconds": 394.499,
+  "scenario": "city",
+  "safety": {
+    "contactsAt60Hz": 0,
+    "redLightsAtBumper": 0,
+    "missedStops": 0,
+    "maxBlockedS": 19.25,
+    "blocked": false,
+    "passed": true,
+    "guardsEnabled": true,
+    "guardInterventions": {
+      "stopLine": 4,
+      "stopLineS": 0.717,
+      "pedestrian": 2,
+      "pedestrianS": 0.25
+    },
+    "unassisted": false
+  },
+  "contactsAt60Hz": [],
+  "instances": [
+    {
+      "id": 1,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "0,0:E",
+      "startSimS": 3.067,
+      "durationSimS": 25.2,
+      "entry": {
+        "t": 24.05,
+        "signal": "stop",
+        "speedMs": 1.386
+      },
+      "continuousStopS": 9.35,
+      "stoppedS": 9.35,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 2,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "0,1:N",
+      "startSimS": 31.283,
+      "durationSimS": 18.567,
+      "entry": {
+        "t": 42.167,
+        "signal": "stop",
+        "speedMs": 1.633
+      },
+      "continuousStopS": 2.867,
+      "stoppedS": 3.733,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 3,
+      "maneuver": "left",
+      "controlledBy": "traffic_light",
+      "approach": "0,2:N",
+      "startSimS": 52.367,
+      "durationSimS": 38.433,
+      "entry": {
+        "t": 86.7,
+        "signal": "green",
+        "speedMs": 1.578
+      },
+      "continuousStopS": 27.667,
+      "stoppedS": 27.667,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 4,
+      "maneuver": "left",
+      "controlledBy": "uncontrolled",
+      "approach": "-1,2:W",
+      "startSimS": 93.667,
+      "durationSimS": 6.05,
+      "entry": {
+        "t": 96.533,
+        "signal": "free",
+        "speedMs": 6.819
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 5,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "-1,1:S",
+      "startSimS": 103.367,
+      "durationSimS": 6.133,
+      "entry": {
+        "t": 106.9,
+        "signal": "green",
+        "speedMs": 6.255
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 6,
+      "maneuver": "left",
+      "controlledBy": "uncontrolled",
+      "approach": "-2,1:W",
+      "startSimS": 112.683,
+      "durationSimS": 5.683,
+      "entry": {
+        "t": 115.283,
+        "signal": "free",
+        "speedMs": 7.661
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 7,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "-2,0:S",
+      "startSimS": 121.233,
+      "durationSimS": 25,
+      "entry": {
+        "t": 142.217,
+        "signal": "stop",
+        "speedMs": 1.735
+      },
+      "continuousStopS": 12.65,
+      "stoppedS": 12.65,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 8,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "-1,0:E",
+      "startSimS": 149.167,
+      "durationSimS": 13.117,
+      "entry": {
+        "t": 158.583,
+        "signal": "stop",
+        "speedMs": 1.458
+      },
+      "continuousStopS": 2.867,
+      "stoppedS": 2.867,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 9,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "0,0:E",
+      "startSimS": 164.7,
+      "durationSimS": 14.25,
+      "entry": {
+        "t": 175.683,
+        "signal": "stop",
+        "speedMs": 1.667
+      },
+      "continuousStopS": 2.533,
+      "stoppedS": 2.533,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 10,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "0,-1:S",
+      "startSimS": 182.283,
+      "durationSimS": 27.95,
+      "entry": {
+        "t": 206.217,
+        "signal": "stop",
+        "speedMs": 1.735
+      },
+      "continuousStopS": 17.433,
+      "stoppedS": 17.433,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 11,
+      "maneuver": "left",
+      "controlledBy": "traffic_light",
+      "approach": "1,-1:E",
+      "startSimS": 213.167,
+      "durationSimS": 17.583,
+      "entry": {
+        "t": 226.717,
+        "signal": "green",
+        "speedMs": 1.819
+      },
+      "continuousStopS": 2.383,
+      "stoppedS": 5.117,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 12,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "1,0:N",
+      "startSimS": 233.65,
+      "durationSimS": 19.117,
+      "entry": {
+        "t": 248.55,
+        "signal": "stop",
+        "speedMs": 1.386
+      },
+      "continuousStopS": 7.483,
+      "stoppedS": 7.85,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 13,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "0,0:W",
+      "startSimS": 256.483,
+      "durationSimS": 22.75,
+      "entry": {
+        "t": 275.15,
+        "signal": "stop",
+        "speedMs": 1.687
+      },
+      "continuousStopS": 2.35,
+      "stoppedS": 6.25,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 14,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "0,-1:S",
+      "startSimS": 282.183,
+      "durationSimS": 13.717,
+      "entry": {
+        "t": 292.55,
+        "signal": "stop",
+        "speedMs": 1.386
+      },
+      "continuousStopS": 2.9,
+      "stoppedS": 2.9,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 15,
+      "maneuver": "straight",
+      "controlledBy": "traffic_light",
+      "approach": "-1,-1:W",
+      "startSimS": 299.217,
+      "durationSimS": 35.067,
+      "entry": {
+        "t": 330.717,
+        "signal": "green",
+        "speedMs": 1.819
+      },
+      "continuousStopS": 25.283,
+      "stoppedS": 25.283,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 16,
+      "maneuver": "right",
+      "controlledBy": "uncontrolled",
+      "approach": "-2,-1:W",
+      "startSimS": 336.567,
+      "durationSimS": 5.8,
+      "entry": {
+        "t": 339.683,
+        "signal": "free",
+        "speedMs": 6.157
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 17,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "-2,0:N",
+      "startSimS": 345.6,
+      "durationSimS": 14.4,
+      "entry": {
+        "t": 356.85,
+        "signal": "stop",
+        "speedMs": 2.004
+      },
+      "continuousStopS": 5.083,
+      "stoppedS": 5.083,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 18,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "-1,0:E",
+      "startSimS": 363.283,
+      "durationSimS": 20,
+      "entry": {
+        "t": 379.583,
+        "signal": "stop",
+        "speedMs": 1.458
+      },
+      "continuousStopS": 8.3,
+      "stoppedS": 8.3,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 19,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "0,0:E",
+      "startSimS": 385.7,
+      "durationSimS": 14.6,
+      "entry": {
+        "t": 396.7,
+        "signal": "stop",
+        "speedMs": 1.701
+      },
+      "continuousStopS": 2.533,
+      "stoppedS": 2.533,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 20,
+      "maneuver": "left",
+      "controlledBy": "stop",
+      "approach": "1,0:E",
+      "startSimS": 402.717,
+      "durationSimS": 14.6,
+      "entry": {
+        "t": 413.417,
+        "signal": "stop",
+        "speedMs": 2.137
+      },
+      "continuousStopS": 2.5,
+      "stoppedS": 2.5,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 21,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "1,1:N",
+      "startSimS": 420.117,
+      "durationSimS": 5.433,
+      "entry": {
+        "t": 422.9,
+        "signal": "green",
+        "speedMs": 6.221
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 22,
+      "maneuver": "right",
+      "controlledBy": "uncontrolled",
+      "approach": "2,1:E",
+      "startSimS": 428.95,
+      "durationSimS": 5.617,
+      "entry": {
+        "t": 431.883,
+        "signal": "free",
+        "speedMs": 6.172
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 23,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "2,0:S",
+      "startSimS": 438.083,
+      "durationSimS": 19.217,
+      "entry": {
+        "t": 453.683,
+        "signal": "stop",
+        "speedMs": 1.667
+      },
+      "continuousStopS": 7.417,
+      "stoppedS": 7.417,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 24,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "2,-1:S",
+      "startSimS": 459.717,
+      "durationSimS": 13.8,
+      "entry": {
+        "t": 470.417,
+        "signal": "stop",
+        "speedMs": 2.137
+      },
+      "continuousStopS": 2.5,
+      "stoppedS": 2.5,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 25,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "1,-1:W",
+      "startSimS": 477.05,
+      "durationSimS": 22.867,
+      "entry": {
+        "t": 496.733,
+        "signal": "green",
+        "speedMs": 1.853
+      },
+      "continuousStopS": 13.717,
+      "stoppedS": 13.717,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 26,
+      "maneuver": "straight",
+      "controlledBy": "stop",
+      "approach": "1,0:N",
+      "startSimS": 503.217,
+      "durationSimS": 18,
+      "entry": {
+        "t": 516.717,
+        "signal": "stop",
+        "speedMs": 1.661
+      },
+      "continuousStopS": 7.3,
+      "stoppedS": 7.3,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 27,
+      "maneuver": "straight",
+      "controlledBy": "traffic_light",
+      "approach": "1,1:N",
+      "startSimS": 523.933,
+      "durationSimS": 24.067,
+      "entry": {
+        "t": 540.933,
+        "signal": "green",
+        "speedMs": 6.315
+      },
+      "continuousStopS": 0,
+      "stoppedS": 10.317,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 28,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "1,2:N",
+      "startSimS": 550.8,
+      "durationSimS": 22.167,
+      "entry": {
+        "t": 569.767,
+        "signal": "stop",
+        "speedMs": 1.836
+      },
+      "continuousStopS": 10.883,
+      "stoppedS": 10.883,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 29,
+      "maneuver": "right",
+      "controlledBy": "traffic_light",
+      "approach": "2,2:E",
+      "startSimS": 576.167,
+      "durationSimS": 5.15,
+      "entry": {
+        "t": 578.883,
+        "signal": "yellow",
+        "speedMs": 6.858
+      },
+      "continuousStopS": 0,
+      "stoppedS": 0,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": true,
+      "score": 100
+    },
+    {
+      "id": 30,
+      "maneuver": "right",
+      "controlledBy": "stop",
+      "approach": "2,1:S",
+      "startSimS": 584.667,
+      "durationSimS": 15.333,
+      "entry": null,
+      "continuousStopS": 9.383,
+      "stoppedS": 9.383,
+      "contacts": 0,
+      "redLight": false,
+      "missedStop": false,
+      "completed": false,
+      "score": null
+    }
+  ]
+}

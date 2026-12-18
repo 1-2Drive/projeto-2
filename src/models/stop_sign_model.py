@@ -16,17 +16,29 @@ from sklearn.model_selection import GroupKFold
 from src.preprocessing.stop_sign_extractor import FEATURES
 
 
+def _features(df: pd.DataFrame) -> np.ndarray:
+    """Features from the same observation window used in training and in City."""
+    return np.column_stack([
+        df[FEATURES].to_numpy(),
+        df["sign_fwd"] / df["speed"].clip(lower=0.5),
+        df["accel_1s"] / df["speed_1s_ago"].clip(lower=0.5),
+        df["sign_fwd"] - df["speed"] ** 2 / 6,
+        df["sign_lat"].abs(),
+        df["heading_change"].abs(),
+    ])
+
+
 class StopSignModel:
     def __init__(self, threshold: float = 0.5):
-        self.model = HistGradientBoostingClassifier(max_iter=120, max_depth=4, learning_rate=0.08, min_samples_leaf=20, random_state=42)
+        self.model = HistGradientBoostingClassifier(max_iter=120, max_depth=3, learning_rate=0.08, min_samples_leaf=20, l2_regularization=1.0, random_state=42)
         self.threshold = threshold
 
     def fit(self, df: pd.DataFrame) -> "StopSignModel":
-        self.model.fit(df[FEATURES].to_numpy(), df["stops_5s"].to_numpy())
+        self.model.fit(_features(df), df["stops_5s"].to_numpy())
         return self
 
     def predict_proba(self, df: pd.DataFrame) -> np.ndarray:
-        return self.model.predict_proba(df[FEATURES].to_numpy())[:, 1]
+        return self.model.predict_proba(_features(df))[:, 1]
 
 
 def cross_validate_stop_signs(df: pd.DataFrame, n_splits: int = 5) -> Tuple[np.ndarray, dict]:

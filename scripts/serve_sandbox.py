@@ -105,6 +105,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--city-only", action="store_true", help="Skip loading the unrelated Trip traffic models.")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
@@ -116,8 +117,9 @@ def main():
     cyclist_models = train_pedestrian_models(pd.read_csv(CYCLISTS_CSV, dtype={"scenario_id": str})) if CYCLISTS_CSV.exists() else None
     info["pedestrian_threshold"] = round(ped_models.threshold, 2)
     stop_model = train_stop_sign_model(pd.read_csv(STOP_SIGNS_CSV, dtype={"scenario_id": str})) if STOP_SIGNS_CSV.exists() else None
-    traffic = load_real_traffic()
-    info["traffic_mae_kmh"] = round(traffic.metrics["mae_kmh"], 2)
+    traffic = None if args.city_only else load_real_traffic()
+    if traffic is not None:
+        info["traffic_mae_kmh"] = round(traffic.metrics["mae_kmh"], 2)
     print(f"Models ready in {time.perf_counter() - t0:.0f} s.")
 
     print(f"Sandbox decision server on http://{args.host}:{args.port} (docs at /docs; Ctrl+C to stop)")

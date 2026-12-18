@@ -110,6 +110,36 @@ describe('SandboxService', () => {
     expect(TestBed.inject(FeedbackService).toastText()).toContain('serve_sandbox.py');
   });
 
+  it('holds simulated time at 1× for a late decision, then carries on without it', async () => {
+    let now = 1000;
+    let frame: FrameRequestCallback = () => {};
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((callback) => {
+      frame = callback;
+      return 1;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      String(input).endsWith('/health') ? new Response('{"ok": true}', { status: 200 }) : new Promise<Response>(() => {}),
+    );
+    const sandbox = TestBed.inject(SandboxService);
+    const playback = TestBed.inject(PlaybackService);
+    sandbox.start();
+    await sandbox.checkServer();
+    const run = (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100;
+        frame(now);
+      }
+      return playback.duration();
+    };
+
+    const held = run(500);
+    expect(sandbox.waitingForDecision()).toBe(true);
+    expect(run(1000)).toBe(held); // still holding: the simulation does not advance
+    expect(run(3000)).toBeGreaterThan(held); // gave up waiting after 2 s
+    expect(sandbox.waitingForDecision()).toBe(false);
+  });
+
   it('always plans with the ML predictions, and stops cleanly', () => {
     serve(true);
     const sandbox = TestBed.inject(SandboxService);
