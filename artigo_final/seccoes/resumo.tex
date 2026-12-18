@@ -1,20 +1,17 @@
 % Resumo: 150 a 250 palavras (regra do formato LNCS).
 \begin{abstract}
-Um veículo autónomo tem de prever o movimento dos restantes utentes da via e
-de usar essa previsão para planear o seu próprio movimento. Este artigo
-revê o estado da arte em ambas as vertentes e valida, no Waymo Open Motion Dataset e num
-sistema de ponta a ponta, uma arquitetura do tipo \aspas{prever para planear} com modelos
-clássicos de aprendizagem automática, sem redes neuronais. Modelos leves
-(\emph{gradient boosting} e \emph{random forests}), que correm em CPU em menos de \un{0,1}{ms},
-prevêm a trajetória de veículos e a intenção de atravessar dos peões; um planeador A* trata essas
-previsões como obstáculos móveis e ajusta a velocidade com antecedência. Em validação cruzada por cena
-(487 cenas), o erro de posição aos \un{3}{s} desce de \un{4,86}{m} (velocidade constante) para
-\un{2,32}{m}. Em ciclo fechado (291 episódios), o A* com previsão aprendida colide por culpa própria em 2,4\,\% dos
-episódios, contra 5,8\,\% com velocidade constante e 4,8\,\% sem previsão.
-Numa cidade simulada com semáforos, tráfego e peões que atravessam aleatoriamente (16 sementes $\times$ \un{300}{s}),
-o veículo com previsão aprendida não teve colisões. Limites: os resultados em ciclo fechado são de desenvolvimento, sem
-intervalos por fonte; na cidade, a previsão aprendida não se distingue estatisticamente da velocidade
-constante, o reativo trava menos mas passa vermelhos e a simulação é sintética. Um modo Trip usa tráfego real (METR-LA) e o A* para propor rotas.
+Um veículo autónomo tem de prever o movimento dos outros utentes da via para planear o seu. Este artigo revê o
+estado da arte e avalia, no Waymo Open Motion Dataset e numa cidade simulada, uma arquitetura \aspas{prever para
+planear} com modelos clássicos. Modelos de \emph{gradient boosting} e \emph{random forest}
+(menos de \un{0,1}{ms} por previsão em CPU) preveem a trajetória dos veículos e a intenção de travessia dos peões, e
+um planeador A* ajusta a velocidade para evitar as posições previstas. Em validação cruzada por cena (487 cenas), o
+erro aos \un{3}{s} desce de \un{4,86}{m} (velocidade constante) para \un{2,32}{m}. Em ciclo fechado (291 episódios),
+as colisões por culpa do A* são 2,4\,\% com previsão aprendida, 5,8\,\% com velocidade constante (diferença de 3,4
+pontos, IC 95\,\% de 0,8 a 6,4) e 4,8\,\% sem previsão; das estratégias de pesquisa mais bem classificadas, só o A*
+garante o plano mais barato. Na cidade simulada (16 execuções de \un{300}{s}, com semáforos e peões que atravessam ao
+acaso), a previsão aprendida não colidiu, mas não se distinguiu estatisticamente da velocidade constante; o reativo
+travou menos, mas passou vermelhos. Os resultados em ciclo fechado são de desenvolvimento, com o teste final por
+fazer. Um modo Trip propõe rotas com tráfego real (METR-LA) e o A*.
 
 \keywords{\palavraschave}
 \end{abstract}

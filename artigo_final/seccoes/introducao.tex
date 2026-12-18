@@ -2,35 +2,23 @@
 \section{Introdução}
 \label{sec:introducao}
 
-Os sistemas de condução autónoma organizam-se, em geral, numa cadeia de
-módulos: perceção, previsão do movimento dos restantes utentes da via,
-planeamento e controlo~\cite{paden2016survey}. A
-previsão e o planeamento são interdependentes. Um plano só é seguro se
-tiver em conta a posição que os outros veículos vão ocupar nos segundos
-seguintes. Esse futuro, porém, é desconhecido e tem de ser estimado a partir do
-que foi observado até ao momento.
+Os sistemas de condução autónoma organizam-se numa cadeia de módulos: perceção, previsão do movimento dos outros
+utentes da via, planeamento e controlo~\cite{paden2016survey}. Previsão e planeamento são interdependentes: um plano
+só é seguro se tiver em conta onde os outros vão estar nos segundos seguintes, e esse futuro tem de ser estimado a
+partir do que já se observou.
 
-Na previsão, este artigo quantifica o ganho dos
-modelos clássicos de aprendizagem automática (árvores
-de decisão, \emph{random forests}, \emph{gradient boosting}) face às
-extrapolações físicas mais simples. A restrição a modelos clássicos é
-deliberada: treinam-se em segundos num computador comum e funcionam com
-volumes reduzidos de dados.
-No planeamento, avalia-se se uma previsão mais precisa dá um plano melhor,
-com as trajetórias previstas como obstáculos móveis num planeador A* de velocidade.
+A pergunta central deste artigo é se prever melhor torna a condução mais segura. Quantifica-se o ganho de modelos
+clássicos de aprendizagem automática (árvores de decisão, \emph{random forest}, \emph{gradient boosting}) face às
+extrapolações físicas mais simples e avalia-se o seu efeito num planeador A* de velocidade, que trata as trajetórias
+previstas como obstáculos móveis. Os modelos clássicos são uma escolha deliberada: treinam-se em segundos num
+computador comum, funcionam com poucos dados e preveem em menos de \un{0,1}{ms} em CPU.
 
-Os dados são do Waymo Open Motion Dataset
-(WOMD)~\cite{ettinger2021large}, com as trajetórias reais de veículos, peões e ciclistas em meio
-urbano. Em 82\% das cenas há um único percurso possível entre a partida e a chegada, pelo que as
-longas rotas são tratadas à parte, com tráfego real do METR-LA (modo Trip); o despacho de veículos
-fica fora do âmbito.
+Os dados são do Waymo Open Motion Dataset (WOMD)~\cite{ettinger2021large}: trajetórias reais de veículos, peões e
+ciclistas em meio urbano. As cenas duram segundos, pouco para escolher uma rota; por isso, as rotas longas são
+tratadas à parte, com tráfego real do METR-LA (modo Trip).
 
-O objetivo central é mostrar que prever com aprendizagem automática torna a condução autónoma mais
-segura e confortável: o planeador A* usa a previsão dos \un{3}{s} seguintes para ajustar a velocidade com
-antecedência e evitar travagens bruscas e colisões, com modelos que correm em CPU em menos de \un{0,1}{ms}.
-
-Os contributos são uma revisão do estado da arte (\cref{sec:estado-arte}), uma arquitetura
-\aspas{prever para planear} que combina modelos clássicos de veículos e de peões com um planeador A*, e um
-modo Trip com tráfego real (\cref{sec:abordagem}), e a validação, no WOMD e num sistema de ponta a ponta,
-de que a previsão reduz as colisões e as travagens bruscas, com as respetivas limitações
+Os contributos são uma revisão do estado da arte (\cref{sec:estado-arte}); uma arquitetura \aspas{prever para
+planear} que combina modelos clássicos de veículos e de peões com um planeador A*, e um modo Trip com tráfego real
+(\cref{sec:abordagem}); e a avaliação em ciclo fechado do mesmo A* com e sem previsão aprendida, nas cenas do WOMD e
+numa cidade simulada, com a comparação do A* com outras estratégias de pesquisa e com um planeador TOPSIS
 (\cref{sec:resultados}).
