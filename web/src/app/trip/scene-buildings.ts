@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import { mulberry32 } from '../scene/look/random';
-import { Corridor, GeoBuf, Path, STEP_M, Y, fromRaw } from './scene-road';
+import { Corridor, GeoBuf, KeepOut, Path, RailGap, STEP_M, Y, fromRaw, junctionGap } from './scene-road';
 import { Building, SideRoad } from './trip.model';
 
 // One chunk of real surroundings (OpenStreetMap through the backend): building footprints extruded to their
@@ -13,6 +13,8 @@ import { Building, SideRoad } from './trip.model';
 const DEFAULT_HEIGHT_M = 7;
 const SIDE_ROAD_W: Record<string, number> = { motorway: 12, trunk: 11, primary: 11, secondary: 9, tertiary: 8, minor: 7, service: 4.5 };
 const SIDEWALK_KINDS = new Set(['primary', 'secondary', 'tertiary', 'minor']);
+/** Roads that can join or leave a freeway (OSM ramps carry the class of their road). */
+const JUNCTION_KINDS = new Set(['motorway', 'trunk', 'primary']);
 const BAY: Record<string, number> = { brick: 3.0, stone: 3.3, office: 3.0, deco: 2.7, glass: 1.6 };
 const SHOP_BAY = 4.5;
 const PAD = 1 / 512;
@@ -82,7 +84,45 @@ interface Seg {
   az: number;
   bx: number;
   bz: number;
+  /** Half width with the sidewalks (trees keep clear of it). */
   half: number;
+  /** Half width of the carriageway alone. */
+  road: number;
+}
+
+/** A building's footprint and where its triangles are in the chunk's merged buffers (to hide it later). */
+interface Placed {
+  poly: Poly;
+  parts: { key: string; from: number; to: number }[];
+  hidden: boolean;
+}
+
+/** Options of a chunk built around something other than the trip road (a drawn branch). */
+export interface ChunkOptions {
+  /** Share of the buildings and trees kept (1 = all; deterministic per chunk). */
+  density?: number;
+  /** Only path samples from..to get trees, and only buildings and streets nearest to them are kept. */
+  range?: [number, number];
+  /** Footprints and streets left out (drawn by another chunk). */
+  skipBuilding?: (b: Building) => boolean;
+  skipRoad?: (r: SideRoad) => boolean;
+}
+
+/** A building covering this share of a side street's half width (from its centre line) is on the street. */
+const ON_STREET = 0.7;
+/** Spacing (m) of the points tested along a footprint's outline. */
+const OUTLINE_STEP_M = 3;
+
+/** Points every ~OUTLINE_STEP_M m along a closed outline (scene x, z), its corners included. */
+function outline(pts: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[(i + 1) % pts.length];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / OUTLINE_STEP_M));
+    for (let k = 0; k < n; k++) out.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]);
+  }
+  return out;
 }
 
 function segDist(x: number, z: number, s: Seg): number {
@@ -115,9 +155,19 @@ export class ChunkBuilder {
   private next = 0;
   private phase = 0;
   private readonly rand: () => number;
+  /** Separate stream for thinning (`density`), so a full-density chunk looks as before. */
+  private readonly thin: () => number;
   /** Buildings kept: not on the route's road (OSM footprints overlapping our drawn carriageways are hidden). */
   private readonly buildings: Building[];
   private readonly roads: SideRoad[];
+  /** Where the roads of this chunk join or leave the route: the barriers open there (see `Rails`). */
+  readonly gaps: RailGap[];
+  /** Buildings built so far, to hide those a branch drawn later runs over. */
+  private readonly placed: Placed[] = [];
+  /** Building being built and the first index of each buffer it writes. */
+  private current: Placed | null = null;
+  /** Merged meshes by buffer key, once finished. */
+  private readonly meshes = new Map<string, THREE.Mesh>();
 
   constructor(
     data: { buildings: Building[]; roads: SideRoad[] },
@@ -126,16 +176,100 @@ export class ChunkBuilder {
     private readonly chunk: number,
     private readonly chunkM: number,
     private readonly mats: ChunkMaterials,
+    /** Areas to keep free of buildings and trees (drawn branches). */
+    private readonly keepOuts: KeepOut[] = [],
+    private readonly opts: ChunkOptions = {},
   ) {
     this.rand = mulberry32(1000 + chunk);
-    this.buildings = data.buildings.filter((b) => b.ring.length >= 4);
-    this.roads = data.roads;
+    this.thin = mulberry32(7000 + chunk);
+    const near = (ring: [number, number][]) => {
+      if (!opts.range) return true;
+      const [x, y] = ring[Math.floor(ring.length / 2)];
+      const q = corridor.query(x * 1000, -y * 1000);
+      return !!q && q.i >= opts.range[0] && q.i <= opts.range[1];
+    };
+    this.buildings = data.buildings.filter((b) => b.ring.length >= 4 && !opts.skipBuilding?.(b) && near(b.ring));
+    this.roads = data.roads.filter((r) => !opts.skipRoad?.(r) && near(r.ring));
+    this.gaps = this.junctions();
+  }
+
+  /**
+   * The ramps and roads of this chunk that join or leave the route: wherever one comes out of the route's corridor
+   * at a shallow angle (a road crossing it on a bridge or below meets it steeply and is left out).
+   */
+  private junctions(): RailGap[] {
+    const out: RailGap[] = [];
+    for (const r of this.roads) {
+      if (!JUNCTION_KINDS.has(r.kind)) continue;
+      const half = (SIDE_ROAD_W[r.kind] ?? 6) / 2;
+      const pts = r.ring.map(([x, y]) => [x * 1000, -y * 1000] as [number, number]);
+      const inRoad = pts.map(([x, z]) => this.corridor.inRoad(x, z, half));
+      const near = (k: number) => {
+        const q = this.corridor.query(pts[k][0], pts[k][1]);
+        return !!q && q.d < 45;
+      };
+      const add = (g: RailGap | null) => {
+        if (g) out.push(g);
+      };
+      for (let k = 0; k < pts.length; k++) {
+        if (inRoad[k]) continue;
+        // The road comes out of the corridor here, or starts / ends right at its edge (a ramp's end).
+        if (k > 0 ? inRoad[k - 1] : near(k)) add(junctionGap(this.corridor, this.path, pts.slice(Math.max(k - 1, 0))));
+        if (k < pts.length - 1 ? inRoad[k + 1] : near(k)) add(junctionGap(this.corridor, this.path, pts.slice(0, Math.min(k + 2, pts.length)).reverse()));
+      }
+    }
+    return out;
   }
 
   private buf(key: string): GeoBuf {
     let b = this.bufs.get(key);
     if (!b) this.bufs.set(key, (b = new GeoBuf()));
+    if (this.current && !this.current.parts.some((p) => p.key === key)) this.current.parts.push({ key, from: b.idx.length, to: -1 });
     return b;
+  }
+
+  /**
+   * Hides the buildings and trees inside `ko` (a branch drawn after this chunk was built): the buildings' triangles
+   * are collapsed in the merged meshes, so nothing is rebuilt. Returns whether trees were removed (their instanced
+   * meshes then need rebuilding from `trees`).
+   */
+  clearOf(ko: KeepOut): boolean {
+    this.keepOuts.push(ko);
+    for (const b of this.placed) {
+      if (b.hidden || b.poly.maxX < ko.minX || b.poly.minX > ko.maxX || b.poly.maxZ < ko.minZ || b.poly.minZ > ko.maxZ) continue;
+      if (outline(b.poly.pts).some(([x, z]) => ko.inside(x, z))) this.hide(b);
+    }
+    const before = this.trees.length;
+    this.trees = this.trees.filter((t) => !ko.inside(t.x, t.z));
+    return this.trees.length !== before;
+  }
+
+  /** Buildings standing (built and not hidden). */
+  get standing(): number {
+    return this.placed.filter((b) => !b.hidden).length;
+  }
+
+  private hide(b: Placed): void {
+    b.hidden = true;
+    for (const part of b.parts) {
+      const mesh = this.meshes.get(part.key);
+      if (mesh?.geometry.index) {
+        (mesh.geometry.index.array as Uint16Array | Uint32Array).fill(0, part.from, part.to);
+        mesh.geometry.index.needsUpdate = true;
+      } else {
+        this.bufs.get(part.key)?.idx.fill(0, part.from, part.to);
+      }
+    }
+  }
+
+  /** Is a footprint on a road: the route's own road and verges, a side street, or a drawn branch? */
+  private onRoad(poly: Poly): boolean {
+    for (const [x, z] of outline(poly.pts)) {
+      if (this.corridor.inRoad(x, z)) return true;
+      for (const sg of this.segGrid.at(x, z)) if (segDist(x, z, sg) < sg.road * ON_STREET) return true;
+      for (const ko of this.keepOuts) if (ko.inside(x, z)) return true;
+    }
+    return false;
   }
 
   step(budgetMs: number): void {
@@ -172,6 +306,7 @@ export class ChunkBuilder {
       const mat = key === 'side' ? this.mats.sideAsphalt : key === 'walk' ? this.mats.paving : key === 'sideYellow' ? this.mats.yellow : this.mats.facades[key];
       if (!mat) continue;
       const m = new THREE.Mesh(g, mat);
+      this.meshes.set(key, m);
       const ground = key === 'side' || key === 'walk' || key === 'sideYellow';
       m.receiveShadow = true;
       m.castShadow = !ground;
@@ -238,7 +373,7 @@ export class ChunkBuilder {
       band(this.buf('sideYellow'), 0.08, 0.2, Y.sideRoad + 0.02, 1);
     }
     for (let i = 1; i < n; i++) {
-      const s: Seg = { ax: pts[i - 1][0], az: pts[i - 1][1], bx: pts[i][0], bz: pts[i][1], half: half + (walk ? 2.2 : 0) };
+      const s: Seg = { ax: pts[i - 1][0], az: pts[i - 1][1], bx: pts[i][0], bz: pts[i][1], half: half + (walk ? 2.2 : 0), road: half };
       const pad = s.half + 4;
       this.segGrid.add(s, Math.min(s.ax, s.bx) - pad, Math.min(s.az, s.bz) - pad, Math.max(s.ax, s.bx) + pad, Math.max(s.az, s.bz) + pad);
     }
@@ -247,6 +382,18 @@ export class ChunkBuilder {
   // ------------------------------------------------------------------ buildings
 
   private building(b: Building): void {
+    this.current = null;
+    if ((this.opts.density ?? 1) < 1 && this.thin() > this.opts.density!) return;
+    this.buildingBody(b);
+    const cur = this.current as Placed | null;
+    if (cur) {
+      for (const part of cur.parts) part.to = this.bufs.get(part.key)!.idx.length;
+      this.placed.push(cur);
+    }
+    this.current = null;
+  }
+
+  private buildingBody(b: Building): void {
     // Footprint in "plan" coordinates (x east, y north), counter-clockwise, without the closing point.
     let ring = b.ring.map(([x, y]) => [x * 1000, y * 1000] as [number, number]);
     const f = ring[0];
@@ -278,8 +425,11 @@ export class ChunkBuilder {
       poly.minZ = Math.min(poly.minZ, z);
       poly.maxZ = Math.max(poly.maxZ, z);
     }
+    // OSM footprints over the route's road, a side street or a drawn branch are left out.
+    if (this.onRoad(poly)) return;
     this.polys.push(poly);
     this.polyGrid.add(poly, poly.minX - 3, poly.minZ - 3, poly.maxX + 3, poly.maxZ + 3);
+    this.current = { poly, parts: [], hidden: false };
 
     const H = Math.max(b.height ?? DEFAULT_HEIGHT_M, 3);
     const r = this.rand();
@@ -393,17 +543,21 @@ export class ChunkBuilder {
       if (pointInPoly(x, z, p) || pointInPoly(x + r, z, p) || pointInPoly(x - r, z, p) || pointInPoly(x, z + r, p) || pointInPoly(x, z - r, p)) return true;
     }
     for (const s of this.segGrid.at(x, z)) if (segDist(x, z, s) < s.half + r) return true;
+    for (const ko of this.keepOuts) if (ko.inside(x, z)) return true;
     return false;
   }
 
   private placeTrees(): void {
     const P = this.path;
-    const i0 = Math.max(0, Math.floor(fromRaw(P, this.chunk * this.chunkM) / STEP_M));
-    const i1 = Math.min(P.n - 1, Math.floor(fromRaw(P, (this.chunk + 1) * this.chunkM) / STEP_M));
+    const range = this.opts.range;
+    const i0 = Math.max(0, Math.floor(fromRaw(P, this.chunk * this.chunkM) / STEP_M), range ? range[0] : 0);
+    const i1 = Math.min(P.n - 1, Math.floor(fromRaw(P, (this.chunk + 1) * this.chunkM) / STEP_M), range ? range[1] : P.n - 1);
+    const density = this.opts.density ?? 1;
     const out: TreeSpot[] = [];
     for (let i = i0; i < i1; i += 3) {
       for (const side of [1, -1]) {
         if (this.rand() < 0.25) continue;
+        if (density < 1 && this.thin() > density) continue;
         const fwy = P.fwy[i] === 1;
         // Freeway verges are planted close to the road; elsewhere trees stand further back.
         const near = side > 0 ? 12 : -31.5;

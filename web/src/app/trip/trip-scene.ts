@@ -8,6 +8,7 @@ import { createRoadMaterials } from '../scene/look/textures';
 import { DriveState, EGO_LENGTH, WheelRig, loadCarModel, makeCar, poseLowPolyWheels, poseRig, rigUrus, updateDrive } from '../scene/look/vehicle-rig';
 import { MODEL_URLS } from '../scene/vehicle-factory';
 import { ChunkBuilder, ChunkMaterials, TreeSpot } from './scene-buildings';
+import { FLY_NOSE_W, Seen, crossingHeights, groundMask, leftBranch, swingKeepOut, taperedSwing } from './scene-flyover';
 import { TripClock } from './scene-motion';
 import {
   carGeometry,
@@ -17,6 +18,9 @@ import {
   messageSign,
   palmGeometry,
   postGeometry,
+  cushionGeometry,
+  pierCapGeometry,
+  pierGeometry,
   rearLampGeometry,
   shrubGeometry,
   treeGeometry,
@@ -26,7 +30,7 @@ import {
   warningTriangle,
 } from './scene-props';
 import { PLAN_COLOR, PREDICTION_COLORS, Ribbon, fadingRibbons, labelSprite } from './scene-guides';
-import { CORRIDOR, Corridor, EGO_LANE, GeoBuf, LANES, Path, STEP_M, Y, buildRoad, curvatureAt, fromRaw, pointAt, samplePath, strip, toRaw } from './scene-road';
+import { CORRIDOR, Corridor, EGO_LANE, GORE_MAX_M, GeoBuf, LANES, BRANCH_CLEAR_M, KeepOut, MED_C, Path, ROAD_L, ROAD_R, RailGap, Rails, STEP_M, Y, buildBranch, buildGore, overOtherCarriageway, buildRoad, junctionGap, rampGap, stripKeepOut, curvatureAt, fromRaw, pointAt, samplePath, strip, toRaw } from './scene-road';
 import { IDM, LC_TIME, MERGE_TIME, RAMP_SHIFT_M, RampFlow, TrafficCar, TrafficEnv, TrafficSim, egoLanes, idmAccel } from './scene-traffic';
 import { AGENT_RANGE_M, Decision, DecisionPlanPoint, Histories, Pose, SAMPLE_S, WaymoStatus, observation, planSpeed, speedToHold } from './scene-waymo';
 import { TRAFFIC_COLORS } from './trip-geo';
@@ -89,6 +93,17 @@ const EXIT_PAUSE_S = 2.5;
 const GUIDE_M = 600;
 const GUIDE_STEP_M = 4;
 const BRANCH_M = 1400;
+/** Share of the buildings and trees drawn around an alternative branch (the trip road gets all of them). */
+const ALT_DENSITY = 0.5;
+/** Longest stretch of an alternative drawn off our road (one that has not joined again is drawn BRANCH_M). */
+const MAX_BRANCH_M = 12000;
+/** Links of an alternative taken after the fork (the map draws all of it). */
+const MAX_BRANCH_EDGES = 40;
+/** Our road's chunks hold every OSM footprint and street within this distance of it (BUILDING_RADIUS_M of the
+ * server's streets.py), and its trees stand within ~95 m (placeTrees: up to 73 m right, 93 m left): a branch's
+ * surroundings stay beyond. */
+const OUR_RADIUS_M = 135;
+const OUR_TREES_M = 95;
 
 const angleTo = (a: number, b: number) => a + ((((b - a) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -105,6 +120,8 @@ function instanced(geo: THREE.BufferGeometry, mat: THREE.Material, max: number, 
 interface Chunk {
   builder: ChunkBuilder | null;
   group: THREE.Group;
+  /** Instanced trees of the built chunk (rebuilt when a drawn branch clears some). */
+  trees: THREE.InstancedMesh[];
   /** Real ramps of this stretch (street m along the path). */
   ramps: { s: number; kind: 'on' | 'off'; side: 1 | -1 }[];
 }
@@ -209,11 +226,13 @@ export class TripScene {
       return d;
     };
 
-    // Ground: dry grass and dust, tiled every 40 m.
+    // Ground: dry grass and dust, tiled every 40 m. Cut into 625 m squares: as two triangles 80 km wide, the depth
+    // of the ground near the camera came out decimetres off after clipping (the road, 0.25 m above it, vanished
+    // under it in places).
     const groundTex = keep(groundTexture(renderer));
     groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
     groundTex.repeat.set(2000, 2000);
-    const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(80000, 80000)), keep(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 })));
+    const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(80000, 80000, 128, 128)), keep(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 })));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = Y.ground;
     ground.receiveShadow = true;
@@ -281,6 +300,39 @@ export class TripScene {
     const roadGroup = new THREE.Group();
     street.add(roadGroup);
     const postGeo = keep(postGeometry());
+    const cushionGeo = keep(cushionGeometry());
+    const pierGeo = keep(pierGeometry());
+    const pierCapGeo = keep(pierCapGeometry());
+    // The freeway barriers and guard rail, opened where a ramp, a connected road or a drawn alternative joins or
+    // leaves the route; rebuilt (only the segments whose openings changed) when one of those appears or goes.
+    let rails: Rails | null = null;
+    let railPosts: THREE.InstancedMesh | null = null;
+    let railLamps: THREE.InstancedMesh | null = null;
+    let altGaps: RailGap[] = [];
+    // How far the other carriageway swings away from ours (m, negative = left) at each sample, around the drawn
+    // left forks (it makes room for the branch to leave on the left and cross over it); null: nowhere.
+    let swing: Float32Array | null = null;
+    let swingNeed = new Map<number, number>();
+    // The drawn branches with their verges: buildings and trees there are hidden (chunks built later skip them).
+    let keepOuts: KeepOut[] = [];
+    /** Buildings, streets and trees around the drawn branches (half the density of the trip road's). */
+    let altBuilders: ChunkBuilder[] = [];
+    /** Hides what stands on a branch just drawn, in every chunk already loaded. */
+    const clearForBranch = (ko: KeepOut) => {
+      keepOuts.push(ko);
+      for (const c of chunks.values()) {
+        if (!c.builder) continue;
+        if (c.builder.clearOf(ko) && c.builder.done) {
+          for (const t of c.trees) {
+            c.group.remove(t);
+            t.dispose();
+          }
+          c.trees = treeMeshes(c.builder.trees);
+          c.group.add(...c.trees);
+        }
+      }
+    };
+    let railsDirty = false;
     const lampGeos = [keep(lampGeometry(false)), keep(lampGeometry(true))];
     const chunks = new Map<number, Chunk>();
     let P: Path | null = null;
@@ -459,6 +511,7 @@ export class TripScene {
     const dropChunk = (k: number) => {
       const c = chunks.get(k);
       if (!c) return;
+      if (c.builder?.gaps.length) railsDirty = true;
       c.builder?.dispose();
       disposeTree(c.group);
       street.remove(c.group);
@@ -469,6 +522,9 @@ export class TripScene {
         disposeTree(o);
         roadGroup.remove(o);
       }
+      rails = null;
+      railPosts = null;
+      railLamps = null;
     };
     const clearStreet = () => {
       for (const k of [...chunks.keys()]) dropChunk(k);
@@ -527,6 +583,28 @@ export class TripScene {
       return out;
     };
 
+    /** Opens the barriers at the junctions known now (chunks built for the current path, drawn alternatives) and
+     * swings the other carriageway away at the drawn left forks. */
+    const rebuildRails = () => {
+      railsDirty = false;
+      if (!rails || !P) return;
+      const gaps = [...altGaps];
+      // Chunks kept across a reroute lie before the fork, where the new path has the same samples.
+      for (const c of chunks.values()) {
+        if (c.builder) gaps.push(...c.builder.gaps);
+        for (const r of c.ramps) gaps.push(rampGap(P, r.s, r.kind, r.side));
+      }
+      if (!rails.update(gaps, swing ?? undefined) && railPosts) return;
+      for (const m of [railPosts, railLamps]) {
+        if (!m) continue;
+        roadGroup.remove(m);
+        m.dispose();
+      }
+      railPosts = fillInstances(postGeo, rails.posts);
+      railLamps = fillInstances(lampGeos[1], rails.lamps);
+      roadGroup.add(railPosts, railLamps);
+    };
+
     let placed = false;
     let started = 0;
     const loadStreet = (nodes: string[]) => {
@@ -561,8 +639,10 @@ export class TripScene {
           findExits(p);
           const road = buildRoad(P, mats);
           roadGroup.add(road.group);
-          roadGroup.add(fillInstances(postGeo, road.posts));
-          [false, true].forEach((d, i) => roadGroup.add(fillInstances(lampGeos[i], road.lamps.filter((l) => l.double === d).map((l) => l.m))));
+          rails = new Rails(P, mats);
+          roadGroup.add(rails.group);
+          rebuildRails();
+          roadGroup.add(fillInstances(lampGeos[0], road.lamps.map((l) => l.m)));
           const box = new THREE.Box3();
           for (let i = 0; i < P.n; i += 20) box.expandByPoint(new THREE.Vector3(P.x[i], 0, P.z[i]));
           overview = { c: box.getCenter(new THREE.Vector3()), r: Math.max(box.getSize(new THREE.Vector3()).length() * 0.6, 400) };
@@ -624,7 +704,7 @@ export class TripScene {
 
     const loadChunk = (c: number) => {
       if (chunks.has(c) || !P || !corridor || c < 0 || c * BUILDING_CHUNK_M > P.raw[P.n - 1]) return;
-      const chunk: Chunk = { builder: null, group: new THREE.Group(), ramps: [] };
+      const chunk: Chunk = { builder: null, group: new THREE.Group(), trees: [], ramps: [] };
       chunks.set(c, chunk);
       street.add(chunk.group);
       const token = loadToken;
@@ -634,9 +714,10 @@ export class TripScene {
         .buildings(nodesLoaded, c)
         .then((data) => {
           if (disposed || token !== loadToken || chunks.get(c) !== chunk) return;
-          chunk.builder = new ChunkBuilder(data, cor, sp, c, BUILDING_CHUNK_M, chunkMats);
+          chunk.builder = new ChunkBuilder(data, cor, sp, c, BUILDING_CHUNK_M, chunkMats, [...keepOuts]);
           chunk.ramps = (data.ramps ?? []).map((r) => ({ s: fromRaw(sp, r.s_m), kind: r.kind, side: r.side }));
           rampsKey = null;
+          if (chunk.builder.gaps.length) railsDirty = true;
         })
         .catch(() => undefined); // keep the (empty) chunk so a failed look-up is not retried every frame
     };
@@ -644,10 +725,19 @@ export class TripScene {
     const buildChunks = () => {
       const pending = [...chunks.entries()].filter(([, c]) => c.builder && !c.builder.done).sort((a, b) => a[0] - b[0]);
       const next = pending[0]?.[1];
-      if (!next?.builder) return;
+      if (!next?.builder) {
+        // The trip road's chunks are built: then the surroundings of the drawn branches, a few ms per frame.
+        const alt = altBuilders.find((b) => !b.done);
+        if (alt) {
+          alt.step(3);
+          if (alt.done) altGroup.add(alt.group, ...treeMeshes(alt.trees));
+        }
+        return;
+      }
       next.builder.step(5);
       if (next.builder.done) {
-        next.group.add(next.builder.group, ...treeMeshes(next.builder.trees));
+        next.trees = treeMeshes(next.builder.trees);
+        next.group.add(next.builder.group, ...next.trees);
       }
     };
 
@@ -729,7 +819,13 @@ export class TripScene {
         const f = fleets[Math.min(c.kind, 2)];
         if (f.n >= f.max) continue;
         const ln = LANES[c.lane];
-        const { lat, yawOff } = laneOf(c);
+        let { lat, yawOff } = laneOf(c);
+        if (swing && ln.dir < 0) {
+          // The other carriageway swung away around a left fork: its cars follow it.
+          const k = Math.min(Math.max(Math.round(c.s / STEP_M), 1), swing.length - 2);
+          lat += swing[k];
+          yawOff -= Math.atan((swing[k + 1] - swing[k - 1]) / (2 * STEP_M));
+        }
         const h = pointAt(P!, Math.min(Math.max(c.s, 0), P!.length), lat, p);
         p.y = Y.road;
         q.setFromAxisAngle(up, ln.dir > 0 ? h - yawOff : h + Math.PI + yawOff);
@@ -846,13 +942,21 @@ export class TripScene {
     let altKey = '';
     let altToken = 0;
     const clearAlts = () => {
+      if (altGaps.length || swing) railsDirty = true;
+      altGaps = [];
+      swing = null;
+      swingNeed = new Map();
+      keepOuts = [];
+      altBuilders = [];
       altKey = '';
       altToken++;
+      // The branches share the road's materials and the posts' and lamps' geometries: only what they own goes.
       altGroup.traverse((o) => {
         const m = o as THREE.Mesh;
-        m.geometry?.dispose();
+        if (m.geometry && !m.geometry.userData['shared']) m.geometry.dispose();
+        if ((m as unknown as THREE.InstancedMesh).isInstancedMesh) (m as unknown as THREE.InstancedMesh).dispose();
         const mat = m.material as THREE.Material | undefined;
-        if (mat && mat !== sideAsphalt && mat !== roadMats.markWhite) {
+        if (mat?.userData['alt']) {
           (mat as THREE.SpriteMaterial).map?.dispose();
           mat.dispose();
         }
@@ -870,14 +974,33 @@ export class TripScene {
       const cor = corridor;
       const mainP = P;
       const labelled = new Set<number>();
+      // Our road's chunks draw every footprint and street within OUR_RADIUS_M of it (and trees within OUR_TREES_M)
+      // when the ego gets there, so a branch's surroundings only add what lies farther away: nothing twice.
+      const far = new Corridor(mainP, 150);
+      const awayFromOurs = (ring: [number, number][], m: number) =>
+        ring.every(([x, y]) => {
+          const q = far.query(x * 1000, -y * 1000);
+          return !q || q.d > m;
+        });
+      const nearOurs: KeepOut = {
+        minX: -Infinity,
+        maxX: Infinity,
+        minZ: -Infinity,
+        maxZ: Infinity,
+        inside: (x, z) => {
+          const q = far.query(x, z);
+          return !!q && q.d < OUR_TREES_M;
+        },
+      };
       for (const alt of alts) {
         const k0 = edgeIds.indexOf(alt.edges[0]);
         if (k0 < 0) continue;
         let j = 0;
         while (j < alt.edges.length && edgeIds[k0 + j] === alt.edges[j]) j++;
         if (j >= alt.edges.length) continue;
-        const forkS = anchors[k0 + j];
-        const take = alt.edges.slice(Math.max(j - 1, 0), j + 14);
+        // The alternative as the map shows it, over MAX_BRANCH_EDGES links: it may leave our road, come back to it
+        // (often on the next sensors of the same freeway) and leave again.
+        const take = alt.edges.slice(Math.max(j - 1, 0), Math.max(j - 1, 0) + MAX_BRANCH_EDGES);
         const nodes = [take[0].split('>')[0], ...take.map((e) => e.split('>')[1])];
         this.service
           .streets(nodes)
@@ -888,55 +1011,194 @@ export class TripScene {
               const qq = cor.query(B.x[i], B.z[i]);
               return !qq || qq.d > 40 || qq.lat > CORRIDOR[1] + 3 || qq.lat < CORRIDOR[0] - 3;
             };
-            let i0 = -1;
+            // Every stretch where it is physically off our road: from where it leaves to where it is back for good
+            // (25 samples in a row inside our corridor); `open` when it has not come back within what was taken.
+            const stretches: { a: number; b: number; open: boolean }[] = [];
+            let a = -1;
+            let last = -1;
             for (let i = 0; i < B.n; i++) {
               if (away(i)) {
-                i0 = i;
-                break;
+                if (a < 0) a = i;
+                last = i;
+              } else if (a >= 0 && i - last >= 25) {
+                if (last - a >= 10) stretches.push({ a, b: last, open: false });
+                a = -1;
               }
             }
-            if (i0 < 0) return;
-            const start = Math.max(i0 - 30, 0);
-            const end = Math.min(i0 + Math.round(BRANCH_M / STEP_M), B.n - 1);
-            const all = () => true;
-            const asphalt = new GeoBuf();
-            strip(asphalt, B, start, end, -8.5, 8.5, Y.road - 0.04, all);
-            const white = new GeoBuf();
-            strip(white, B, start, end, 7.0, 7.2, Y.road - 0.03, all);
-            strip(white, B, start, end, -7.2, -7.0, Y.road - 0.03, all);
-            const glow = new GeoBuf();
-            const c = new THREE.Color(alt.color);
-            for (let i = start; i <= end; i++) {
-              const nx = -B.tz[i];
-              const nz = B.tx[i];
-              const a = 0.85 * Math.min(1, (end - i) / 60);
-              glow.vert(B.x[i] - nx * 1.1, Y.mark + 0.05, B.z[i] - nz * 1.1, 0, 0);
-              glow.vert(B.x[i] + nx * 1.1, Y.mark + 0.05, B.z[i] + nz * 1.1, 0, 0);
-              glow.col.push(c.r, c.g, c.b, a, c.r, c.g, c.b, a);
-            }
-            for (let i = 0; i < end - start; i++) glow.idx.push(2 * i, 2 * i + 1, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 2);
-            const glowGeo = glow.geometry();
-            if (glowGeo) glowGeo.setAttribute('color', new THREE.Float32BufferAttribute(glow.col, 4));
-            for (const [buf, mat] of [
-              [asphalt, sideAsphalt],
-              [white, roadMats.markWhite],
-            ] as [GeoBuf, THREE.Material][]) {
-              const g = buf.geometry();
-              if (g) altGroup.add(Object.assign(new THREE.Mesh(g, mat), { receiveShadow: true }));
-            }
-            if (glowGeo) altGroup.add(Object.assign(new THREE.Mesh(glowGeo, glowMat.clone()), { renderOrder: 2 }));
-            const label = labelSprite(alt.title, alt.sub, alt.color);
-            pointAt(B, Math.min((i0 + 35) * STEP_M, B.length), 0, label.position);
-            label.position.y = 9;
-            altGroup.add(label);
-            const fk = Math.round(forkS / 50);
-            if (!labelled.has(fk)) {
-              labelled.add(fk);
-              const mine = labelSprite('Your route', streetName || 'stay on this road', '#ff3d81');
-              pointAt(mainP, Math.min(forkS + 70, mainP.length), LANES[OUR_LANES[1]].off, mine.position);
-              mine.position.y = 9;
-              altGroup.add(mine);
-            }
+            if (a >= 0 && last - a >= 10) stretches.push({ a, b: last, open: true });
+            const bCor = new Corridor(B);
+            stretches.forEach(({ a, b, open }, n) => {
+              const start = Math.max(a - 30, 0);
+              const end = Math.min(open ? a + Math.round(BRANCH_M / STEP_M) : b + 30, B.n - 1, start + Math.round(MAX_BRANCH_M / STEP_M));
+              const joins = !open && b + 30 <= end;
+              // Openings in our barriers where it leaves and where it joins again (right: guard rail; left: median
+              // and far barrier).
+              const leavePts: [number, number][] = [];
+              for (let i = start; i <= end; i++) leavePts.push([B.x[i], B.z[i]]);
+              const joinPts = joins ? [...leavePts].reverse() : [];
+              const gaps = (joins ? [leavePts, joinPts] : [leavePts]).map((pts) => junctionGap(cor, mainP, pts, true));
+              const sides: (1 | -1)[] = gaps.map((g) => g?.side ?? 1);
+              // Left forks off the freeway (where it leaves, where it joins again): the other carriageway swings
+              // away; the branch climbs in the widened median and crosses it on a bridge, or stays in the median
+              // when it never gets far from our road.
+              const seen: Seen[] = [];
+              for (let i = start; i <= end; i++) {
+                const q = far.query(B.x[i], B.z[i]);
+                seen.push(q && q.d < 250 ? { i: q.i, lat: q.lat } : { i: -1, lat: 0 });
+              }
+              const lift = new Float32Array(B.n);
+              const leftFwy = [false, false];
+              const fly = [false, false];
+              const noses = [-1, -1]; // our path's sample at each gore's nose
+              gaps.forEach((g, k) => {
+                if (!g || g.side !== -1 || !mainP.fwy[Math.round((g.from + g.to) / 2)]) return;
+                leftFwy[k] = true;
+                const order = k === 0 ? seen : [...seen].reverse();
+                const f = leftBranch(order, mainP.n);
+                f.h.forEach((v, j) => {
+                  const i = k === 0 ? start + j : end - j;
+                  lift[i] = Math.max(lift[i], v);
+                });
+                for (const [i, need] of f.need) swingNeed.set(i, Math.min(swingNeed.get(i) ?? 0, need));
+                fly[k] = f.fly;
+                noses[k] = f.nose >= 0 ? order[f.nose].i : -1;
+              });
+              if (leftFwy[0] || leftFwy[1]) {
+                swing = taperedSwing(mainP.n, swingNeed, mainP.fwy);
+                const ko = swingKeepOut(mainP, far, swing);
+                if (ko) clearForBranch(ko);
+                railsDirty = true;
+              }
+              // Wherever else it passes over a freeway carriageway (a road crossing ours at an interchange), it goes
+              // over on a bridge; it stays on the ground where it is our own road and from each junction to its gore.
+              const cosB = seen.map((sv, k) => (sv.i < 0 ? 0 : Math.abs(B.tx[start + k] * mainP.tx[sv.i] + B.tz[start + k] * mainP.tz[sv.i])));
+              const ground = groundMask(seen, cosB, [gaps[0]?.side ?? 0, joins ? (gaps[1]?.side ?? 0) : 0], [fly[0] ? FLY_NOSE_W : GORE_MAX_M, fly[1] ? FLY_NOSE_W : GORE_MAX_M]);
+              crossingHeights(seen, swing, ground, mainP.fwy).forEach((v, k) => (lift[start + k] = Math.max(lift[start + k], v)));
+              // A left turn off a city street crosses its other carriageway at grade: drawn just above it.
+              for (let i = start; i <= end; i++) {
+                const sv = seen[i - start];
+                if (lift[i] === 0 && sv.i >= 0 && !mainP.fwy[sv.i] && overOtherCarriageway(cor, B.x[i], B.z[i])) lift[i] = 0.07;
+              }
+              // Openings in our barriers where it leaves and where it joins again (right: guard rail; left: median,
+              // and the far barrier unless the other carriageway swung away). Our median barrier closes again
+              // after a left gore's nose: the branch runs beyond it.
+              gaps.forEach((g, k) => {
+                if (!g) return;
+                const gap: RailGap = { ...g, median: g.side === -1, keepFar: leftFwy[k] };
+                if (noses[k] >= 0 && k === 0) gap.to = Math.max(gap.from, Math.min(gap.to, noses[k] + 6));
+                if (noses[k] >= 0 && k === 1) gap.from = Math.min(gap.to, Math.max(gap.from, noses[k] - 6));
+                altGaps.push(gap);
+                railsDirty = true;
+              });
+              // The branch as a freeway like ours; roadside things only off our road (with its swung carriageway);
+              // bridge piers never on a carriageway.
+              const sw = swing;
+              const near = (x: number, z: number) => {
+                const q = far.query(x, z);
+                return q && q.d < 250 ? { lat: q.lat, s: sw ? sw[q.i] : 0 } : null;
+              };
+              const onMain = (x: number, z: number) => {
+                const q = near(x, z);
+                return !!q && q.lat > CORRIDOR[0] + q.s - 2 && q.lat < CORRIDOR[1] + 2;
+              };
+              const pierOk = (x: number, z: number) => {
+                const q = near(x, z);
+                return !q || !((q.lat > MED_C - 1.5 && q.lat < ROAD_R + 1.5) || (q.lat > ROAD_L + q.s - 1.5 && q.lat < MED_C + q.s + 1.5));
+              };
+              // Where it meets our lanes at a junction it grows out of our road's edge (1:7), so no square end of it
+              // shows beside our road.
+              const edgeL = new Float32Array(B.n).fill(-8.5);
+              const edgeR = new Float32Array(B.n).fill(8.5);
+              gaps.forEach((g, k) => {
+                const first = seen[k === 0 ? 0 : end - start];
+                if (!g || first.i < 0) return;
+                // Our edge (m right of the branch's centre line) at its drawn end; from there the far edge opens.
+                const e0 = g.side < 0 ? Math.min(MED_C - first.lat, 6.5) : Math.max(ROAD_R - first.lat, -6.5);
+                for (let j = 0; j <= end - start; j++) {
+                  const i = k === 0 ? start + j : end - j;
+                  const grow = j * STEP_M * 0.15;
+                  if (g.side < 0 ? e0 - grow <= -8.5 : e0 + grow >= 8.5) break;
+                  if (g.side < 0) edgeL[i] = Math.max(edgeL[i], e0 - grow);
+                  else edgeR[i] = Math.min(edgeR[i], e0 + grow);
+                }
+              });
+              const branch = buildBranch(B, start, end, mats, (x, z) => !onMain(x, z), (i) => lift[i], pierOk, (i) => [edgeL[i], edgeR[i]]);
+              altGroup.add(branch.group);
+              if (branch.posts.length) altGroup.add(fillInstances(postGeo, branch.posts));
+              if (branch.lamps.length) altGroup.add(fillInstances(lampGeos[0], branch.lamps));
+              if (branch.piers.length) altGroup.add(fillInstances(pierGeo, branch.piers), fillInstances(pierCapGeo, branch.caps));
+              // The gores: hatched where it splits off (with a crash cushion at the nose) and where it joins again
+              // (a left flyover's gore ends where it starts to climb).
+              const split = buildGore(mainP, cor, B, start, end, sides[0], mats, fly[0] ? FLY_NOSE_W : undefined);
+              altGroup.add(split.group);
+              if (split.cushion) altGroup.add(fillInstances(cushionGeo, [split.cushion]));
+              if (joins) altGroup.add(buildGore(mainP, cor, B, end, start, sides[1], mats, fly[1] ? FLY_NOSE_W : undefined).group);
+              // Buildings and trees on it go (where it is still on our road nothing stands anyway).
+              const clearFrom = Math.max(a - 5, start);
+              const clearTo = open ? end : Math.min(b + 5, end);
+              if (clearTo > clearFrom) clearForBranch(stripKeepOut(B, clearFrom, clearTo, BRANCH_CLEAR_M));
+              // Its real surroundings (OSM), thinner than along the trip road: one chunk at a time.
+              const queue: number[] = [];
+              for (let c = Math.floor(B.raw[clearFrom] / BUILDING_CHUNK_M); c <= Math.floor(B.raw[clearTo] / BUILDING_CHUNK_M); c++) queue.push(c);
+              const fetchNext = () => {
+                const c = queue.shift();
+                if (c === undefined || disposed || token !== altToken || P !== mainP) return;
+                this.service
+                  .buildings(nodes, c)
+                  .then((data) => {
+                    if (disposed || token !== altToken || P !== mainP) return;
+                    altBuilders.push(
+                      new ChunkBuilder({ buildings: data.buildings, roads: data.roads }, bCor, B, c, BUILDING_CHUNK_M, chunkMats, [nearOurs], {
+                        density: ALT_DENSITY,
+                        range: [clearFrom, clearTo],
+                        skipBuilding: (bd) => !awayFromOurs(bd.ring, OUR_RADIUS_M),
+                        skipRoad: (r) => !awayFromOurs(r.ring, OUR_RADIUS_M),
+                      }),
+                    );
+                  })
+                  .catch(() => undefined) // a branch without surroundings is still drawn
+                  .finally(fetchNext);
+              };
+              fetchNext();
+              // The ribbon in the alternative's colour; it fades out where the branch ends without joining.
+              const glow = new GeoBuf();
+              const c = new THREE.Color(alt.color);
+              for (let i = start; i <= end; i++) {
+                const nx = -B.tz[i];
+                const nz = B.tx[i];
+                const al = 0.85 * (joins ? 1 : Math.min(1, (end - i) / 60));
+                // On the branch's centre line, or within its visible surface where it grows out of our road.
+                const mid = Math.min(Math.max(0, edgeL[i] + 1.8), edgeR[i] - 1.8);
+                glow.vert(B.x[i] + nx * (mid - 1.1), Y.mark + 0.05 + lift[i], B.z[i] + nz * (mid - 1.1), 0, 0);
+                glow.vert(B.x[i] + nx * (mid + 1.1), Y.mark + 0.05 + lift[i], B.z[i] + nz * (mid + 1.1), 0, 0);
+                glow.col.push(c.r, c.g, c.b, al, c.r, c.g, c.b, al);
+              }
+              for (let i = 0; i < end - start; i++) glow.idx.push(2 * i, 2 * i + 1, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 2);
+              const glowGeo = glow.geometry();
+              if (glowGeo) {
+                glowGeo.setAttribute('color', new THREE.Float32BufferAttribute(glow.col, 4));
+                const gm = glowMat.clone();
+                gm.userData['alt'] = true;
+                altGroup.add(Object.assign(new THREE.Mesh(glowGeo, gm), { renderOrder: 2 }));
+              }
+              // Labels where it first leaves: what the alternative saves or costs, and our route.
+              if (n > 0) return;
+              const label = labelSprite(alt.title, alt.sub, alt.color);
+              label.material.userData['alt'] = true;
+              pointAt(B, Math.min((a + 35) * STEP_M, B.length), 0, label.position);
+              label.position.y = 9 + lift[Math.min(a + 35, B.n - 1)];
+              altGroup.add(label);
+              const forkAt = cor.query(B.x[a], B.z[a])?.i ?? 0;
+              const fk = Math.round((forkAt * STEP_M) / 50);
+              if (!labelled.has(fk)) {
+                labelled.add(fk);
+                const mine = labelSprite('Your route', streetName || 'stay on this road', '#ff3d81');
+                mine.material.userData['alt'] = true;
+                pointAt(mainP, Math.min(forkAt * STEP_M + 70, mainP.length), LANES[OUR_LANES[1]].off, mine.position);
+                mine.position.y = 9;
+                altGroup.add(mine);
+              }
+            });
           })
           .catch(() => undefined);
       }
@@ -1327,6 +1589,7 @@ export class TripScene {
         drawGuides(s, now);
         drawRings();
         placeAlts();
+        if (railsDirty) rebuildRails();
         for (const ip of incidentProps) ((ip.beacon.material as THREE.MeshBasicMaterial).color as THREE.Color).setRGB(flash ? 2 : 0.15, flash ? 1.1 : 0.08, 0);
 
         // The ego sits in its lane on the smoothed street centre line; its yaw follows the lane's tangent.

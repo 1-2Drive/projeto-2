@@ -203,6 +203,23 @@ export function lampGeometry(double: boolean): THREE.BufferGeometry {
 }
 
 /** Guard-rail post (W6x9 style), 0.8 m. */
+/** Bridge pier column, 1 m high from its base (instances are scaled to the pier's height). */
+export function pierGeometry(): THREE.BufferGeometry {
+  return merged([painted(new THREE.BoxGeometry(1.8, 1, 1.8).translate(0, 0.5, 0), '#b8b3a8')]);
+}
+
+/** Bridge pier cap: the cross beam under the deck, 1 m high from its base, 15 m across (local z). */
+export function pierCapGeometry(): THREE.BufferGeometry {
+  return merged([painted(new THREE.BoxGeometry(2.2, 1, 15).translate(0, 0.5, 0), '#aca79c')]);
+}
+
+/** Crash cushion at a gore nose: a yellow attenuator 3 m long (local +x, from its nose at x = 0) with black bands. */
+export function cushionGeometry(): THREE.BufferGeometry {
+  const parts = [painted(new THREE.BoxGeometry(3, 0.8, 0.9).translate(1.5, 0.4, 0), '#f2c200')];
+  for (const x of [0.02, 0.7, 1.4, 2.1]) parts.push(painted(new THREE.BoxGeometry(0.22, 0.82, 0.92).translate(x + 0.11, 0.41, 0), '#1b1b1b'));
+  return merged(parts);
+}
+
 export function postGeometry(): THREE.BufferGeometry {
   return merged([painted(new THREE.BoxGeometry(0.12, 0.8, 0.15).translate(0, 0.4, 0), '#9aa0a4')]);
 }
